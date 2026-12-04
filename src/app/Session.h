@@ -158,6 +158,24 @@ public:
     }
 
 private:
+    friend class Workspace;
+    struct PartInput {
+        std::filesystem::path file;
+        std::string recipe;
+        std::uint64_t revision;
+    };
+    struct PartBuild {
+        PartInput input;
+        doc::Document rebuilt;
+        kernel::Model model;
+        double rebuildSeconds;
+    };
+    std::optional<PartInput> myPartInput;
+    void RememberPartInput(const std::filesystem::path& file);
+    bool HasReusablePart() const;
+    PartBuild TakePartBuild();
+    void ReusePart(PartBuild&& previous);
+
     struct RebuildTarget {
         std::size_t last = static_cast<std::size_t>(-1);
         kernel::Model::Stopped shown = kernel::Model::Stopped::KeepShown;

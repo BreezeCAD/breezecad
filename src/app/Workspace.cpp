@@ -192,6 +192,16 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
         return false;
     }
     (*loaded)->path = (*loaded)->drawing ? (*loaded)->drawing->savedAt : file;
+    if (warnings.empty()) {
+        Session& session = **loaded;
+        session.RememberPartInput(file);
+        if (session.myPartInput && myClosedPart &&
+            SameFile(session.myPartInput->file, myClosedPart->input.file) &&
+            session.myPartInput->recipe == myClosedPart->input.recipe) {
+            session.ReusePart(std::move(*myClosedPart));
+            myClosedPart.reset();
+        }
+    }
     // Its parts as they are now in their folder (Android: fetched again from
     // the projects folder — they may come from a computer).
     if ((*loaded)->assembly)
@@ -298,6 +308,7 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         return false;
     }
     session.MarkSaved();
+    session.RememberPartInput(target);
     session.unsavedSince = -1.0;
     settings.AddRecent(target);
     notes.Success(Trf("Сохранено: {}", ToUtf8(target.filename())));
@@ -385,6 +396,8 @@ bool Workspace::ExportTo(Session& session, ExportFormat format, const std::files
 
 void Workspace::Close(int index) {
     if (index < 0 || index >= static_cast<int>(sessions.size())) return;
+    Session& closing = *sessions[static_cast<std::size_t>(index)];
+    if (closing.HasReusablePart()) myClosedPart.emplace(closing.TakePartBuild());
     sessions.erase(sessions.begin() + index);
     if (sessions.empty()) {
         myActive = -1;

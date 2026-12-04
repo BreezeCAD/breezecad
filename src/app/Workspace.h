@@ -9,6 +9,7 @@
 #include <string_view>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace bz::app {
@@ -89,6 +90,9 @@ public:
     std::string NextUntitledName(std::string_view base = "Деталь") const;
 
 private:
+    // The most recently closed, fully built part. Not a second source of truth
+    // and not persisted to disk; never keeps more than one closed part.
+    std::optional<Session::PartBuild> myClosedPart;
     int  myActive   = -1;
     bool myShowHome = true;
 };

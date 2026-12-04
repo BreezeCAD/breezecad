@@ -11,6 +11,10 @@ from pathlib import Path
 
 
 SUITES = {
+    "part-reopen": ("PartReopen.cpp", (
+        "hit", "saved", "background", "replaced", "edited", "preview", "unbuilt", "corrupt",
+        "identical-other-file", "new-workspace", "bench",
+    )),
     "touch": ("TouchNumpad.cpp", (
         "finger-digit", "pen-digit", "pen-caret", "pen-cancel-gaps", "pen-outside-shortcuts", "popup-priority",
     )),

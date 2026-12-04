@@ -62,6 +62,55 @@ Session::~Session() {
     if (myBackground && myBackground->thread.joinable()) myBackground->thread.join();
 }
 
+void Session::RememberPartInput(const std::filesystem::path& file) {
+    myPartInput.reset();
+#if !defined(BZ_MOBILE)
+    if (assembly || drawing || doc.FeatureCount() == 0) return;
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(file, error);
+    if (error) return;
+    try {
+        auto recipe = doc::DocumentToJson(doc);
+        constexpr std::size_t kMaxRecipeBytes = 4 * 1024 * 1024;
+        if (recipe.size() <= kMaxRecipeBytes)
+            myPartInput.emplace(PartInput{std::move(absolute), std::move(recipe), doc.Revision()});
+    } catch (const std::exception&) {
+        // An optional cache must not prevent opening or saving the actual file.
+    }
+#else
+    (void)file;
+#endif
+}
+
+bool Session::HasReusablePart() const {
+    // Only a complete build of the last loaded/saved inputs, never a partial
+    // preview, a failed operation, or an edit discarded when closing the tab.
+    return myPartInput && myPartInput->revision == doc.Revision() &&
+           !IsModified() && !recoveredSinceSave && !importing && mode == EditMode::Model &&
+           !myBackground && !myRebuilding && myBuiltRevision == doc.Revision() &&
+           myRebuildTarget == RebuildTarget{} && myBuiltTarget == RebuildTarget{} &&
+           doc.DirtyFrom() >= doc.FeatureCount() && !model.Bodies().empty() &&
+           std::ranges::none_of(doc.Features(), [](const auto& feature) {
+               return feature->status.state == doc::FeatureState::Error;
+           });
+}
+
+Session::PartBuild Session::TakePartBuild() {
+    // The new tab reads its own appearance and textures from the file.
+    doc.look.pictures.clear();
+    return {std::move(*myPartInput), std::move(doc), std::move(model), myLastRebuildSeconds};
+}
+
+void Session::ReusePart(PartBuild&& previous) {
+    // Read the file first, then transfer results only. Keep the newly
+    // loaded document metadata, undo history, camera and editing state.
+    doc.TakeRebuilt(previous.rebuilt);
+    model = std::move(previous.model);
+    myBuiltRevision = doc.Revision();
+    myBuiltFeatureCount = doc.FeatureCount();
+    myLastRebuildSeconds = previous.rebuildSeconds;
+}
+
 kernel::Model::Progress Session::RebuildProgress() const {
     if (myBackground) return {myBackground->done.load(), myBackground->total.load()};
     return model.RebuildProgress();

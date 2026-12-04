@@ -8,6 +8,8 @@
 
 namespace bz::doc {
 
+class Document;
+
 /// How far an extrusion goes.
 enum class ExtentType : unsigned char {
     Distance,     ///< `distance` along the direction
@@ -45,6 +47,12 @@ public:
     FaceReference toFace;    ///< ToPlane: a face of a body in this part
     ObjectId      toFaceBody; ///< operation that created that body; absent in legacy files
     std::optional<ContextPlane> toContext;   ///< ToPlane: a face of another part of an assembly (first when set)
+    std::vector<Parameter> depthReferences;   ///< measured depths retained when switching to an expression
+
+    bool HasMeasuredExtent() const { return extent == ExtentType::ToPlane || extent == ExtentType::ThroughAll; }
+    /// On a manual edit, keep the old name for a successfully measured depth
+    /// and give the driving expression its own name (so it can refer to the measurement).
+    void SetManualDistance(const Document& doc, std::string expression, std::optional<double> depth);
 
     std::string_view Type() const override { return kType; }
     std::vector<ObjectId> Dependencies() const override {

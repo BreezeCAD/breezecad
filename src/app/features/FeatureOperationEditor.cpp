@@ -275,7 +275,7 @@ bool FeatureOperationEditor::StepBack(AppContext& app, Session& session) {
 }
 
 bool FeatureOperationEditor::ParameterField(AppContext& app, Session& session, const char* id, std::string& text,
-                                            Parameter& parameter, float width, bool focus, bool showFx) {
+                                            Parameter& parameter, float width, bool focus, bool showFx, const char* placeholder) {
     ui::Ui& ui = app.ui;
     ImGui::PushID(id);
     if (app.shell.mobile.phone) {
@@ -292,7 +292,7 @@ bool FeatureOperationEditor::ParameterField(AppContext& app, Session& session, c
         }
     }
     const ui::FieldResult r = ui::ExpressionField(ui, "value", text, UnitLabel(parameter.quantity, session.doc.units),
-                                                  parameter.error, width, focus, showFx);
+                                                  parameter.error, width, focus, showFx, false, placeholder);
     bool changed = false;
     if (r.edited) {
         parameter.expression = text;

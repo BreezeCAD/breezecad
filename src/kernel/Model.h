@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+namespace bz::doc { class ExtrudeFeature; }
+
 namespace bz::kernel {
 
 /// One closed region of a sketch, for highlighting and profile picking.
@@ -130,6 +132,11 @@ public:
 
     /// Regions of a sketch feature, or nullptr when it has none yet.
     const std::vector<SketchRegion>* Regions(ObjectId sketchFeature) const;
+
+    /// Signed reach from the sketch along its normal. For ThroughAll this
+    /// measures the material intersected by the tool, not its safety length.
+    /// No measurement for stale, unbuilt, unsuccessful or empty geometry.
+    std::optional<double> ExtrusionDepth(const doc::Document& doc, const doc::ExtrudeFeature& feature) const;
 
     /// Exports all visible bodies.
     Status ExportStep(const std::filesystem::path& path) const;

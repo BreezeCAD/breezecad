@@ -32,6 +32,9 @@ protected:
     void OperationChanged(Session& session, doc::SketchSolidFeature& feature, doc::BooleanOp before) override;
 
 private:
+    void DrawMeasuredDistance(AppContext& app, Session& session, doc::ExtrudeFeature& feature, float width);
+    std::optional<std::uint64_t> myDepthRevision;
+    std::optional<double> myDepth;
     DragArrow   myArrow;
     DragArrow   myArrowBack;   ///< asymmetric: the distance on the other side
     std::string myDistance2;

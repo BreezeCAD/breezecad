@@ -366,4 +366,97 @@ TEST_CASE("extrude stop follows its saved body, not another body with the same f
            "Не сохранено тело для грани «до»: выберите грань заново");
 }
 
+TEST_CASE("editing a measured extrusion keeps the original parameter as a saved depth") {
+    doc::Document d;
+    const auto plane = AddWorkPlane(d, -18, 0, 0);
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {0, 0}, {10, 10});
+    auto& post = AddExtrude(d, sketch.id, "3");
+    post.extent = doc::ExtentType::ToPlane;
+    post.toPlane = plane;
+    const std::string reference = post.distance.name;
+    const auto postIndex = static_cast<std::size_t>(d.IndexOf(post.id));
+
+    kernel::Model model;
+    CHECK_FALSE(model.ExtrusionDepth(d, post));
+    model.Rebuild(d);
+    const auto depth = model.ExtrusionDepth(d, post);
+    REQUIRE(depth);
+    CHECK(*depth == doctest::Approx(-18));
+
+    post.SetManualDistance(d, reference + " / 2", depth);
+    d.MarkChanged(postIndex);
+    model.Rebuild(d);
+    REQUIRE(post.status.state == FeatureState::Ok);
+    CHECK(post.extent == doc::ExtentType::Distance);
+    CHECK(post.distance.name != reference);
+    CHECK(post.reversed);
+    REQUIRE(post.depthReferences.size() == 1);
+    CHECK(post.depthReferences.front().name == reference);
+    CHECK(post.depthReferences.front().value == doctest::Approx(18));
+    CHECK(post.distance.value == doctest::Approx(9));
+    CHECK(model.Volume() == doctest::Approx(900));
+    REQUIRE(model.BoundingBox());
+    CHECK(model.BoundingBox()->min.z == doctest::Approx(-9));
+
+    // The old variable and new driving formula still resolve after opening;
+    // a snapshot does not chase a later edit to the abandoned target.
+    auto reopened = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(reopened);
+    auto* opened = reopened->FindAs<doc::ExtrudeFeature>(post.id);
+    REQUIRE(opened);
+    auto* oldTarget = reopened->FindAs<doc::WorkPlaneFeature>(plane);
+    REQUIRE(oldTarget);
+    for (Vec3& point : oldTarget->points) point.z = -25;
+    reopened->MarkChanged(0);
+    model.Rebuild(*reopened);
+    REQUIRE(opened->status.state == FeatureState::Ok);
+    REQUIRE(opened->depthReferences.size() == 1);
+    CHECK(opened->depthReferences.front().value == doctest::Approx(18));
+    CHECK(opened->distance.value == doctest::Approx(9));
+    CHECK(model.Volume() == doctest::Approx(900));
+}
+
+TEST_CASE("through extrusion depth measures intersected material, not unrelated bodies or the oversized tool") {
+    doc::Document d;
+    auto& stock = AddSketch(d);
+    AddRect(d, stock, {-10, -10}, {10, 10});
+    AddExtrude(d, stock.id, "23");
+    auto& unrelated = AddSketch(d);
+    AddRect(d, unrelated, {50, 0}, {60, 10});
+    AddExtrude(d, unrelated.id, "91");
+    auto& profile = AddSketch(d);
+    AddRect(d, profile, {-5, -5}, {5, 5});
+    auto& cut = AddExtrude(d, profile.id, "1", BooleanOp::Cut);
+    cut.extent = doc::ExtentType::ThroughAll;
+
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(cut.status.state == FeatureState::Ok);
+    const auto through = model.ExtrusionDepth(d, cut);
+    REQUIRE(through);
+    CHECK(*through == doctest::Approx(23));
+    CHECK(model.Volume() == doctest::Approx(400 * 23 + 100 * 91 - 100 * 23));
+
+    const auto index = static_cast<std::size_t>(d.IndexOf(cut.id));
+    const auto name = cut.distance.name;
+    cut.SetManualDistance(d, name + " - 3 mm", through);
+    d.MarkChanged(index);
+    model.Rebuild(d);
+    REQUIRE(cut.status.state == FeatureState::Ok);
+    CHECK(cut.distance.value == doctest::Approx(20));
+    CHECK(model.Volume() == doctest::Approx(400 * 23 + 100 * 91 - 100 * 20));
+
+    cut.extent = doc::ExtentType::ThroughAll;
+    cut.reversed = true;   // No cut material on this side; don't invent a measurement.
+    d.MarkChanged(index);
+    CHECK_FALSE(model.ExtrusionDepth(d, cut));
+    model.Rebuild(d);
+    CHECK(cut.status.state == FeatureState::Warning);
+    CHECK_FALSE(model.ExtrusionDepth(d, cut));
+    cut.SetManualDistance(d, "7", std::nullopt);
+    REQUIRE(cut.depthReferences.size() == 1);
+    CHECK(cut.depthReferences.front().name == name);
+}
+
 TEST_SUITE_END();

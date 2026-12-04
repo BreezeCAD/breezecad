@@ -76,6 +76,7 @@
 #include <format>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Trsf.hxx>
 
 #include <algorithm>
@@ -1896,6 +1897,65 @@ ObjectId Model::BodyNearest(Vec3 point) const {
         bestDistance = distance.Value();
     }
     return best;
+}
+
+namespace {
+
+std::optional<double> AxialReach(const TopoDS_Shape& solid, const gp_Trsf& intoSketch) {
+    Bnd_Box bounds;
+    BRepBndLib::AddOptimal(solid.Moved(TopLoc_Location(intoSketch)), bounds, false, false);
+    if (bounds.IsVoid() || bounds.IsOpenZmin() || bounds.IsOpenZmax()) return std::nullopt;
+    const double low = bounds.CornerMin().Z(), high = bounds.CornerMax().Z();
+    const double depth = std::abs(low) > std::abs(high) ? low : high;
+    return depth != 0 && std::isfinite(depth) ? std::optional{depth} : std::nullopt;
+}
+
+std::optional<double> ThroughMaterialDepth(const TopoDS_Shape& tool, const std::vector<Body>& bodies, const gp_Trsf& intoSketch) {
+    double depth = 0;
+    Bnd_Box toolBounds;
+    BRepBndLib::Add(tool, toolBounds);
+    for (const Body& body : bodies) {
+        if (body.mesh) continue;
+        Bnd_Box bodyBounds;
+        BRepBndLib::Add(body.shape, bodyBounds);
+        if (bodyBounds.IsVoid() || bodyBounds.IsOut(toolBounds)) continue;
+        BRepAlgoAPI_Common common(body.shape, tool);
+        if (!common.IsDone() || common.HasErrors()) return std::nullopt;
+        if (common.Shape().IsNull()) continue;
+        for (TopExp_Explorer it(common.Shape(), TopAbs_SOLID); it.More(); it.Next()) {
+            const auto part = AxialReach(it.Current(), intoSketch);
+            if (!part) return std::nullopt;
+            if (std::abs(*part) > std::abs(depth)) depth = *part;
+        }
+    }
+    return depth != 0 ? std::optional{depth} : std::nullopt;
+}
+
+} // namespace
+
+std::optional<double> Model::ExtrusionDepth(const doc::Document& doc, const doc::ExtrudeFeature& feature) const {
+    if (!feature.HasMeasuredExtent() || feature.status.state != FeatureState::Ok) return std::nullopt;
+    const int position = doc.IndexOf(feature.id);
+    if (position <= 0) return std::nullopt;
+    const auto index = static_cast<std::size_t>(position);
+    if (index >= doc.DirtyFrom() || index >= myImpl->cachedOrder.size() ||
+        myImpl->cachedOrder[index] != feature.id || index >= myImpl->bodiesAfter.size()) return std::nullopt;
+    const auto tool = myImpl->tools.find(feature.id);
+    const auto sketch = myImpl->sketches.find(feature.sketch);
+    if (tool == myImpl->tools.end() || sketch == myImpl->sketches.end()) return std::nullopt;
+
+    const Frame& frame = sketch->second.frame;
+    try {
+        gp_Trsf intoSketch;
+        intoSketch.SetTransformation(gp_Ax3(gp_Pnt(frame.origin.x, frame.origin.y, frame.origin.z),
+                                            gp_Dir(frame.normal.x, frame.normal.y, frame.normal.z),
+                                            gp_Dir(frame.xDir.x, frame.xDir.y, frame.xDir.z)));
+        if (feature.extent == doc::ExtentType::ThroughAll)
+            return ThroughMaterialDepth(tool->second.shape, myImpl->bodiesAfter[index - 1], intoSketch);
+        return AxialReach(tool->second.shape, intoSketch);
+    } catch (const Standard_Failure&) {
+        return std::nullopt;   // An unavailable measurement must not invalidate the modeled result.
+    }
 }
 
 std::optional<Bounds> Model::BoundingBox() const {

@@ -330,7 +330,7 @@ int ApplyCaretRequest(ImGuiInputTextCallbackData* data) {
 } // namespace
 
 FieldResult ExpressionField(Ui& ui, const char* id, std::string& text, std::string_view unit, const std::string& error,
-                            float width, bool focusNow, bool showFx, bool caretAtEnd) {
+                            float width, bool focusNow, bool showFx, bool caretAtEnd, const char* placeholder) {
     FieldResult result;
     ImGui::PushID(id);
     const ThemeColors& c = ui.C();
@@ -360,9 +360,10 @@ FieldResult ExpressionField(Ui& ui, const char* id, std::string& text, std::stri
         data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
         return 0;
     };
-    result.edited = caretAtEnd ? ImGui::InputText("##value", &text, ImGuiInputTextFlags_CallbackAlways, toEnd)
-                               : ImGui::InputText("##value", &text, ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CallbackAlways,
-                                                  ApplyCaretRequest, &ui);
+    constexpr auto editFlags = ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CallbackAlways;
+    if (caretAtEnd) result.edited = ImGui::InputText("##value", &text, ImGuiInputTextFlags_CallbackAlways, toEnd);
+    else if (placeholder) result.edited = ImGui::InputTextWithHint("##value", placeholder, &text, editFlags, ApplyCaretRequest, &ui);
+    else result.edited = ImGui::InputText("##value", &text, editFlags, ApplyCaretRequest, &ui);
     if (probeName) {
         probeName("field", std::string(id) + "|" + gLastFieldLabel);
         gLastFieldLabel.clear();   // a caption names the one field under it, not the next ones

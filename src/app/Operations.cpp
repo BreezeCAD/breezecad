@@ -289,10 +289,16 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
     if (lostParts > 0) app.notes.Error(Trf("Не восстановлено деталей сборки: {}", lostParts));
     s.untitledName = rec.title;
     // The recovered state is not in the original file.
-    if (s.assembly) s.assembly->MarkUnsaved();
-    else s.history.MarkUnsaved();
-    app.autosave.Remove(rec);
-    std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == rec.folder; });
+    if (s.drawing) {
+        s.drawing->MarkUnsaved();
+        app.autosave.ResumeRecoveredCopy(s, rec);
+    } else {
+        if (s.assembly) s.assembly->MarkUnsaved();
+        else s.history.MarkUnsaved();
+        app.autosave.Remove(rec);
+    }
+    const auto recoveredFolder = rec.folder;
+    std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == recoveredFolder; });
     app.notes.Success(Trf("Восстановлено: {}. Сохраните документ.", rec.title));
 }
 

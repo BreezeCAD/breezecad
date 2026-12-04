@@ -46,6 +46,10 @@ public:
     /// Removes the session's copies (after saving or a deliberate close).
     void Discard(const Session& session) const;
 
+    /// Keep a copy found by this Autosave available until save or deliberate close.
+    /// Call after the recovered contents have been marked unsaved.
+    void ResumeRecoveredCopy(Session& session, const RecoverableDocument& doc) const;
+
     std::vector<RecoverableDocument> FindRecoverable() const;
     void Remove(const RecoverableDocument& doc) const;
 

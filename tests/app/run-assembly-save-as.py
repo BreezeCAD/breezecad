@@ -17,6 +17,7 @@ SUITES = {
     )),
     "autosave": ("AutosaveRecovery.cpp", (
         "index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only",
+        "drawing-named", "drawing-untitled", "drawing-command-save",
     )),
     "rebuild": ("RebuildWait.cpp", ("cancel-frame", "cancel-sync", "accept", "worker-failure", "worker-failure-frame",
         "preview-limit-changed", "preview-mode-changed", "cached-preview-limit", "cached-preview-mode",

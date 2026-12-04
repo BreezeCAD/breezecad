@@ -152,6 +152,13 @@ bool Autosave::Write(Session& session, double now) {
     return true;
 }
 
+void Autosave::ResumeRecoveredCopy(Session& session, const RecoverableDocument& doc) const {
+    // The slot already contains this revision. A second interruption before
+    // the next edit must not lose it, and later writes should rotate it in place.
+    session.autosaveKey = ToUtf8(doc.folder.filename());
+    session.autosavedRevision = session.ContentRevision();
+}
+
 void Autosave::Discard(const Session& session) const {
     std::error_code ec;
     std::filesystem::remove_all(myRoot / session.autosaveKey, ec);

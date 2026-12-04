@@ -123,10 +123,11 @@ public class Watchdog extends Service {
                     hangShown = false;
                     continue;
                 }
+                long lastBeat = beat.lastModified();
                 boolean stale = currentState.equals("fg " + observed.pid) &&
-                        System.currentTimeMillis() - beat.lastModified() > HANG_MS;
+                        lastBeat >= observed.startedAt && System.currentTimeMillis() - lastBeat > HANG_MS;
                 if (stale && !hangShown) {
-                    notifyProblem(true, observed, null);
+                    notifyProblem(true, observed, null, lastBeat);
                     hangShown = true;
                 } else if (!stale && hangShown) {
                     cancel(HANG_NOTICE);
@@ -161,7 +162,7 @@ public class Watchdog extends Service {
             if (!running || !stillWatching(state, marker, expected)) return;
             File report = nativeCrashReport(new File(getFilesDir(), "reports"), expected);
             if (report != null) {
-                if (stillWatching(state, marker, expected)) notifyProblem(false, expected, report);
+                if (stillWatching(state, marker, expected)) notifyProblem(false, expected, report, 0);
                 return;
             }
             if (Build.VERSION.SDK_INT < 30) return;
@@ -170,7 +171,7 @@ public class Watchdog extends Service {
                 if (exit.crash != null && stillWatching(state, marker, expected)) {
                     report = systemCrashReport(this, expected, exit);
                     if (report != null && stillWatching(state, marker, expected))
-                        notifyProblem(false, expected, report);
+                        notifyProblem(false, expected, report, 0);
                 }
                 return;
             }
@@ -275,9 +276,17 @@ public class Watchdog extends Service {
         }
     }
 
-    static boolean currentForeground(Context context, Session session) {
+    static boolean currentHang(Context context, Session session, long expectedBeat) {
         File directory = dir(context);
-        return stillWatching(new File(directory, "state"), new File(directory, "session"), session);
+        long beat = new File(directory, "beat").lastModified();
+        return beat > 0 && beat == expectedBeat && beat >= session.startedAt && System.currentTimeMillis() - beat > HANG_MS &&
+                stillWatching(new File(directory, "state"), new File(directory, "session"), session);
+    }
+
+    static boolean closeIfStillHung(Context context, Session session, long beat) {
+        if (!currentHang(context, session, beat)) return false;
+        android.os.Process.killProcess(session.pid);
+        return true;
     }
 
     static void beginSession(Context context) {
@@ -317,13 +326,15 @@ public class Watchdog extends Service {
         getSystemService(NotificationManager.class).cancel(id);
     }
 
-    private void notifyProblem(boolean hang, Session session, File report) {
+    private void notifyProblem(boolean hang, Session session, File report, long lastBeat) {
         channel();
         Intent open = new Intent(this, CrashActivity.class)
+                .putExtra(CrashActivity.EXTRA_LAST_BEAT, lastBeat)
                 .putExtra(CrashActivity.EXTRA_HANG, hang)
                 .putExtra(CrashActivity.EXTRA_PID, session.pid)
                 .putExtra(CrashActivity.EXTRA_STARTED_AT, session.startedAt)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        if (hang) open.setAction("io.github.mikeverx.breezecad.HANG." + session.startedAt + "." + lastBeat);
         if (report != null) open.putExtra(CrashActivity.EXTRA_REPORT, report.getName());
         int immutable = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
         PendingIntent show = PendingIntent.getActivity(this, hang ? 2 : 1, open, PendingIntent.FLAG_UPDATE_CURRENT | immutable);

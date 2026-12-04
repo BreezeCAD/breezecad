@@ -18,7 +18,7 @@ SUITES = {
     "autosave": ("AutosaveRecovery.cpp", (
         "index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only",
     )),
-    "rebuild": ("RebuildWait.cpp", ("cancel-frame", "cancel-sync", "accept")),
+    "rebuild": ("RebuildWait.cpp", ("cancel-frame", "cancel-sync", "accept", "worker-failure", "worker-failure-frame")),
 }
 
 

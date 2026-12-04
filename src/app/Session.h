@@ -162,11 +162,9 @@ private:
     /// as it was until it is done.
     std::unique_ptr<Background> myBackground;
     void StartBackground(std::size_t limit);
-    /// Waits for the background rebuild and takes its result. True when
-    /// it was made for the document as it is now.
-    bool FinishBackground();
-    /// FinishBackground and what follows it in the session's own books.
-    void AdoptBackground();
+    /// Joins the worker and publishes only a completed result. False means
+    /// the unfinished fork was discarded and must be rebuilt separately.
+    bool AdoptBackground();
     std::string myWaitingFor;
 
     std::optional<std::size_t> myRebuildLimit;

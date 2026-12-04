@@ -41,6 +41,7 @@ struct Session::Background {
     std::thread                thread;
     std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
     double                     rebuildMs = 0, meshMs = 0;   ///< for the monitor
+    bool                       resultReady = false;     ///< read by the window only after joining
     bool                       decisionPending = false;  ///< only the window thread reads or writes this
 
     bool DrawWaitFrame(const std::function<bool()>& alive) {
@@ -52,7 +53,6 @@ struct Session::Background {
         const ResetDecision reset{decisionPending};
         return alive();
     }
-
 };
 
 Session::Session() : autosaveKey(NewAutosaveKey()) {}
@@ -93,6 +93,7 @@ void Session::StartBackground(std::size_t limit) {
                     b->rebuildMs = std::chrono::duration<double, std::milli>(rebuilt - b->began).count();
                     render::Viewport::PrepareMeshes(b->model, quality);
                     b->meshMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rebuilt).count();
+                    b->resultReady = true;
                 } catch (const std::exception& e) {
                     log::Error("Background rebuild failed: {}", e.what());
                 } catch (...) {   // an OCCT failure outside an operation (meshing)
@@ -100,16 +101,18 @@ void Session::StartBackground(std::size_t limit) {
                 }
             },
             &fault);
-        if (!survived) log::Error("Background rebuild stopped by a crash ({}): what it built so far is shown", fault);
+        if (!survived) log::Error("Background rebuild stopped by a crash ({}): discarding the unfinished model", fault);
         mon::WorkDone();
         b->finished = true;
     });
     myBackground = std::move(job);
 }
 
-bool Session::FinishBackground() {
+bool Session::AdoptBackground() {
     std::unique_ptr<Background> job = std::move(myBackground);
     job->thread.join();
+    myRebuilding = false;
+    if (!job->resultReady) return false;
     if (mon::Enabled())
         mon::Timed("rebuild", std::format("в фоне, операции {}..{}, сетка {:.0f} мс, всего до показа {:.0f} мс", job->start, doc.FeatureCount(),
                                           job->meshMs,
@@ -127,7 +130,11 @@ bool Session::FinishBackground() {
     // stayed on screen.
     myBuiltFeatureCount = job->doc.FeatureCount();
     model.Adopt(std::move(job->model), job->start);
-    return current;
+    if (current) {
+        myBuiltRevision = doc.Revision();
+        myBuiltFeatureCount = doc.FeatureCount();
+    }
+    return true;
 }
 
 std::string Session::Title() const {
@@ -234,14 +241,6 @@ bool Session::RebuildIfNeeded() { return Rebuild(40.0); }
 
 bool Session::RebuildNow() { return Rebuild(-1.0); }
 
-void Session::AdoptBackground() {
-    if (FinishBackground()) {
-        myBuiltRevision = doc.Revision();
-        myBuiltFeatureCount = doc.FeatureCount();
-    }
-    myRebuilding = false;
-}
-
 bool Session::RebuildWaiting(const std::function<bool()>& alive) {
     if (myBackground && myBackground->decisionPending) return false;
     using Clock = std::chrono::steady_clock;
@@ -281,7 +280,7 @@ bool Session::RebuildWaiting(const std::function<bool()>& alive) {
             if (std::chrono::duration<double>(Clock::now() - frame).count() < 0.004)
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
-        AdoptBackground();
+        if (!AdoptBackground()) break;   // retry on the window thread
     }
     RebuildNow();
     return true;
@@ -297,10 +296,11 @@ bool Session::Rebuild(double budgetMs) {
         return changed;
     }
     bool adopted = false;
+    bool backgroundFailed = false;
     if (myBackground) {
         if (budgetMs >= 0 && !myBackground->finished) return false;   // still at it; the window goes on
-        AdoptBackground();
-        adopted = true;
+        adopted = AdoptBackground();
+        backgroundFailed = !adopted;
     }
     // Something left over from a partial rebuild that is no longer limited.
     const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
@@ -317,12 +317,13 @@ bool Session::Rebuild(double budgetMs) {
     // rebuild is rebuilt at most every so often, and once more on release:
     // the drag stays smooth instead of waiting for every step.
     const double now = ImGui::GetTime();
-    if (budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) && myLastRebuildSeconds > 0.04 &&
-        now - myLastRebuildAt < std::max(0.25, 3 * myLastRebuildSeconds))
+    if (!backgroundFailed && budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        myLastRebuildSeconds > 0.04 && now - myLastRebuildAt < std::max(0.25, 3 * myLastRebuildSeconds))
         return false;
     // Long work (a heavy boolean, a part just opened) goes to another
     // thread: one operation alone can take seconds and cannot be sliced.
-    if (budgetMs >= 0 && myBackgroundAllowed && model.EstimateRebuildMs(doc, limit) > kBackgroundAfterMs) {
+    if (budgetMs >= 0 && myBackgroundAllowed && !backgroundFailed &&
+        model.EstimateRebuildMs(doc, limit) > kBackgroundAfterMs) {
         StartBackground(limit);
         myRebuilding = true;
         return adopted;

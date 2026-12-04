@@ -3,6 +3,8 @@
 #include "app/features/OperationEditors.h"
 #include "app/sketch/SketchEditor.h"
 #include "app/scripting/Scripting.h"
+#include "document/Commands.h"
+#include "document/ExtrudeFeature.h"
 #include "document/Origin.h"
 #include "document/SketchFeature.h"
 
@@ -22,6 +24,7 @@ std::latch atMesh{1};
 std::latch releaseMesh{1};
 std::promise<void> threadExited;
 int published = 0;
+bool failWorker = false;
 } // namespace
 
 // Linux integration fixture. Wrap the actual worker's meshing call only;
@@ -33,6 +36,7 @@ extern "C" void __wrap__ZN2bz6render8Viewport13PrepareMeshesERKNS_6kernel5ModelE
     threadExited.set_value_at_thread_exit();
     atMesh.count_down();
     releaseMesh.wait();
+    if (failWorker) throw std::runtime_error("controlled mesh worker failure");
 }
 
 extern "C" void __real__ZN2bz6kernel5Model5AdoptEOS1_m(kernel::Model*, kernel::Model&&, std::size_t);
@@ -78,6 +82,29 @@ doc::SketchFeature& Rectangle(doc::Document& doc) {
     return result;
 }
 
+void CheckFailedFrame(Session& session, ObjectId sketch, std::future<void>& workerExited) {
+    auto feature = std::make_unique<doc::ExtrudeFeature>();
+    feature->id = session.doc.Ids().Next();
+    const ObjectId built = feature->id;
+    feature->sketch = sketch;
+    feature->distance.expression = "9";
+    session.Execute(doc::AddFeature(std::move(feature), session.doc.EndMarker()));
+
+    Require(!session.RebuildIfNeeded() && session.RebuildingInBackground(), "frame must start worker without publishing");
+    atMesh.wait();
+    releaseMesh.count_down();
+    workerExited.wait();
+    Require(session.model.Volume() == 0.0, "failed worker changed the visible model before the next frame");
+
+    Require(session.RebuildIfNeeded(), "failed worker did not fall back within the frame");
+    Require(published == 0, "frame published a failed worker result");
+    Require(!session.RebuildingInBackground(), "frame retried the same failing background route immediately");
+    const auto* rebuilt = session.doc.Find(built);
+    Require(rebuilt && rebuilt->status.state == doc::FeatureState::Ok, "synchronous rebuild did not finish the feature");
+    Require(std::abs(session.model.Volume() - 900.0) < 1e-6, "wrong fallback geometry");
+    std::cout << "frame failure: published=" << published << " fallbackVolume=" << session.model.Volume() << '\n';
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     try {
@@ -89,8 +116,13 @@ int main(int argc, char** argv) {
         const auto initialRevision = session.model.Revision();
         Require(session.model.Volume() == 0, "initial sketch should not create a solid");
         const std::string scenario = argv[1];
-        const bool cancel = scenario != "accept";
+        failWorker = scenario == "worker-failure" || scenario == "worker-failure-frame";
+        const bool cancel = scenario == "cancel-frame" || scenario == "cancel-sync";
         auto workerExited = threadExited.get_future();
+        if (scenario == "worker-failure-frame") {
+            CheckFailedFrame(session, sketch, workerExited);
+            return 0;
+        }
         int callbackCount = 0;
         bool rebuiltInCallback = false;
         double volumeInCallback = -1;
@@ -118,7 +150,7 @@ int main(int argc, char** argv) {
         Require(callbackCount == 1, "expected exactly one callback");
         Require(!rebuiltInCallback && volumeInCallback == 0.0, "did not preserve the last accepted geometry during callback");
         Require(!session.RebuildingInBackground(), "wait left a background job");
-        Require(published == (cancel ? 0 : 1), "wrong number of published worker models");
+        Require(published == ((cancel || failWorker) ? 0 : 1), "wrong number of published worker models");
         if (cancel) {
             Require(!ok && cancelled && finalVolume == 0.0, "cancellation returned success or changed geometry");
             Require(session.doc.FeatureCount() == 1 && session.model.Revision() == initialRevision, "cancel left an edit or published revision");

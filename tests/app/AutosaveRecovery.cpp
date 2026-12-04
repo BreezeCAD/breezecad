@@ -1,6 +1,7 @@
 #include "app/Autosave.h"
 #include "document/BzcFile.h"
 #include "document/Commands.h"
+#include "document/SketchFeature.h"
 
 #include <filesystem>
 #include <fstream>
@@ -20,7 +21,6 @@ void SetName(app::Session& session, const char* name) {
     auto info = session.doc.info;
     info.name = name;
     session.Execute(doc::SetPartInfo(info));
-    session.doc.MarkChanged(0); // exercise revisions; metadata-only edits are a separate case
     Check(session.IsModified(), "fixture must be dirty");
 }
 
@@ -126,6 +126,33 @@ void RetainAssemblyWithEditedPart(const fs::path& root) {
     checkPart("latest part");
 }
 
+void MetadataOnlyRevision(const fs::path& root) {
+    app::Session session;
+    auto sketch = std::make_unique<doc::SketchFeature>();
+    sketch->id = session.doc.Ids().Next();
+    session.doc.Insert(std::move(sketch), 0);
+    session.doc.info.name = "original";
+    session.doc.ClearDirty();
+    session.MarkSaved();
+    session.autosavedRevision = session.ContentRevision();
+
+    app::Autosave autosave(root);
+    auto info = session.doc.info;
+    info.name = "edited name";
+    session.Execute(doc::SetPartInfo(info));
+    Check(session.IsModified(), "metadata command must mark the session dirty");
+    Check(session.doc.DirtyFrom() == session.doc.FeatureCount(), "metadata must not dirty geometry");
+    Check(autosave.WriteNow(session, 1.0), "metadata alone must be autosaved");
+    CheckRecovery(autosave, "edited name");
+
+    session.Undo();
+    Check(!session.IsModified(), "undo returned to the file revision");
+    session.Redo();
+    Check(session.doc.DirtyFrom() == session.doc.FeatureCount(), "metadata redo must not dirty geometry");
+    Check(autosave.WriteNow(session, 2.0), "metadata redo must become a new autosave revision");
+    CheckRecovery(autosave, "edited name");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -136,6 +163,7 @@ int main(int argc, char** argv) {
         else if (scenario == "retain-index") PreservePreviousIndex(argv[2]);
         else if (scenario == "index-unreadable") UnreadableIndexKeepsPublishedSlot(argv[2]);
         else if (scenario == "assembly-bundle") RetainAssemblyWithEditedPart(argv[2]);
+        else if (scenario == "metadata-only") MetadataOnlyRevision(argv[2]);
         else return 2;
         return 0;
     } catch (const std::exception& e) {

@@ -266,8 +266,11 @@ public:
     explicit SetPartInfoCommand(PartInfo other) : myOther(std::move(other)) {}
 
     std::string Label() const override { return "Свойства детали"; }
-    void Do(Document& doc) override { std::swap(doc.info, myOther); }
-    void Undo(Document& doc) override { std::swap(doc.info, myOther); }
+    void Do(Document& doc) override {
+        std::swap(doc.info, myOther);
+        doc.MarkChanged(doc.FeatureCount()); // advance autosave without rebuilding geometry
+    }
+    void Undo(Document& doc) override { Do(doc); }
 
 private:
     PartInfo myOther;

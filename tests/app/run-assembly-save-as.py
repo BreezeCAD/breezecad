@@ -46,7 +46,8 @@ def main():
         env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
         cases = ("index-refused", "retain-index", "index-unreadable", "assembly-bundle") if autosave else (
-            "same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined", "alias"
+            "same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined", "alias",
+            "ordinary-refused", "ordinary-second-refused",
         )
         failed = []
         for scenario in cases:

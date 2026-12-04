@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
         Require(f.workspace.Open(original, f.notes, f.settings), "open assembly");
         Session& assembly = *f.app.Doc();
         assembly.hasCamera = true;
-        if (secondRefused) {
+        if (secondRefused || scenario == "ordinary-second-refused") {
             Require(EditInPlace(f.app, assembly, datum), "edit the first detail");
             auto first = f.app.Doc()->doc.info;
             first.name = "Another unsaved edit";
@@ -185,6 +185,39 @@ int main(int argc, char** argv) {
         Require(f.actions.Run("file.saveAs"), "run registered Save As for cancellation");
         Require(assembly.path == original && edited.path == partFile && edited.IsModified(), "cancel retains document paths and edit");
         Require(Bytes(original) == source && Bytes(partFile) == details, "cancel retains source bytes");
+
+        if (scenario == "ordinary-refused" || scenario == "ordinary-second-refused") {
+            fs::path blocked = scenario == "ordinary-refused" ? original : partFile;
+            blocked += ".saving";
+            Require(fs::create_directory(blocked), "block ordinary archive write");
+            Require(f.actions.Run("file.save"), "dispatch regular Save");
+            const auto notes = f.notes.Current();
+            const bool rejected = !notes.empty() && notes.back().kind == Notifications::Kind::Error;
+            const bool dirty = edited.IsModified() && assembly.IsModified();
+            const bool sourceIntact = Bytes(original) == source && Bytes(partFile) == details
+                && Bytes(untouchedFile) == untouched;
+            const bool pathsIntact = assembly.path == original && edited.path == partFile
+                && assembly.assembly->InPlaceSession() == &edited;
+            bool noBackups = true;
+            for (const auto& entry : fs::directory_iterator(from))
+                if (entry.path().extension() == ".save-backup") noBackups = false;
+            std::cout << "regular Save refusal: rejected=" << rejected << " dirty=" << dirty
+                      << " sourceIntact=" << sourceIntact << " pathsIntact=" << pathsIntact
+                      << " noBackups=" << noBackups << '\n';
+
+            Require(fs::remove(blocked), "remove write refusal");
+            Require(f.actions.Run("file.save"), "retry ordinary Save");
+            const auto reopened = assembly::LoadAssembly(original);
+            const auto detail = doc::LoadBzc(partFile);
+            const bool saved = reopened && detail && detail->info.name == "Unsaved edit"
+                && assembly::ResolvePartPath(original, reopened->FindComponent(id)->path) == partFile
+                && !assembly.IsModified() && !edited.IsModified();
+            const auto first = doc::LoadBzc(untouchedFile);
+            const bool earlierPartSaved = scenario != "ordinary-second-refused"
+                || (first && first->info.name == "Another unsaved edit");
+            std::cout << "regular Save retry: saved=" << saved << " earlierPartSaved=" << earlierPartSaved << '\n';
+            return rejected && dirty && sourceIntact && pathsIntact && noBackups && saved && earlierPartSaved ? 0 : 1;
+        }
 
         bool conflictRejected = true;
         if (combined) {

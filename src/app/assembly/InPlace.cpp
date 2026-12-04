@@ -436,8 +436,90 @@ bool CreatePartPickElement(AppContext& app, Session& session, ObjectId component
 namespace {
 namespace fs = std::filesystem;
 
-// The assembly is the only existing file a Save As may replace. New part
-// files can be discarded if a later part or the assembly cannot be written.
+// Desktop: preserve the old bytes of part files the ordinary Save replaces.
+// An unsuccessful restore leaves its backup and reports its location.
+class PartWriteRollback {
+public:
+    Status BeforeWrite(const fs::path& output) {
+#if !defined(BZ_MOBILE)
+        std::error_code ec;
+        const auto type = fs::symlink_status(output, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) return Error{ec.message()};
+        if (!fs::exists(type)) {
+            myParts.push_back({output, {}, false});
+            return Status::Ok();
+        }
+        auto dir = output;
+        dir += ".save-backup";
+        if (!fs::create_directory(dir, ec)) {
+            const auto reason = ec ? ec : std::make_error_code(std::errc::file_exists);
+            return Error{Trf("Не удалось создать резервную копию «{}»: {}", ToUtf8(output.filename()), reason.message())};
+        }
+        const auto copy = dir / output.filename();
+        if (fs::is_symlink(type)) fs::copy_symlink(output, copy, ec);
+        else fs::copy_file(output, copy, ec);
+        if (ec) {
+            const auto reason = ec.message();
+            RemoveBackup(copy);
+            return Error{reason};
+        }
+        myParts.push_back({output, copy, false});
+#else
+        (void)output;
+#endif
+        return Status::Ok();
+    }
+
+    void PartWritten() {
+        if (!myParts.empty()) myParts.back().written = true;
+    }
+
+    std::string Restore() {
+        std::string failures;
+        for (auto part = myParts.rbegin(); part != myParts.rend(); ++part) {
+            std::error_code ec;
+            if (part->written) {
+                if (part->backup.empty()) fs::remove(part->output, ec);
+                else fs::rename(part->backup, part->output, ec);
+            }
+            if (ec) {
+                const auto message = part->backup.empty()
+                    ? Trf("Не удалось удалить несохранённую деталь «{}»: {}", ToUtf8(part->output), ec.message())
+                    : Trf("Не удалось восстановить деталь «{}». Резервная копия: {}", ToUtf8(part->output), ToUtf8(part->backup));
+                if (!failures.empty()) failures += '\n';
+                failures += message;
+                log::Error("Assembly rollback: {}", message);
+            } else {
+                RemoveBackup(part->backup);
+            }
+        }
+        myParts.clear();
+        return failures;
+    }
+
+    void Commit() {
+        for (const auto& part : myParts) RemoveBackup(part.backup);
+        myParts.clear();
+    }
+
+private:
+    struct Part {
+        fs::path output;
+        fs::path backup;
+        bool written = false;
+    };
+
+    static void RemoveBackup(const fs::path& backup) {
+        if (backup.empty()) return;
+        std::error_code ec;
+        fs::remove(backup, ec);
+        fs::remove(backup.parent_path(), ec);
+    }
+
+    std::vector<Part> myParts;
+};
+
+// New copies are distinct from updated originals; a failed write may discard them.
 class AssemblySaveFiles {
 public:
     explicit AssemblySaveFiles(const fs::path& target) : myTarget(target) {}
@@ -509,7 +591,7 @@ struct AssemblySaveTarget {
 
 // Rewrite only edited or renamed parts; repeated occurrences share one output.
 Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const AssemblySaveTarget& save,
-                          AssemblySaveFiles& files) {
+                          AssemblySaveFiles& files, PartWriteRollback& rollback) {
     std::map<fs::path, fs::path> preparedParts;
 
     for (Component& c : prepared.components) {
@@ -546,8 +628,12 @@ Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const
                 std::vector<std::uint8_t> partPreview;
                 if (copy)
                     if (auto oldPreview = doc::ReadBzcPreview(source)) partPreview = std::move(*oldPreview);
+                if (!copy) {
+                    if (const Status kept = rollback.BeforeWrite(output); !kept) return kept;
+                }
                 if (const Status s = doc::SaveBzc(*part, output, save.generator, save.kernelVersion, partPreview); !s)
                     return Error{std::format("Деталь «{}» не записана: {}", ToUtf8(output.filename()), s.GetError().message)};
+                if (!copy) rollback.PartWritten();
                 if (!platform::FileWritten(output))
                     return Error{std::format("Деталь «{}» не попала в папку проектов", ToUtf8(output.filename()))};
             }
@@ -556,6 +642,24 @@ Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const
     }
 
     return Status::Ok();
+}
+
+Expected<assembly::GatherResult> WriteAssemblyFiles(AssemblyState& state, assembly::Assembly& prepared,
+                                                   const AssemblySaveTarget& save, std::span<const std::uint8_t> preview,
+                                                   Notifications& notes, AssemblySaveFiles& files, PartWriteRollback& rollback) {
+    if (const Status written = WriteAssemblyParts(state, prepared, save, files, rollback); !written)
+        return written.GetError();
+
+    auto gathered = GatherBeside(prepared, save.source, save.destination, notes, &files);
+    if (!gathered.ok)
+        return Error{N_("Сборка НЕ сохранена: не все её детали удалось положить рядом с ней")};
+    const auto& target = save.destination;
+    if (const Status status = assembly::SaveAssembly(prepared, target, save.generator, save.kernelVersion, preview); !status)
+        return status.GetError();
+    if (!platform::FileWritten(target))
+        return Error{Trf("Не удалось записать «{}» в папку проектов: документ НЕ сохранён. "
+                         "Изменения не потеряны — документ открыт, сохраните его ещё раз", ToUtf8(target.filename()))};
+    return gathered;
 }
 
 // Adopt new links and mark parts clean only after the assembly file is written.
@@ -609,20 +713,18 @@ Status SaveAssemblyWithParts(Session& as, const fs::path& target, std::string_vi
                                   kernel::GeometryKernelVersion()};
     AssemblySaveFiles files(target);
     assembly::Assembly prepared = st.assembly;
-    if (const Status written = WriteAssemblyParts(st, prepared, save, files); !written) return written;
-
-    const auto gathered = GatherBeside(prepared, save.source, target, notes, &files);
-    if (!gathered.ok)
-        return Error{N_("Сборка НЕ сохранена: не все её детали удалось положить рядом с ней")};
-    if (const Status status = assembly::SaveAssembly(prepared, target, generator, save.kernelVersion, preview); !status)
-        return status;
-    if (!platform::FileWritten(target))
-        return Error{Trf("Не удалось записать «{}» в папку проектов: документ НЕ сохранён. "
-                         "Изменения не потеряны — документ открыт, сохраните его ещё раз", ToUtf8(target.filename()))};
+    PartWriteRollback rollback;
+    const auto written = WriteAssemblyFiles(st, prepared, save, preview, notes, files, rollback);
+    if (!written) {
+        const std::string failures = rollback.Restore();
+        if (!failures.empty()) return Error{std::string(Tr(written.GetError().message)) + '\n' + failures};
+        return written.GetError();
+    }
+    rollback.Commit();
     files.Commit();
 
     AdoptSavedPartPaths(st, prepared, save);
-    ReportCopiedParts(gathered, target, notes);
+    ReportCopiedParts(*written, target, notes);
     return Status::Ok();
 }
 

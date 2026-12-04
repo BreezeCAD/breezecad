@@ -261,4 +261,56 @@ TEST_CASE("extrude to a curved face rejects a profile outside the cylinder") {
     CHECK(model.Volume() == doctest::Approx(cylinderVolume).epsilon(1e-8));
 }
 
+TEST_CASE("extrude stop sources keep their precedence and distinct missing-face diagnostics") {
+    doc::Document d;
+    auto& supportSketch = AddSketch(d);
+    AddRect(d, supportSketch, {20, 0}, {30, 10});
+    const ObjectId support = AddExtrude(d, supportSketch.id, "13", BooleanOp::NewBody).id;
+
+    const ObjectId workPlane = AddWorkPlane(d, 7, 0, 0);
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {0, 0}, {10, 10});
+    auto& post = AddExtrude(d, sketch.id, "3", BooleanOp::NewBody);
+    post.toPlane = workPlane;
+    post.toFace = {.normal = {0, 0, 1}, .point = {25, 5, 13}};
+    post.toContext.emplace();
+    post.toContext->plane = *doc::origin::PlaneFrame(doc::origin::kPlaneXY);
+    post.toContext->plane.origin.z = 11;
+
+    kernel::Model model;
+    const auto rebuild = [&] {
+        d.MarkChanged(static_cast<std::size_t>(d.IndexOf(post.id)));
+        model.Rebuild(d);
+    };
+    const auto expectHeight = [&](double height) {
+        rebuild();
+        REQUIRE(post.status.state == FeatureState::Ok);
+        CHECK(model.Volume() == doctest::Approx(100 * (13 + height)));
+    };
+    expectHeight(3);   // Distance ignores the saved stop sources.
+    post.extent = doc::ExtentType::ToPlane;
+    expectHeight(11);  // Remembered face of another part.
+    post.toContext.reset();
+    expectHeight(7);   // Explicit work plane wins over the flat face.
+
+    post.toPlane = sketch.id;   // A selected but unusable plane must not fall through to the face.
+    rebuild();
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(post.status.message == "Выберите плоскость или грань, до которой выдавливать");
+    CHECK(model.Volume() == doctest::Approx(1300));
+    post.toPlane = {};
+    expectHeight(13);  // Without an explicit plane, use the actual cap of the other body.
+
+    d.Take(support);
+    rebuild();
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(post.status.message == "Выберите плоскость или грань, до которой выдавливать");
+    CHECK(model.Volume() == doctest::Approx(0));
+    post.toFace.curved = true;
+    rebuild();
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(post.status.message == "Грань «до» не найдена: выберите её заново");
+    CHECK(model.Volume() == doctest::Approx(0));
+}
+
 TEST_SUITE_END();

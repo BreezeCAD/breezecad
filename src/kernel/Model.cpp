@@ -1444,6 +1444,45 @@ Model::Progress Model::RebuildProgress() const { return {myImpl->sliceDone, myIm
 
 namespace {
 
+struct ExtrusionStop {
+    std::optional<Frame> plane;
+    std::optional<TopoDS_Face> curvedFace;
+};
+
+Expected<ExtrusionStop> ResolveExtrusionStop(const doc::ExtrudeFeature& feature,
+                                           const doc::Document& doc, const std::vector<Body>& bodies) {
+    if (feature.extent != doc::ExtentType::ToPlane) return ExtrusionStop{};
+    if (feature.toContext) return ExtrusionStop{feature.toContext->plane, {}};
+    if (feature.toPlane) return ExtrusionStop{PlaneOf(feature.toPlane, doc), {}};
+    if (!feature.toFace.IsSet()) return ExtrusionStop{};
+
+    // Search from the last body, using the same face matcher for the chosen kind of stop.
+    if (feature.toFace.curved) {
+        for (auto body = bodies.rbegin(); body != bodies.rend(); ++body)
+            if (auto face = occt::ResolveAnyFace(body->shape, feature.toFace))
+                return ExtrusionStop{{}, std::move(face)};
+        return Error{"Грань «до» не найдена: выберите её заново"};
+    }
+
+    for (auto body = bodies.rbegin(); body != bodies.rend(); ++body)
+        if (auto plane = occt::ResolvePlaneFrame(body->shape, feature.toFace))
+            return ExtrusionStop{std::move(plane), {}};
+    // MakeExtrusion reports a missing planar stop after its other input checks.
+    return ExtrusionStop{};
+}
+
+void ApplyExtrusion(doc::ExtrudeFeature& feature, Model::Impl& impl,
+                    std::vector<Body>& bodies, const doc::Document& doc) {
+    ApplySketchSolid(feature, impl, bodies, feature.status, doc,
+                     [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame)
+                         -> Expected<TopoDS_Shape> {
+                         const auto stop = ResolveExtrusionStop(feature, doc, bodies);
+                         if (!stop) return stop.GetError();
+                         return occt::MakeExtrusion(faces, feature, frame, ThroughAllLength(bodies, frame),
+                                                    stop->plane, stop->curvedFace);
+                     });
+}
+
 void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
                   const doc::Document& doc, std::size_t i) {
     if (auto* sk = dynamic_cast<doc::SketchFeature*>(&f)) {
@@ -1465,23 +1504,7 @@ void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
         if (sk->status.state == FeatureState::Ok && sk->HasBrokenProjections())
             sk->status = {FeatureState::Warning, N_("Проекция потеряла своё ребро или не сходится с эскизом после изменений выше по дереву")};
     } else if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(&f)) {
-        ApplySketchSolid(*ex, impl, bodies, ex->status, doc,
-                         [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame) {
-                             std::optional<Frame> target;
-                             std::optional<TopoDS_Face> until;
-                             if (ex->extent == doc::ExtentType::ToPlane) {
-                                 if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
-                                 else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
-                                 else if (ex->toFace.IsSet() && ex->toFace.curved) {
-                                     for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
-                                         until = occt::ResolveAnyFace(it->shape, ex->toFace);
-                                     if (!until) return Expected<TopoDS_Shape>(Error{"Грань «до» не найдена: выберите её заново"});
-                                 } else if (ex->toFace.IsSet())
-                                     for (auto it = bodies.rbegin(); it != bodies.rend() && !target; ++it)
-                                         target = occt::ResolvePlaneFrame(it->shape, ex->toFace);
-                             }
-                             return occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame), target, until);
-                         });
+        ApplyExtrusion(*ex, impl, bodies, doc);
     } else if (auto* rev = dynamic_cast<doc::RevolveFeature*>(&f)) {
         ApplySketchSolid(*rev, impl, bodies, rev->status, doc,
                          [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& profile, const Frame& frame) {

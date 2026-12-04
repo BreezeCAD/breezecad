@@ -322,10 +322,22 @@ TEST_CASE("several bodies in a STEP file become several bodies of one part") {
     // A new body after them is numbered on.
     doc::SketchFeature& sk = AddSketch(d);
     AddRect(d, sk, {100, 100}, {110, 110});
-    AddExtrude(d, sk.id, "5");
+    auto& post = AddExtrude(d, sk.id, "5");
     m.Rebuild(d);
     REQUIRE(m.Bodies().size() == 4);
     CHECK(m.Bodies()[3].name == "Тело4");
+
+    // The creation ID of the import names all three bodies, not the top of
+    // the first box. Even an exact geometric match cannot disambiguate it.
+    post.extent = doc::ExtentType::ToPlane;
+    post.toFace = {.normal = {0, 0, 1}, .point = {5, 5, 10}};
+    post.toFaceBody = f.id;
+    d.MarkChanged(static_cast<std::size_t>(d.IndexOf(post.id)));
+    m.Rebuild(d);
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(post.status.message == "Тело для грани «до» неоднозначно: выберите другую грань или плоскость");
+    REQUIRE(m.Bodies().size() == 3);
+    CHECK(m.Volume() == doctest::Approx(2000.0 + std::numbers::pi * 25 * 10).epsilon(1e-6));
 }
 
 TEST_CASE("STEP in inches comes in millimetres") {

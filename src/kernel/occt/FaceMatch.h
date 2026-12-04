@@ -25,6 +25,9 @@ std::optional<Frame> ResolvePlaneFrame(const TopoDS_Shape& body, const doc::Face
 /// its point whose normal there does not turn away from the stored one.
 std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::FaceReference& ref);
 
+/// Same search, restricted to non-planar faces.
+std::optional<TopoDS_Face> ResolveCurvedFace(const TopoDS_Shape& body, const doc::FaceReference& ref);
+
 /// Outward unit normal of `face` at the point of it nearest `around`.
 std::optional<Vec3> NormalAt(const TopoDS_Face& face, const Vec3& around);
 

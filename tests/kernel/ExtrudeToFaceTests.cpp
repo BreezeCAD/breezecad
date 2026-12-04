@@ -1,10 +1,12 @@
 #include "../Fixtures.h"
+#include "document/BzcFile.h"
 #include "document/WorkPlaneFeature.h"
 #include "kernel/Model.h"
 
 #include <doctest.h>
 
 #include <cmath>
+#include <nlohmann/json.hpp>
 #include <vector>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
@@ -40,11 +42,12 @@ doc::RevolveFeature& AddLathe(doc::Document& d, const std::vector<Vec2>& profile
 
 /// A 10 x 10 post from the XY plane up to the curved face picked at
 /// (1, y, z), outward normal `normal`.
-doc::ExtrudeFeature& AddPostUpTo(doc::Document& d, Vec3 point, Vec3 normal) {
+doc::ExtrudeFeature& AddPostUpTo(doc::Document& d, ObjectId owner, Vec3 point, Vec3 normal) {
     auto& sk = AddSketch(d);
     AddRect(d, sk, {-5, -5}, {5, 5});
     auto& post = AddExtrude(d, sk.id, "1", BooleanOp::NewBody);
     post.extent = doc::ExtentType::ToPlane;
+    post.toFaceBody = owner;
     post.toFace = {.normal = normal.Normalized(), .point = point, .curved = true};
     return post;
 }
@@ -90,7 +93,7 @@ TEST_CASE("extrude up to a curved face of a body of revolution, picked on its se
                 auto& rev = AddLathe(d, c.profile);
                 const double z = 40 - std::sqrt(400 - y * y);
                 const Vec3 normal = Vec3{0, y, z - 40}.Normalized();
-                auto& post = AddPostUpTo(d, Vec3{1, y, z} - normal * sag, normal);
+                auto& post = AddPostUpTo(d, rev.id, Vec3{1, y, z} - normal * sag, normal);
                 kernel::Model model;
                 model.Rebuild(d);
                 REQUIRE(rev.status.state == FeatureState::Ok);
@@ -123,7 +126,7 @@ TEST_CASE("extrude up to a cone, a torus and a sphere picked on the seam") {
             }
             auto& rev = AddRevolve(d, sk.id, {doc::RevolveAxisKind::SketchLine, AddAxis(d, sk, {-40, 40}, {40, 40})});
             const double z = 40 - std::sqrt(rho * rho - y * y);
-            auto& post = AddPostUpTo(d, {1, y, z}, {0, y, z - 40});
+            auto& post = AddPostUpTo(d, rev.id, {1, y, z}, {0, y, z - 40});
             kernel::Model model;
             model.Rebuild(d);
             REQUIRE(rev.status.state == FeatureState::Ok);
@@ -236,7 +239,7 @@ TEST_CASE("extrude preserves the rise of a shallow slanted work plane") {
 TEST_CASE("extrude to a curved face rejects a profile outside the cylinder") {
     doc::Document d;
     auto& cylinder = AddLathe(d, {{-30, 20}, {30, 20}, {30, 40}, {-30, 40}});
-    auto& post = AddPostUpTo(d, {1, 0, 20}, {0, 0, -1});
+    auto& post = AddPostUpTo(d, cylinder.id, {1, 0, 20}, {0, 0, -1});
     auto* profile = d.FindAs<doc::SketchFeature>(post.sketch);
     REQUIRE(profile);
 
@@ -261,7 +264,7 @@ TEST_CASE("extrude to a curved face rejects a profile outside the cylinder") {
     CHECK(model.Volume() == doctest::Approx(cylinderVolume).epsilon(1e-8));
 }
 
-TEST_CASE("extrude stop sources keep their precedence and distinct missing-face diagnostics") {
+TEST_CASE("extrude stop sources keep their precedence") {
     doc::Document d;
     auto& supportSketch = AddSketch(d);
     AddRect(d, supportSketch, {20, 0}, {30, 10});
@@ -273,6 +276,7 @@ TEST_CASE("extrude stop sources keep their precedence and distinct missing-face 
     auto& post = AddExtrude(d, sketch.id, "3", BooleanOp::NewBody);
     post.toPlane = workPlane;
     post.toFace = {.normal = {0, 0, 1}, .point = {25, 5, 13}};
+    post.toFaceBody = support;
     post.toContext.emplace();
     post.toContext->plane = *doc::origin::PlaneFrame(doc::origin::kPlaneXY);
     post.toContext->plane.origin.z = 11;
@@ -301,16 +305,65 @@ TEST_CASE("extrude stop sources keep their precedence and distinct missing-face 
     post.toPlane = {};
     expectHeight(13);  // Without an explicit plane, use the actual cap of the other body.
 
-    d.Take(support);
-    rebuild();
-    CHECK(post.status.state == FeatureState::Error);
-    CHECK(post.status.message == "Выберите плоскость или грань, до которой выдавливать");
-    CHECK(model.Volume() == doctest::Approx(0));
-    post.toFace.curved = true;
+    post.toFace.curved = true;   // The owner exists but only has planes.
     rebuild();
     CHECK(post.status.state == FeatureState::Error);
     CHECK(post.status.message == "Грань «до» не найдена: выберите её заново");
-    CHECK(model.Volume() == doctest::Approx(0));
+    CHECK(model.Volume() == doctest::Approx(1300));
+}
+
+TEST_CASE("extrude stop follows its saved body, not another body with the same face") {
+    doc::Document d;
+    auto& supportSketch = AddSketch(d);
+    AddRect(d, supportSketch, {20, 0}, {30, 10});
+    auto& support = AddExtrude(d, supportSketch.id, "13");
+    auto& secondSketch = AddSketch(d);
+    AddRect(d, secondSketch, {-30, 0}, {-20, 10});
+    auto& second = AddExtrude(d, secondSketch.id, "20");
+    auto& twin = AddExtrude(d, supportSketch.id, "13");
+
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {0, 0}, {10, 10});
+    auto& post = AddExtrude(d, sketch.id, "1");
+    post.extent = doc::ExtentType::ToPlane;
+    post.toFace = {.normal = {0, 0, 1}, .point = {25, 5, 13}};
+    post.toFaceBody = support.id;
+
+    const auto replay = [&](const std::string& json, ObjectId expectedOwner, double volume, const char* error = nullptr) {
+        auto opened = doc::DocumentFromJson(json);
+        REQUIRE(opened);
+        auto* feature = opened->FindAs<doc::ExtrudeFeature>(post.id);
+        REQUIRE(feature);
+        CHECK(feature->toFace == post.toFace);
+        CHECK(feature->toFaceBody == expectedOwner);
+        kernel::Model model;
+        model.Rebuild(*opened);
+        CHECK(model.Volume() == doctest::Approx(volume));
+        if (error) {
+            CHECK(feature->status.state == FeatureState::Error);
+            CHECK(feature->status.message == error);
+        } else {
+            CHECK_MESSAGE(feature->status.state == FeatureState::Ok, feature->status.message);
+        }
+    };
+    // Two later bodies: one with a different height, one geometrically identical.
+    // 10 × 10 mm² for each plus the post; the selected body's ID is the only link.
+    replay(doc::DocumentToJson(d), support.id, 100 * (13 + 13 + 20 + 13));
+
+    d.Move(second.id, static_cast<std::size_t>(d.IndexOf(twin.id)));
+    support.distance.expression = "17";
+    replay(doc::DocumentToJson(d), support.id, 100 * (17 + 13 + 20 + 17));
+
+    support.suppressed = true;
+    replay(doc::DocumentToJson(d), support.id, 100 * (13 + 20),
+           "Тело для грани «до» не найдено: выберите грань заново");
+
+    // A legacy file contains the same face geometry but no way to recover who owned it.
+    support.suppressed = false;
+    nlohmann::json legacy = nlohmann::json::parse(doc::DocumentToJson(d));
+    legacy.at("features").back().at("toFace").erase("body");
+    replay(legacy.dump(), {}, 100 * (17 + 13 + 20),
+           "Не сохранено тело для грани «до»: выберите грань заново");
 }
 
 TEST_SUITE_END();

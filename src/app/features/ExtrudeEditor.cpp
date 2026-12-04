@@ -53,7 +53,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
     auto& f = static_cast<doc::ExtrudeFeature&>(feature);
     if (f.extent == ExtentType::ToPlane) {
         myArrow.Release();
-        if (!f.toPlane && !f.toFace.IsSet()) myPickTarget = true;
+        if (!f.toContext && !f.toPlane && (!f.toFace.IsSet() || !f.toFaceBody)) myPickTarget = true;
         if (!myPickTarget) return false;
         // A flat face of the body under the cursor; elsewhere an origin or
         // work plane. Planes lie over the body, so they are offered only
@@ -65,9 +65,14 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
         // Another part's face nearer than this part's own (edited in an assembly): that one.
         const bool contextNearer = session.host && session.host->assembly && view.vf.hovered && app.viewport.PickContextFace(at);
         if (!contextNearer && view.vf.hovered && app.viewport.OriginalUnder(at)) {
-            const std::optional<doc::FaceReference> face = app.viewport.PickFace(at, true);
+            const auto face = app.viewport.PickOriginalFace(at, true);
             if (face && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                f.toFace = *face;
+                if (!face->body) {
+                    app.notes.Info(Tr("Это тело нельзя однозначно определить: выберите другую грань или плоскость"));
+                    return true;
+                }
+                f.toFace = face->face;
+                f.toFaceBody = face->body;
                 f.toPlane = {};
                 f.toContext.reset();
                 myPickTarget = false;
@@ -98,6 +103,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
                     if (const assembly::Component* c = st.assembly.FindComponent(ctx->body)) link.componentName = c->name;
                     f.toContext = std::move(link);
                     f.toFace = {};
+                    f.toFaceBody = {};
                     f.toPlane = {};
                     myPickTarget = false;
                     Changed(session);
@@ -108,6 +114,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
         PickPlane(app, session, f.toPlane, view.vf);
         if (f.toPlane != before) {
             f.toFace = {};
+            f.toFaceBody = {};
             f.toContext.reset();
             myPickTarget = false;
         }
@@ -235,7 +242,7 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
                                                         : Trf("грань «{}»", f.toContext->componentName);
         } else if (const doc::Feature* p = f.toPlane ? session.doc.Find(f.toPlane) : nullptr) {
             target = p->name;
-        } else if (f.toFace.IsSet()) {
+        } else if (f.toFace.IsSet() && f.toFaceBody) {
             target = f.toFace.curved ? Tr("кривая грань") : Tr("плоская грань");
         }
         if (PickChip(ui, "##to", Tr("До"), target, myPickTarget, width)) myPickTarget = true;

@@ -432,6 +432,7 @@ TEST_CASE("extrude up to a curved face") {
     AddRect(d, postSketch, {-5, -5}, {5, 5});
     auto& post = AddExtrude(d, postSketch.id, "1", BooleanOp::NewBody);
     post.extent = doc::ExtentType::ToPlane;
+    post.toFaceBody = bar.id;
     post.toFace = {.normal = {0, 0, -1}, .point = {0, 0, 20}, .curved = true};
     model.Rebuild(d);
     REQUIRE(post.status.state == FeatureState::Ok);

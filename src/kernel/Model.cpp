@@ -1456,19 +1456,21 @@ Expected<ExtrusionStop> ResolveExtrusionStop(const doc::ExtrudeFeature& feature,
     if (feature.toPlane) return ExtrusionStop{PlaneOf(feature.toPlane, doc), {}};
     if (!feature.toFace.IsSet()) return ExtrusionStop{};
 
-    // Search from the last body, using the same face matcher for the chosen kind of stop.
-    if (feature.toFace.curved) {
-        for (auto body = bodies.rbegin(); body != bodies.rend(); ++body)
-            if (auto face = occt::ResolveAnyFace(body->shape, feature.toFace))
-                return ExtrusionStop{{}, std::move(face)};
-        return Error{"Грань «до» не найдена: выберите её заново"};
+    if (!feature.toFaceBody) return Error{N_("Не сохранено тело для грани «до»: выберите грань заново")};
+    const Body* owner = nullptr;
+    for (const Body& body : bodies) {
+        if (body.id != feature.toFaceBody) continue;
+        if (owner) return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+        owner = &body;
     }
-
-    for (auto body = bodies.rbegin(); body != bodies.rend(); ++body)
-        if (auto plane = occt::ResolvePlaneFrame(body->shape, feature.toFace))
-            return ExtrusionStop{std::move(plane), {}};
-    // MakeExtrusion reports a missing planar stop after its other input checks.
-    return ExtrusionStop{};
+    if (!owner) return Error{N_("Тело для грани «до» не найдено: выберите грань заново")};
+    if (feature.toFace.curved) {
+        if (auto face = occt::ResolveCurvedFace(owner->shape, feature.toFace))
+            return ExtrusionStop{{}, std::move(face)};
+    } else if (auto plane = occt::ResolvePlaneFrame(owner->shape, feature.toFace)) {
+        return ExtrusionStop{std::move(plane), {}};
+    }
+    return Error{N_("Грань «до» не найдена: выберите её заново")};
 }
 
 void ApplyExtrusion(doc::ExtrudeFeature& feature, Model::Impl& impl,

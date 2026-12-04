@@ -48,7 +48,11 @@ void ExtrudeFeature::SaveFields(Json& out) const {
     if (extent == ExtentType::Asymmetric) out["distance2"] = ToJson(distance2);   // added in 0.2.2, optional
     if (extent == ExtentType::ToPlane) {
         if (toPlane) out["toPlane"] = toPlane.value;
-        if (toFace.IsSet()) out["toFace"] = ToJson(toFace);
+        if (toFace.IsSet()) {
+            Json face = ToJson(toFace);
+            if (toFaceBody) face["body"] = ToJson(toFaceBody);
+            out["toFace"] = std::move(face);
+        }
         if (toContext)   // 0.2.5: a face of another part of an assembly
             out["toContext"] = {{"assembly", toContext->assembly},
                                 {"component", toContext->component.value},
@@ -68,8 +72,11 @@ Status ExtrudeFeature::LoadFields(const Json& in) {
         return Error{"Выдавливание: повреждены параметры"};
     if (!ExtentTypeFromId(ext, f.extent)) return Error{std::format("Выдавливание: неизвестный способ «{}»", ext)};
     if (const auto it = in.find("toPlane"); it != in.end() && it->is_number_unsigned()) f.toPlane = ObjectId{it->get<std::uint64_t>()};
-    if (const auto it = in.find("toFace"); it != in.end() && !json_io::Read(*it, f.toFace))
-        return Error{"Выдавливание: повреждена грань «до»"};
+    if (const auto it = in.find("toFace"); it != in.end()) {
+        if (!json_io::Read(*it, f.toFace) || !ReadMember(*it, "body", f.toFaceBody) ||
+            f.toFaceBody.value >= IdGenerator::kLargest)
+            return Error{"Выдавливание: повреждена грань «до»"};
+    }
     if (const auto it = in.find("toContext"); it != in.end() && it->is_object()) {
         ContextPlane c;
         c.assembly = it->value("assembly", std::string{});
@@ -93,6 +100,7 @@ Status ExtrudeFeature::LoadFields(const Json& in) {
     distance2 = std::move(f.distance2);
     toPlane   = f.toPlane;
     toFace    = f.toFace;
+    toFaceBody = f.toFaceBody;
     toContext = std::move(f.toContext);
     return Status::Ok();
 }

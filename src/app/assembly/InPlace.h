@@ -51,27 +51,14 @@ ObjectId CreatePartAt(AppContext& app, Session& session, const std::string& name
 /// (then it is copied beside it under that name).
 std::filesystem::path NewPartFile(const Session& session, const std::string& name);
 
-/// Saving an assembly with parts edited in it (Workspace::SaveTo calls these):
-/// the parts made in it written into their own files first (so their copies
-/// beside the assembly can be made)…
-/// Only those some component still uses (`users`, from PartUsers): one whose
-/// creation was undone gets no file.
-bool WriteCreatedParts(Session& assembly, const std::vector<std::vector<ObjectId>>& users, std::string& error);
-/// Which components use each part edited in the assembly (parallel to
-/// AssemblyState::parts) while the assembly is at `file` — taken before the
-/// parts are gathered beside it, which changes their paths…
-std::vector<std::vector<ObjectId>> PartUsers(const Session& assembly, const std::filesystem::path& file);
-/// …then, once every part lies beside the assembly at `target`, the edited
-/// ones written into those files (the copies), never into the originals
-/// elsewhere.
-bool WriteEditedParts(Session& assembly, const std::vector<std::vector<ObjectId>>& users,
-                      const std::filesystem::path& target, std::string& error);
+/// Copies external components beside a saved assembly, reporting the outcome.
+bool GatherAssemblyParts(assembly::Assembly& assembly, const std::filesystem::path& from,
+                         const std::filesystem::path& target, Notifications& notes);
 
-/// The assembly is saved under another name (its first save, «Сохранить
-/// как»): projections its parts took from each other say the new name, or
-/// they would stop following. Parts that have such projections are taken
-/// into memory to be written with the assembly.
-void RenameContext(Session& assembly, const std::string& from, const std::string& to);
+/// Saves the assembly and any in-place edits, then publishes their new paths
+/// and saved markers in the session.
+Status SaveAssemblyWithParts(Session& assembly, const std::filesystem::path& target, std::string_view generator,
+                             std::span<const std::uint8_t> preview, Notifications& notes);
 
 /// A part file about to be opened in a tab: an assembly holding it in memory
 /// with changes not saved says so (and it is not opened); one holding it

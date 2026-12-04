@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -18,6 +19,9 @@
 namespace bz::app {
 
 class Session;
+
+bool UsesPartContext(const doc::Document& part, std::string_view name);
+void RenamePartContext(doc::Document& part, std::string_view from, std::string_view to);
 
 class AssemblyState {
 public:
@@ -152,6 +156,11 @@ public:
     bool CanRedo() const { return !myRedo.empty(); }
     std::string UndoLabel() const { return myUndo.empty() ? std::string{} : myUndo.back().label; }
     std::string RedoLabel() const { return myRedo.empty() ? std::string{} : myRedo.back().label; }
+
+    /// Keeps undo, redo and an active in-place edit attached to the saved parts.
+    void RebaseHistory(const std::filesystem::path& from, const std::filesystem::path& target,
+                       const std::map<std::filesystem::path, std::filesystem::path>& paths,
+                       std::string_view oldName, std::string_view newName);
 
     /// Saved-state marker, like doc::History.
     void MarkSaved() { mySaved = assembly.Revision(); mySavedLook = assembly.LookRevision(); myUnsaved = false; }

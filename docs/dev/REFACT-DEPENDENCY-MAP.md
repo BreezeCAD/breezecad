@@ -36,7 +36,7 @@
 
 ### Чертёж
 
-[DrawingEditor.cpp](../../src/app/drawing/DrawingEditor.cpp) применяет действия через [`DrawingState::Change`](../../src/app/drawing/DrawingState.cpp). Там же снимки `Undo/Redo`. [`DrawingViews::ModelFile`](../../src/app/drawing/DrawingViews.cpp) разрешает ссылку на документ модели; хранение и формат принадлежат [DrawingFile.cpp](../../src/drawing/DrawingFile.cpp). Когда меняется путь чертежа, проверять текущий документ, историю и повторное открытие: одинаковое относительное имя не доказывает тождество модели.
+[DrawingEditor.cpp](../../src/app/drawing/DrawingEditor.cpp) применяет действия через [`DrawingState::Change`](../../src/app/drawing/DrawingState.cpp). Там же снимки `Undo/Redo`: каждый хранит путь чертежа на момент правки, чтобы при восстановлении ссылки на модели пересчитывались относительно текущего файла. [`DrawingViews::ModelFile`](../../src/app/drawing/DrawingViews.cpp) разрешает ссылку на документ модели; хранение и формат принадлежат [DrawingFile.cpp](../../src/drawing/DrawingFile.cpp). Когда меняется путь чертежа, проверять текущий документ, историю и повторное открытие: одинаковое относительное имя не доказывает тождество модели.
 
 ### Перестроение и публикация формы
 

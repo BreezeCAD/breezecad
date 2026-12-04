@@ -67,8 +67,10 @@ private:
     struct Step {
         std::string label;
         std::string json;   ///< the drawing before (undo) or after (redo) the step
+        std::filesystem::path modelBase;   ///< drawing file the snapshot's model paths refer to
     };
-    void Restore(const std::string& json);
+    Step Snapshot(std::string label) const;
+    void Restore(const Step& step);
     std::vector<Step> myUndo, myRedo;
     std::uint64_t myRevision = 0, mySavedRevision = 0;
 };

@@ -33,16 +33,21 @@ int DrawingState::SheetNumber() const {
 }
 
 void DrawingState::Change(std::string label, const std::function<void(drawing::Drawing&)>& change) {
-    myUndo.push_back({std::move(label), drawing::ToJson(drawing)});
+    myUndo.push_back(Snapshot(std::move(label)));
     if (myUndo.size() > kUndoDepth) myUndo.erase(myUndo.begin());
     myRedo.clear();
     change(drawing);
     ++myRevision;
 }
 
-void DrawingState::Restore(const std::string& json) {
-    Expected<drawing::Drawing> back = drawing::FromJson(json);
+DrawingState::Step DrawingState::Snapshot(std::string label) const {
+    return {std::move(label), drawing::ToJson(drawing), savedAt};
+}
+
+void DrawingState::Restore(const Step& step) {
+    Expected<drawing::Drawing> back = drawing::FromJson(step.json);
     if (!back) return;   // our own snapshot: cannot fail; if it does, nothing changes
+    if (step.modelBase != savedAt) RebasePaths(*back, step.modelBase, savedAt);
     const ObjectId shown = activeSheet;
     drawing = std::move(*back);
     activeSheet = shown;   // Sheet() falls back to the first one when it is gone
@@ -53,16 +58,16 @@ void DrawingState::Undo() {
     if (myUndo.empty()) return;
     Step step = std::move(myUndo.back());
     myUndo.pop_back();
-    myRedo.push_back({step.label, drawing::ToJson(drawing)});
-    Restore(step.json);
+    myRedo.push_back(Snapshot(step.label));
+    Restore(step);
 }
 
 void DrawingState::Redo() {
     if (myRedo.empty()) return;
     Step step = std::move(myRedo.back());
     myRedo.pop_back();
-    myUndo.push_back({step.label, drawing::ToJson(drawing)});
-    Restore(step.json);
+    myUndo.push_back(Snapshot(step.label));
+    Restore(step);
 }
 
 std::string DrawingState::StoredPath(const std::filesystem::path& path) {

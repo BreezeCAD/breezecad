@@ -57,6 +57,8 @@
 namespace bz::kernel::occt {
 namespace {
 
+constexpr double kStraightDraftAngle = 1e-9;
+
 bool IsEmpty(const TopoDS_Shape& shape) {
     if (shape.IsNull()) return true;
     TopExp_Explorer it(shape, TopAbs_SOLID);
@@ -101,7 +103,7 @@ TopoDS_Shape SweepWithHoles(const TopoDS_Face& face, const gp_Vec& dir, double l
 
 /// One face swept along `dir` by `length`, optionally with a draft angle.
 TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper) {
-    if (std::abs(taper) < 1e-9) return BRepPrimAPI_MakePrism(face, dir * length).Shape();
+    if (std::abs(taper) < kStraightDraftAngle) return BRepPrimAPI_MakePrism(face, dir * length).Shape();
     int wires = 0;
     for (TopExp_Explorer it(face, TopAbs_WIRE); it.More(); it.Next()) ++wires;
     if (wires > 1) return SweepWithHoles(face, dir, length, taper);
@@ -227,6 +229,27 @@ Expected<TopoDS_Shape> CutToFace(const TopoDS_Shape& prism, const TopoDS_Face& f
     return Error{"Грань «до» не перекрывает выдавливание: выберите другую грань или плоскость"};
 }
 
+/// A straight sweep keeps its footprint. Line-to-plane distance is affine,
+/// so the corners of a box enclosing the profiles bound every profile ray.
+Expected<double> StraightReachToPlane(const std::vector<TopoDS_Face>& profiles, const Frame& plane, const gp_Vec& direction) {
+    Bnd_Box bounds;
+    for (const auto& face : profiles) BRepBndLib::AddOptimal(face, bounds, false, false);
+    if (bounds.IsVoid() || bounds.IsOpen())
+        return Error{"Не удалось определить границы профиля для выдавливания до плоскости"};
+
+    double x0, y0, z0, x1, y1, z1;
+    bounds.Get(x0, y0, z0, x1, y1, z1);
+    const double speed = plane.normal.Dot(Vec3{direction.X(), direction.Y(), direction.Z()});
+    const Vec3 along = plane.normal * (1.0 / speed);
+    const Vec3 corner{along.x < 0 ? x1 : x0, along.y < 0 ? y1 : y0, along.z < 0 ? z1 : z0};
+    const double reach = (plane.origin - corner).Dot(along);
+    if (!std::isfinite(reach) || reach <= Precision::Confusion())
+        return Error{"Плоскость «до» не пересекает выдавливание"};
+
+    // Leave room for the clipping plane beyond the temporary sweep cap.
+    return reach + std::max(100.0 * Precision::Confusion(), reach * 1e-8);
+}
+
 } // namespace
 
 Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, const doc::ExtrudeFeature& f,
@@ -288,11 +311,16 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
     // on decides the direction); at an angle, far enough and then cut by it,
     // so the end takes the plane's slope.
     std::optional<gp_Pln> slanted;
+    const bool straight = std::abs(f.taper.value) < kStraightDraftAngle;
     if (f.extent == doc::ExtentType::ToPlane) {
         if (!target) return Error{"Выберите плоскость или грань, до которой выдавливать"};
         const double across = target->normal.Dot(frame.normal);
         if (std::abs(across) < 1e-6) return Error{"Плоскость «до» параллельна направлению выдавливания — до неё не дойти"};
-        if (std::abs(std::abs(across) - 1.0) < 1e-9) {
+        // The dot product loses small angles when it rounds towards 1.
+        // Drafted sweeps retain their previous classification and reach.
+        const bool parallel = straight ? target->normal.Cross(frame.normal).Length() <= Precision::Angular()
+                                       : std::abs(std::abs(across) - 1.0) < 1e-9;
+        if (parallel) {
             const double gap = (target->origin - frame.origin).Dot(frame.normal);
             if (std::abs(gap) < 1e-6) return Error{"Плоскость «до» совпадает с плоскостью эскиза"};
             dir = gp_Vec(frame.normal.x, frame.normal.y, frame.normal.z) * (gap < 0 ? -1.0 : 1.0);
@@ -303,21 +331,26 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
                              gp_Dir(target->normal.x, target->normal.y, target->normal.z));
         }
     }
-    if (length <= 1e-6) return Error{"Расстояние должно быть больше нуля"};
-
-    // Symmetric starts half the length behind the sketch plane; asymmetric
-    // starts `distance2` behind it and goes `distance` beyond it.
-    double behind = 0.0;
-    if (f.extent == doc::ExtentType::Symmetric) behind = length / 2.0;
-    if (f.extent == doc::ExtentType::Asymmetric) {
-        if (f.distance2.value <= 1e-6) return Error{"Расстояние должно быть больше нуля"};
-        behind = f.distance2.value;
-        length += behind;
-    }
-    gp_Trsf shift;
-    if (behind > 0.0) shift.SetTranslation(dir * (-behind));
-
     try {
+        if (slanted && straight) {
+            const auto reach = StraightReachToPlane(faces, *target, dir);
+            if (!reach) return reach.GetError();
+            length = *reach;
+        }
+        if (length <= 1e-6) return Error{"Расстояние должно быть больше нуля"};
+
+        // Symmetric starts half the length behind the sketch plane; asymmetric
+        // starts `distance2` behind it and goes `distance` beyond it.
+        double behind = 0.0;
+        if (f.extent == doc::ExtentType::Symmetric) behind = length / 2.0;
+        if (f.extent == doc::ExtentType::Asymmetric) {
+            if (f.distance2.value <= 1e-6) return Error{"Расстояние должно быть больше нуля"};
+            behind = f.distance2.value;
+            length += behind;
+        }
+        gp_Trsf shift;
+        if (behind > 0.0) shift.SetTranslation(dir * (-behind));
+
         TopoDS_Shape result;
         for (const TopoDS_Face& face : faces) {
             const TopoDS_Face start =
@@ -327,13 +360,19 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
             result = result.IsNull() ? piece : BRepAlgoAPI_Fuse(result, piece).Shape();
         }
         if (slanted) {
-            // Keep the part on the sketch's side of the plane.
-            GProp_GProps props;
-            for (const TopoDS_Face& face : faces) BRepGProp::SurfaceProperties(face, props);
+            // For a straight sweep, keep what comes before the target in
+            // the sweep direction, including when it crosses the footprint.
+            gp_Pnt keep = slanted->Location().Translated(-dir);
+            if (!straight) {
+                GProp_GProps props;
+                for (const TopoDS_Face& face : faces) BRepGProp::SurfaceProperties(face, props);
+                keep = props.CentreOfMass(); // existing drafted-sweep convention
+            }
             const TopoDS_Face plane = BRepBuilderAPI_MakeFace(*slanted).Face();
-            const TopoDS_Solid half = BRepPrimAPI_MakeHalfSpace(plane, props.CentreOfMass()).Solid();
-            result = BRepAlgoAPI_Common(result, half).Shape();
-            if (IsEmpty(result)) return Error{"Плоскость «до» не пересекает выдавливание"};
+            const TopoDS_Solid half = BRepPrimAPI_MakeHalfSpace(plane, keep).Solid();
+            BRepAlgoAPI_Common clip(result, half);
+            if (!clip.IsDone() || IsEmpty(clip.Shape())) return Error{"Плоскость «до» не пересекает выдавливание"};
+            result = clip.Shape();
         }
         return Clean(result);
     } catch (const Standard_Failure& failure) {

@@ -1,4 +1,5 @@
 #include "../Fixtures.h"
+#include "document/WorkPlaneFeature.h"
 #include "kernel/Model.h"
 
 #include <doctest.h>
@@ -57,6 +58,15 @@ double PostUnder(double r) {
         area += (40 - std::sqrt(r * r - y * y)) * 10.0 / n;
     }
     return area * 10;
+}
+
+ObjectId AddWorkPlane(doc::Document& d, double z, double dx, double dy) {
+    auto plane = std::make_unique<doc::WorkPlaneFeature>();
+    const ObjectId id = plane->id = d.Ids().Next();
+    plane->method = doc::WorkPlaneMethod::ThreePoints;
+    plane->points = {{0, 0, z}, {10, 0, z + 10 * dx}, {0, 10, z + 10 * dy}};
+    d.Insert(std::move(plane), d.FeatureCount());
+    return id;
 }
 
 } // namespace
@@ -122,6 +132,105 @@ TEST_CASE("extrude up to a cone, a torus and a sphere picked on the seam") {
         }
         CHECK(built[0] == doctest::Approx(built[1]));   // the same post wherever the face was picked
     }
+}
+
+TEST_CASE("extrude reaches a distant slanted work plane on either sweep side") {
+    for (const double offset : {10.0, 3000.0, -3000.0}) {
+        CAPTURE(offset);
+        doc::Document d;
+        auto& sketch = AddSketch(d);
+        AddRect(d, sketch, {-5, -5}, {5, 5});
+
+        const ObjectId target = AddWorkPlane(d, offset, 1, 0);
+        auto& post = AddExtrude(d, sketch.id, "1", BooleanOp::NewBody);
+        post.extent = doc::ExtentType::ToPlane;
+        post.toPlane = target;
+        post.reversed = offset < 0;
+        kernel::Model model;
+        model.Rebuild(d);
+        REQUIRE(post.status.state == FeatureState::Ok);
+        const auto bounds = model.BoundingBox();
+        REQUIRE(bounds.has_value());
+        const double tip = offset > 0 ? bounds->max.z : bounds->min.z;
+        CHECK(tip == doctest::Approx(offset + (offset > 0 ? 5 : -5)).epsilon(1e-8));
+        // For z = offset + x on a symmetric 10-by-10 footprint, the mean
+        // height is |offset|; the formula uses no result from the CAD kernel.
+        CHECK(model.Volume() == doctest::Approx(100 * std::abs(offset)).epsilon(1e-8));
+    }
+}
+
+TEST_CASE("extrude to a slanted work plane derives depth from the shifted profile") {
+    for (const double sign : {1.0, -1.0}) {
+        CAPTURE(sign);
+        doc::Document d;
+        auto& sketch = AddSketch(d);
+        AddRect(d, sketch, {120, 40}, {130, 50});
+        const ObjectId target = AddWorkPlane(d, 3000 * sign, sign, 2 * sign);
+        auto& post = AddExtrude(d, sketch.id, "1", BooleanOp::NewBody);
+        post.extent = doc::ExtentType::ToPlane;
+        post.toPlane = target;
+        post.reversed = sign < 0;
+        kernel::Model model;
+        model.Rebuild(d);
+        REQUIRE(post.status.state == FeatureState::Ok);
+        const auto bounds = model.BoundingBox();
+        REQUIRE(bounds.has_value());
+        const double tip = sign > 0 ? bounds->max.z : bounds->min.z;
+        const double base = sign > 0 ? bounds->min.z : bounds->max.z;
+        CHECK(tip == doctest::Approx(sign * 3230).epsilon(1e-8));
+        CHECK(std::abs(base) < 1e-6);
+        // Corner depths 3200, 3210, 3220, 3230 average to 3215 mm.
+        CHECK(model.Volume() == doctest::Approx(321500).epsilon(1e-8));
+    }
+}
+
+TEST_CASE("extrude to a slanted work plane crossing the profile keeps the forward wedge") {
+    doc::Document d;
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {-5, -5}, {5, 5});
+    const ObjectId target = AddWorkPlane(d, 0, 1, 0);
+    auto& post = AddExtrude(d, sketch.id, "1", BooleanOp::NewBody);
+    post.extent = doc::ExtentType::ToPlane;
+    post.toPlane = target;
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(post.status.state == FeatureState::Ok);
+    const auto bounds = model.BoundingBox();
+    REQUIRE(bounds.has_value());
+    CHECK(bounds->max.z == doctest::Approx(5.0).epsilon(1e-6));
+    // The part on x >= 0 has a triangular section 5 by 5, width 10.
+    CHECK(model.Volume() == doctest::Approx(125).epsilon(1e-8));
+}
+
+TEST_CASE("extrude rejects a slanted work plane entirely behind the sweep") {
+    doc::Document d;
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {-5, -5}, {5, 5});
+    const ObjectId target = AddWorkPlane(d, -20, 1, 0);
+    auto& post = AddExtrude(d, sketch.id, "1", BooleanOp::NewBody);
+    post.extent = doc::ExtentType::ToPlane;
+    post.toPlane = target;
+    kernel::Model model;
+    model.Rebuild(d);
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(0.0));
+}
+
+TEST_CASE("extrude preserves the rise of a shallow slanted work plane") {
+    doc::Document d;
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {100, 0}, {200, 10});
+    const ObjectId target = AddWorkPlane(d, 10, 0.00004, 0);
+    auto& post = AddExtrude(d, sketch.id, "1", BooleanOp::NewBody);
+    post.extent = doc::ExtentType::ToPlane;
+    post.toPlane = target;
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(post.status.state == FeatureState::Ok);
+    const auto bounds = model.BoundingBox();
+    REQUIRE(bounds.has_value());
+    CHECK(bounds->max.z == doctest::Approx(10.008).epsilon(1e-6));
+    CHECK(model.Volume() == doctest::Approx(10006).epsilon(1e-7));
 }
 
 TEST_SUITE_END();

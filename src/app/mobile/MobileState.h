@@ -5,10 +5,14 @@
 
 #include "app/mobile/Gestures.h"
 
+#include "core/Id.h"
+
 #include <imgui.h>
 
 #include <string>
 #include <vector>
+
+namespace bz::app { class OperationEditor; class Session; }
 
 namespace bz::app::mobile {
 
@@ -37,6 +41,11 @@ struct ScreenEdges {
 };
 
 struct MobileState {
+    OperationEditor* handleEditor = nullptr;
+    const Session* handleDocument = nullptr;
+    ObjectId handleFeature{};
+    std::vector<ImVec2> handleTips;   ///< visible operation handles from the last viewport frame
+    float handleTouchRadius = 0;
     bool phone = false;         ///< the phone layout is on this frame
     bool touchScreen = false;   ///< fingers are the main input (Android)
 

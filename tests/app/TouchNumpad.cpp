@@ -1,11 +1,15 @@
+#include "../Fixtures.h"
 #include "app/AppContext.h"
 #include "app/features/OperationEditors.h"
 #include "app/mobile/TouchInput.h"
 #include "app/sketch/SketchEditor.h"
+#include "app/viewport/TouchGestures.h"
+#include "platform/Window.h"
 
 #include <imgui_internal.h>
 
 #include <filesystem>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -131,6 +135,105 @@ void NormalPen(TouchFixture& f) {
     f.Event(PointerTool::Eraser, PointerAction::Up, 25, 50);
     Check(Characters().empty() && MousePressed(0), "eraser was treated as a digit");
 }
+void OperationHandle(TouchFixture& f, std::string_view scenario) {
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = {600, 400};
+    auto& fonts = f.fonts;
+    fonts.body = fonts.bodySmall = fonts.caption = fonts.medium = fonts.strong =
+        fonts.title = fonts.display = fonts.mono = fonts.monoLarge = io.Fonts->AddFontDefault();
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+    auto& m = f.shell.mobile;
+    m.numpad = false;
+    m.viewMin = {0, 0};
+    m.viewMax = io.DisplaySize;
+    Session& session = f.workspace.NewPart();
+    const bool cut = scenario == "handle-cut";
+    if (cut) {
+        auto& base = test::AddSketch(session.doc);
+        test::AddRect(session.doc, base, {0, 0}, {30, 30});
+        test::AddExtrude(session.doc, base.id, "40");
+    }
+    auto& profile = test::AddSketch(session.doc);
+    test::AddRect(session.doc, profile, {5, 5}, {15, 15});
+    session.RebuildNow();
+    f.ops.extrude.StartNew(f.app, session, profile.id);
+    auto* extrude = session.doc.FindAs<doc::ExtrudeFeature>(f.ops.extrude.EditedFeature());
+    Check(extrude != nullptr, "extrude editor did not create an operation");
+    if (cut) {
+        extrude->operation = doc::BooleanOp::Cut;
+        session.doc.MarkChanged(session.doc.FeatureCount() - 1);
+    }
+    ViewportFrame vf{{0, 0}, io.DisplaySize, {}, true};
+    auto& projection = vf.projection;
+    projection.width = 600;
+    projection.height = 400;
+    projection.mmPerPixel = 0.1;
+    projection.matrix = {0, 0, .025, 0, 0, .025, 0, 0, .025, 0, 0, 0, 0, 0, 0, 1};
+    const auto frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##viewport", nullptr, ImGuiWindowFlags_NoDecoration);
+        m.handleEditor = f.ops.Active();
+        m.handleDocument = f.app.Doc();
+        m.handleFeature = m.handleEditor ? m.handleEditor->EditedFeature() : ObjectId{};
+        m.handleTips.clear();
+        if (!f.workspace.ShowsHome() && m.handleEditor && m.handleDocument == &session)
+            m.handleEditor->DrawInViewport(f.app, session, vf);
+        ImGui::End();
+        ImGui::Render();
+    };
+    frame();
+    frame();
+    Check(!m.handleTips.empty(), "operation handle did not draw");
+    const auto tip = m.handleTips.front();
+    const auto before = extrude->distance.expression;
+    const auto finger = [&](PointerAction action, float x, int id = 1) {
+        f.Event(PointerTool::Finger, action, x, tip.y, 0, id);
+        // ImGui processes queued position/button changes in order.
+        for (int i = 0; i < 3; ++i) frame();
+    };
+    if (scenario == "handle-outside") {
+        static platform::Window window;
+        Check(window.Create({}), "could not create window for real OCCT camera");
+        Check(f.viewport.Init(window.NativeSurface()), "could not initialize viewport");
+        f.viewport.SetSize(600, 400, 1);
+        const Vec3 eye = f.viewport.Camera().eye;
+        finger(PointerAction::Down, tip.x - 80);
+        finger(PointerAction::Move, tip.x);
+        finger(PointerAction::Move, tip.x + 32);
+        Check(NavigateFingers(f.app, vf), "gesture did not reach camera");
+        Check((eye - f.viewport.Camera().eye).Length() > 0.01, "camera stayed still");
+        Check(extrude->distance.expression == before, "orbit picked up the arrow");
+        finger(PointerAction::Up, tip.x + 32);
+        return;
+    }
+    finger(PointerAction::Down, tip.x);
+    Check(io.MouseDown[0], "finger on the tip was not captured");
+    if (scenario == "handle-second") {
+        finger(PointerAction::Down, tip.x + 20, 2);
+        finger(PointerAction::Up, tip.x + 20, 2);
+        Check(io.MouseDown[0] && extrude->distance.expression == before, "second finger affected the arrow");
+    }
+    if (scenario == "handle-close") f.ops.Close(f.app, session);
+    if (scenario == "handle-document") f.workspace.Close(0);
+    if (scenario == "handle-close" || scenario == "handle-document") {
+        finger(PointerAction::Move, tip.x + 35);
+        Check(!io.MouseDown[0], "closed operation or document still held the pointer");
+        return;
+    }
+    finger(PointerAction::Move, tip.x + 40);
+    Check(std::abs(std::stod(extrude->distance.expression) - std::stod(before) - 5.5) < 1e-6,
+          "arrow did not change model depth by the expected amount");
+    std::cout << "depth " << before << " -> " << extrude->distance.expression << '\n';
+    finger(scenario == "handle-cancel" ? PointerAction::Cancel : PointerAction::Up, tip.x + 40);
+    Check(!io.MouseDown[0], "pointer stayed captured after release");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -140,7 +243,8 @@ int main(int argc, char** argv) {
     try {
         TouchFixture f(argv[2]);
         const std::string_view scenario = argv[1];
-        if (scenario == "finger-digit") KeyTap(f, PointerTool::Finger);
+        if (scenario.starts_with("handle-")) OperationHandle(f, scenario);
+        else if (scenario == "finger-digit") KeyTap(f, PointerTool::Finger);
         else if (scenario == "pen-digit") KeyTap(f, PointerTool::Stylus);
         else if (scenario == "pen-caret") Caret(f);
         else if (scenario == "pen-cancel-gaps") CancelAndGaps(f);

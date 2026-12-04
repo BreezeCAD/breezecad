@@ -187,6 +187,13 @@ bool TouchInput::Busy() const {
 
 void TouchInput::BeginFrame(AppContext& app, double now) {
     MobileState& m = app.shell.mobile;
+    if (myHandleId >= 0 && (app.workspace.ShowsHome() || myHandleDocument != app.Doc() ||
+        myHandleEditor != app.ops.Active() || myHandleFeature != myHandleEditor->EditedFeature() ||
+        m.handleTips.empty() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))) {
+        myRoutes.erase(myHandleId);
+        myHandleId = -1;
+        Button(ImGuiMouseButton_Left, false);
+    }
     if (myQueued > 0) --myQueued;
     if (m.penNear && myPenId < 0 && now - m.penSeenAt > kPenAway) m.penNear = false;
     const MobileSettings& tune = app.settings.mobile;
@@ -314,6 +321,7 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
         return;
     }
     // A finger.
+    if (myHandleId >= 0 && e.id != myHandleId) return;
     myMouseInUse = false;
     if (e.action == PointerAction::Down && m.holding) {
         // Held: ✓ lets go where the tip is, ✕ puts it back, the palm lets go and
@@ -349,6 +357,20 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
         myFlingX = myFlingY = 0;   // a finger stops a flung list
         Route route = Route::View;
         if (UiAt(at) || !Inside(at, m.viewMin, m.viewMax)) route = myUi.id < 0 ? Route::Ui : Route::Ignored;
+        if (route == Route::View && myRoutes.empty() && !m.penNear && !app.workspace.ShowsHome() && m.handleDocument == app.Doc() &&
+            m.handleEditor && m.handleEditor == app.ops.Active() && m.handleFeature == m.handleEditor->EditedFeature() && !m.holding && !m.boxHeld &&
+            std::any_of(m.handleTips.begin(), m.handleTips.end(), [&](ImVec2 tip) {
+                return std::hypot(at.x - tip.x, at.y - tip.y) < m.handleTouchRadius;
+            })) {
+            myHandleDocument = m.handleDocument;
+            myHandleEditor = m.handleEditor;
+            myHandleFeature = m.handleFeature;
+            myHandleId = e.id;
+            myRoutes[e.id] = Route::Handle;
+            Pos(at);
+            Button(ImGuiMouseButton_Left, true);
+            return;
+        }
         myRoutes[e.id] = route;
         // One line per touch: where it went (phone reports, the emulator's check).
         log::Info("Touch: finger at {:.0f},{:.0f} -> {}", at.x, at.y, route == Route::Ui ? "panel" : route == Route::View ? "view" : "ignored");
@@ -363,7 +385,13 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
     const auto it = myRoutes.find(e.id);
     if (it == myRoutes.end()) return;
     const Route route = it->second;
-    if (route == Route::Canvas) {
+    if (route == Route::Handle) {
+        Pos(at);
+        if (e.action == PointerAction::Up || e.action == PointerAction::Cancel) {
+            Button(ImGuiMouseButton_Left, false);
+            myHandleId = -1;
+        }
+    } else if (route == Route::Canvas) {
         CanvasEvent(m, e);
     } else if (route == Route::Ui) {
         UiEvent(e);
@@ -804,7 +832,7 @@ void TouchInput::RunRowButtons(AppContext& app) {
 
 void TouchInput::PlaceMouse(AppContext& app) {
     MobileState& m = app.shell.mobile;
-    if (myUi.id >= 0 || myPenId >= 0 || myMouseButtons != 0 || myMouseInUse) return;   // a finger on a panel, the pen or a mouse has it
+    if (myHandleId >= 0 || myUi.id >= 0 || myPenId >= 0 || myMouseButtons != 0 || myMouseInUse) return;   // a finger on a panel, the pen or a mouse has it
     if (myFlingX != 0 || myFlingY != 0) return;                                        // a flung list scrolls under the last spot
     if (m.penNear) return;                                               // the hovering pen points
     if (myGestures.GetMode().boxMode && myGestures.Active()) return;     // a frame drawn with a finger

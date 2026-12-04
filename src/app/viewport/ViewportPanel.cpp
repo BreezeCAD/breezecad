@@ -332,6 +332,10 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     UpdateMarkingMenu(app, session, vf);   // may take the mouse from the overlays
     app.shell.handleHot = false;           // a handle drawn below sets it again for the next frame
 
+    app.shell.mobile.handleTips.clear();
+    app.shell.mobile.handleEditor = app.ops.Active();
+    app.shell.mobile.handleDocument = &session;
+    app.shell.mobile.handleFeature = app.shell.mobile.handleEditor ? app.shell.mobile.handleEditor->EditedFeature() : ObjectId{};
     app.shell.planeQuads.clear();   // refilled by the overlays below
 
     // Pre-highlight faces under the cursor (not while sketching).

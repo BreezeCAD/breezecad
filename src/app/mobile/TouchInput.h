@@ -45,7 +45,7 @@ public:
     bool Busy() const;
 
 private:
-    enum class Route : unsigned char { Ui, View, Pen, Mouse, Numpad, NumpadLine, NumpadGap, Canvas, Ignored };
+    enum class Route : unsigned char { Ui, View, Handle, Pen, Mouse, Numpad, NumpadLine, NumpadGap, Canvas, Ignored };
     struct UiFinger {
         int    id = -1;
         ImVec2 start{0, 0}, at{0, 0};
@@ -81,6 +81,10 @@ private:
     bool TypeDimensionName(AppContext& app, ImVec2 at);
 
     std::vector<PointerEvent> myQueue;
+    const Session* myHandleDocument = nullptr;
+    OperationEditor* myHandleEditor = nullptr;
+    ObjectId myHandleFeature{};
+    int myHandleId = -1;
     std::map<int, Route>      myRoutes;
     GestureRecognizer         myGestures;
     UiFinger                  myUi;

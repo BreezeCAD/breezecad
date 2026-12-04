@@ -18,6 +18,9 @@ SUITES = {
     "touch": ("TouchNumpad.cpp", (
         "finger-digit", "pen-digit", "pen-caret", "pen-cancel-gaps", "pen-outside-shortcuts", "popup-priority",
     )),
+    "touch-handles": ("TouchNumpad.cpp", (
+        "handle-extrude", "handle-cut", "handle-outside", "handle-second", "handle-cancel", "handle-close", "handle-document",
+    )),
     "save-as": ("AssemblySaveAs.cpp", (
         "same-folder", "write-refused", "cross-folder", "second-refused", "context",
         "undo", "combined", "alias", "ordinary-refused", "ordinary-second-refused",

@@ -2,6 +2,10 @@
 #include "document/BzcFile.h"
 #include "document/EdgeFeature.h"
 #include "kernel/Model.h"
+#include "kernel/occt/ModelImpl.h"
+
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include <doctest.h>
 #include <nlohmann/json.hpp>
@@ -235,6 +239,97 @@ TEST_CASE("chamfer: one edge turned on its own") {
     CHECK(read->flippedEdges.size() == 1);
     CHECK_FALSE(read->FlippedAt(1));
     CHECK(read->FlippedAt(0));
+}
+
+TEST_CASE("fillet and chamfer report two selected edges collapsing to one") {
+    for (const bool round : {false, true}) {
+        CAPTURE(round);
+        doc::Document d;
+        auto& stepped = AddSketch(d);
+        const Vec2 corners[]{{-60, -40}, {0, -40}, {0, -30}, {60, -30}, {60, 40}, {-60, 40}};
+        ObjectId points[6];
+        for (std::size_t i = 0; i < 6; ++i) points[i] = stepped.sketch.AddPoint(d.Ids(), corners[i]);
+        for (std::size_t i = 0; i < 6; ++i) stepped.sketch.AddLine(d.Ids(), points[i], points[(i + 1) % 6]);
+        auto& original = AddExtrude(d, stepped.id, "30");
+
+        auto& secondSketch = AddSketch(d);
+        AddRect(d, secondSketch, {-60, 40.1}, {60, 120.1});
+        const ObjectId decoy = AddExtrude(d, secondSketch.id, "30").id;
+
+        std::unique_ptr<doc::EdgeFeature> op;
+        if (round) op = std::make_unique<doc::FilletFeature>();
+        else op = std::make_unique<doc::ChamferFeature>();
+        op->id = d.Ids().Next();
+        auto right = TopFrontEdge(-30);
+        right.middle.x = 30;
+        auto left = TopFrontEdge(-40);
+        left.middle.x = -30;
+        op->edges = {right, left};  // the poorer match deliberately comes first after the step is removed
+        std::vector<Parameter*> params;
+        op->CollectParameters(params);
+        for (Parameter* p : params) p->expression = "2";
+        auto& feature = *op;
+        d.Insert(std::move(op), d.FeatureCount());
+
+        kernel::Model model;
+        const auto volumeOf = [&](ObjectId id) {
+            for (const auto& body : model.GetImpl().bodies) {
+                if (body.id != id) continue;
+                GProp_GProps props;
+                BRepGProp::VolumeProperties(body.shape, props);
+                return props.Mass();
+            }
+            return 0.0;
+        };
+        const double cutArea = round ? 4 * (1 - kPi / 4) : 2;
+        model.Rebuild(d);
+        REQUIRE_MESSAGE(feature.status.state == FeatureState::Ok, feature.status.message);
+        // Two 60 mm edges, separated at the vertical step by 10 mm.
+        CHECK(volumeOf(original.id) == doctest::Approx((120 * 80 - 60 * 10) * 30 - cutArea * 120).epsilon(1e-6));
+        CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
+
+        // Delete the step. On the plain rectangle there is now only one
+        // physical top-front edge; it must never count as two.
+        stepped.sketch = {};
+        AddRect(d, stepped, {-60, -40}, {60, 40});
+        d.MarkChanged(0);
+        model.Rebuild(d);
+        CHECK(feature.status.state == FeatureState::Warning);
+        CHECK(feature.status.message == "Не найдено рёбер: 1");
+        CHECK(volumeOf(original.id) == doctest::Approx(kBoxVolume - cutArea * 120).epsilon(1e-6));
+        CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
+
+        if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&feature)) {
+            chamfer->mode = doc::ChamferMode::TwoDistances;
+            chamfer->distance2.expression = "5";
+            chamfer->FlipAt(0);   // flipped choice belongs to the lost edge
+            d.MarkChanged(static_cast<std::size_t>(d.IndexOf(feature.id)));
+            model.Rebuild(d);
+            REQUIRE(feature.status.state == FeatureState::Warning);
+            const auto props = model.Properties();
+            REQUIRE(props);
+            const double removed = 0.5 * 2 * 5 * 120;
+            const double expectedZ = (2 * kBoxVolume * 15 - removed * (30 - 5.0 / 3)) / (2 * kBoxVolume - removed);
+            CHECK(props->centre.z == doctest::Approx(expectedZ).epsilon(1e-6));
+        }
+
+        // A missing edge with unmatchable geometry is still a partial operation.
+        feature.edges[0].faces = {{{SurfaceKind::Cylinder, {0, 0, 1}}, {SurfaceKind::Torus, {}}}};
+        d.MarkChanged(static_cast<std::size_t>(d.IndexOf(feature.id)));
+        model.Rebuild(d);
+        CHECK(feature.status.state == FeatureState::Warning);
+        CHECK(feature.status.message == "Не найдено рёбер: 1");
+        CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
+
+        // Two equally close references cannot choose one another's settings.
+        right.middle.y = -40;
+        feature.edges = {right, left};
+        d.MarkChanged(static_cast<std::size_t>(d.IndexOf(feature.id)));
+        model.Rebuild(d);
+        CHECK(feature.status.state == FeatureState::Error);
+        CHECK(volumeOf(original.id) == doctest::Approx(kBoxVolume));
+        CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
+    }
 }
 
 TEST_SUITE_END();

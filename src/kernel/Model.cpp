@@ -62,6 +62,7 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepGProp.hxx>
@@ -366,12 +367,53 @@ double FaceMiss(const TopoDS_Shape& body, const doc::FaceReference& ref) {
     return face ? DistanceTo(*face, ref.point) : 1e300;
 }
 
+constexpr double kEdgeFitTie = 1e-6;
+
+struct EdgeFit {
+    TopoDS_Edge edge;
+    std::size_t source;
+    double miss;
+};
+
+/// A rebuilt edge may satisfy several old references. Keep its nearest
+/// reference and don't guess when two equally close references claim it.
+std::vector<EdgeFit> DistinctEdgeFits(const std::vector<EdgeFit>& candidates) {
+    struct Choice {
+        std::size_t index;
+        double nextMiss = std::numeric_limits<double>::infinity();
+    };
+    TopTools_IndexedMapOfShape unique;
+    std::vector<Choice> choices;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const auto& candidate = candidates[i];
+        const int shape = unique.Add(candidate.edge);   // orientation is not a second edge
+        const auto slot = static_cast<std::size_t>(shape - 1);
+        if (slot == choices.size()) {
+            choices.push_back({i});
+            continue;
+        }
+        Choice& choice = choices[slot];
+        const double previousBest = candidates[choice.index].miss;
+        if (candidate.miss < previousBest) choice = {i, previousBest};
+        else choice.nextMiss = std::min(choice.nextMiss, candidate.miss);
+    }
+
+    std::vector<EdgeFit> kept;
+    for (const Choice& choice : choices)
+        if (choice.nextMiss - candidates[choice.index].miss > kEdgeFitTie)
+            kept.push_back(candidates[choice.index]);
+    if (kept.size() != candidates.size())
+        std::ranges::sort(kept, {}, &EdgeFit::source);
+    return kept;
+}
+
 /// Fillet and chamfer: find the referenced edges on the body that has them
 /// and modify it. Edges that no longer exist are reported, not fatal while
 /// at least one is still there.
 template <class MakeShape>
 void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc::FeatureStatus& status, MakeShape make) {
-    if (!LastSolid(bodies)) {
+    Body* target = LastSolid(bodies);
+    if (!target) {
         status = {FeatureState::Error, "Нет тела, к которому применить операцию"};
         return;
     }
@@ -380,31 +422,35 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
             status = {FeatureState::Error, p->error};
             return;
         }
-    // The body that has the most of the edges, and of those the one where
-    // they are nearest where they were picked (the most recent on a tie).
-    Body* target = LastSolid(bodies);
-    std::vector<TopoDS_Edge> edges;
-    std::vector<std::size_t> kept;   // index in f.edges of each found edge
+
+    // Preserve which body the matcher chooses; never redirect to another
+    // body merely because two references on the best body have merged.
+    std::vector<EdgeFit> best;
     double bestMiss = 1e300;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
         if (it->mesh) continue;
-        std::vector<TopoDS_Edge> found;
-        std::vector<std::size_t> which;
-        double miss = 0;
         const auto resolved = occt::ResolveEdges(f.edges, it->shape);
-        for (std::size_t k = 0; k < resolved.size(); ++k)
-            if (resolved[k]) {
-                found.push_back(*resolved[k]);
-                which.push_back(k);
-                miss += DistanceTo(*resolved[k], f.edges[k].middle);
-            }
+        std::vector<EdgeFit> found;
+        double miss = 0;
+        for (std::size_t k = 0; k < resolved.size(); ++k) {
+            if (!resolved[k]) continue;
+            const double distance = DistanceTo(*resolved[k], f.edges[k].middle);
+            found.push_back({*resolved[k], k, distance});
+            miss += distance;
+        }
         if (found.empty()) continue;
-        if (found.size() > edges.size() || (found.size() == edges.size() && miss < bestMiss - 1e-6)) {
-            edges = std::move(found);
-            kept = std::move(which);
+        if (found.size() > best.size() || (found.size() == best.size() && miss < bestMiss - kEdgeFitTie)) {
+            best = std::move(found);
             bestMiss = miss;
             target = &*it;
         }
+    }
+
+    std::vector<TopoDS_Edge> edges;
+    std::vector<std::size_t> kept;
+    for (const EdgeFit& fit : DistinctEdgeFits(best)) {
+        edges.push_back(fit.edge);
+        kept.push_back(fit.source);   // chamfer keeps this reference's individual flip
     }
     const std::size_t lost = f.edges.size() - edges.size();
     if (edges.empty() && !f.edges.empty()) {

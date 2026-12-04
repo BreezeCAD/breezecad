@@ -56,6 +56,10 @@
 
 Действия ленты и клавиш регистрирует [AppActions.cpp](../../src/app/AppActions.cpp); редакторы находятся в `src/app/features/`, `src/app/sketch/` и других тематических каталогах. В мобильном сценарии [AndroidInput.cpp](../../src/app/android/AndroidInput.cpp) переводит системные указатели, [`TouchInput::Route1`](../../src/app/mobile/TouchInput.cpp) маршрутизирует их, а [Numpad.cpp](../../src/app/mobile/Numpad.cpp) рисует и регистрирует клавиши. Общий виджет не гарантирует общего маршрута для пальца и стилуса. Не протаскивать правила документа из ядра в ImGui, если они должны применяться и к командному входу.
 
+### Диагностика Android
+
+[BreezeActivity](../../resources/android/java/io/github/mikeverx/breezecad/BreezeActivity.java) отмечает запуск процесса, а нативный цикл обновляет его состояние и пульс. [Watchdog](../../resources/android/java/io/github/mikeverx/breezecad/Watchdog.java) не считает само исчезновение PID доказательством падения: нужен отчёт этого запуска из [CrashGuard](../../src/app/CrashGuard.cpp) или подтверждение Android 11 и новее. [CrashActivity](../../resources/android/java/io/github/mikeverx/breezecad/CrashActivity.java) открывает конкретный отчёт, связанный с уведомлением. Состояние «приложение было на переднем плане» и причина завершения проверяются отдельно.
+
 ## Воспроизведение графа
 
 На базе: 501 отслеживаемый файл исходников под `src/`, 973 прямые межмодульные директивы, 32 уникальные пары. Запустить из корня нужного снимка:

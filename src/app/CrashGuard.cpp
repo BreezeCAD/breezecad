@@ -80,8 +80,13 @@ std::string Stamp(const char* format) {
 void BuildHeader() {
     // The geometry kernel's version too: the same file can build differently
     // on another OCCT (stabilization plan, stage 0).
-    std::snprintf(gHeader, sizeof gHeader, "BreezeCAD crash report\nVersion: %s\nKernel: %s\nSystem: %s\nGraphics: %s\nStarted: %s\n",
-                  VersionLine().c_str(), kernel::GeometryKernelVersion().c_str(), gSystem.empty() ? "?" : gSystem.c_str(),
+#if defined(__ANDROID__)
+    const std::string owner = "PID: " + std::to_string(platform::CurrentProcessId()) + "\n";
+#else
+    const std::string owner;
+#endif
+    std::snprintf(gHeader, sizeof gHeader, "BreezeCAD crash report\n%sVersion: %s\nKernel: %s\nSystem: %s\nGraphics: %s\nStarted: %s\n",
+                  owner.c_str(), VersionLine().c_str(), kernel::GeometryKernelVersion().c_str(), gSystem.empty() ? "?" : gSystem.c_str(),
                   gGraphics.empty() ? "?" : gGraphics.c_str(), gStarted.c_str());
 }
 
@@ -219,7 +224,11 @@ void Prepare() {
     const std::filesystem::path dir = session.empty() ? platform::ConfigDir() / "reports" : session;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::string stamp = Stamp("%Y-%m-%d_%H-%M-%S");
+    std::string stamp = Stamp("%Y-%m-%d_%H-%M-%S");
+#if defined(__ANDROID__)
+    // Distinguish two process starts within the same second.
+    stamp += "-" + std::to_string(platform::CurrentProcessId());
+#endif
     const std::filesystem::path report = session.empty() ? dir / ("crash-" + stamp + ".txt") : dir / "crash.txt";
     gHangReport = session.empty() ? dir / ("hang-" + stamp + ".txt") : dir / "hang.txt";
     if (session.empty()) Prune(dir);

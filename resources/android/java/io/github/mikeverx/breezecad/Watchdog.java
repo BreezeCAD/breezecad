@@ -6,8 +6,8 @@
 //   state — "fg <pid>", "bg <pid>" or "exit": in front, in the background,
 //           ended normally;
 //   beat  — rewritten about once a second by the app's loop.
-// The app's process gone while the state says "fg" → it crashed: a notice
-// "BreezeCAD закрылся из-за ошибки" opens the error screen (CrashActivity).
+// A disappearance in the foreground is only reported as a crash if Android
+// or a native report confirms it belongs to that session.
 // No beat for a while in front → it hangs: a notice with "Подождать" and
 // "Закрыть и отправить отчёт".
 //
@@ -16,6 +16,8 @@
 // the next start (layer 3).
 package io.github.mikeverx.breezecad;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -25,9 +27,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
+import android.util.AtomicFile;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 public class Watchdog extends Service {
@@ -35,6 +41,11 @@ public class Watchdog extends Service {
     static final int CRASH_NOTICE = 1, HANG_NOTICE = 2;
     static final long HANG_MS = 10_000;
 
+    private static final long EXIT_INFO_WAIT_MS = 5_000;
+    private static final long PROCESS_STARTED_AT = System.currentTimeMillis() -
+            (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime());
+
+    private volatile int latestStartId;
     private volatile boolean running;
     private Thread thread;
 
@@ -68,6 +79,7 @@ public class Watchdog extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         if (!running) {
             running = true;
             thread = new Thread(this::watch, "BreezeCAD watchdog");
@@ -88,50 +100,208 @@ public class Watchdog extends Service {
 
     private void watch() {
         File state = new File(dir(this), "state"), beat = new File(dir(this), "beat");
+        File session = new File(dir(this), "session");
         boolean hangShown = false;
         while (running) {
             try {
                 Thread.sleep(1000);
+                int startId = latestStartId;
+                String currentState = read(state);
+                if (currentState.equals("exit")) {
+                    cancel(HANG_NOTICE);
+                    if (stopSelfResult(startId)) return;
+                    continue;
+                }
+                Session observed = Session.parse(read(session));
+                if (observed == null || !observed.matches(currentState)) continue;
+                if (!processIsAlive(observed.pid)) {
+                    cancel(HANG_NOTICE);
+                    if (currentState.equals("fg " + observed.pid)) confirmCrash(state, session, observed);
+                    // Never overwrite the app-owned state: a restart may have just updated it.
+                    if (currentState.equals(read(state)) && observed.sameSession(read(session)) &&
+                            stopSelfResult(startId)) return;
+                    hangShown = false;
+                    continue;
+                }
+                boolean stale = currentState.equals("fg " + observed.pid) &&
+                        System.currentTimeMillis() - beat.lastModified() > HANG_MS;
+                if (stale && !hangShown) {
+                    notifyProblem(true, observed, null);
+                    hangShown = true;
+                } else if (!stale && hangShown) {
+                    cancel(HANG_NOTICE);
+                    hangShown = false;
+                }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 return;
-            }
-            String[] s = read(state).split(" ");
-            if (s.length < 2) continue;              // "exit", or not started yet
-            int pid;
-            try {
-                pid = Integer.parseInt(s[1]);
-            } catch (NumberFormatException e) {
-                continue;
-            }
-            boolean alive = new File("/proc/" + pid).exists();
-            if (!alive) {
-                if (s[0].equals("fg")) notifyProblem(false, pid);
-                writeState(state, "gone " + pid);
-                stopSelf();
-                return;
-            }
-            boolean stale = s[0].equals("fg") && System.currentTimeMillis() - beat.lastModified() > HANG_MS;
-            if (stale && !hangShown) {
-                notifyProblem(true, pid);
-                hangShown = true;
-            } else if (!stale && hangShown) {
-                cancel(HANG_NOTICE);
-                hangShown = false;
             }
         }
     }
 
-    static void writeState(Context c, String text) {
-        File d = dir(c);
-        d.mkdirs();
-        writeState(new File(d, "state"), text);
-        writeState(new File(d, "beat"), "start");   // a fresh beat: the program needs a few seconds before its own
+    private boolean processIsAlive(int pid) {
+        if (new File("/proc/" + pid).exists()) return true;
+        // Some Android builds restrict /proc even for the app's second process.
+        ActivityManager am = getSystemService(ActivityManager.class);
+        if (am == null) return false;
+        try {
+            java.util.List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
+            if (processes != null)
+                for (ActivityManager.RunningAppProcessInfo process : processes)
+                    if (process.pid == pid && getPackageName().equals(process.processName)) return true;
+        } catch (RuntimeException ignored) {
+            // Inconclusive, not positive evidence of a crash.
+        }
+        return false;
     }
 
-    private static void writeState(File state, String text) {
-        try (java.io.FileOutputStream out = new java.io.FileOutputStream(state)) {
+    private void confirmCrash(File state, File marker, Session expected) throws InterruptedException {
+        long until = SystemClock.elapsedRealtime() + EXIT_INFO_WAIT_MS;
+        do {
+            if (!running || !stillWatching(state, marker, expected)) return;
+            File report = nativeCrashReport(new File(getFilesDir(), "reports"), expected);
+            if (report != null) {
+                if (stillWatching(state, marker, expected)) notifyProblem(false, expected, report);
+                return;
+            }
+            if (Build.VERSION.SDK_INT < 30) return;
+            ExitEvidence exit = Android30.exitInfo(this, expected);
+            if (exit != null) {
+                if (exit.crash != null && stillWatching(state, marker, expected)) {
+                    report = systemCrashReport(this, expected, exit);
+                    if (report != null && stillWatching(state, marker, expected))
+                        notifyProblem(false, expected, report);
+                }
+                return;
+            }
+            Thread.sleep(250);   // Android may publish the exit record after /proc already went away.
+        } while (SystemClock.elapsedRealtime() < until);
+    }
+
+    private static boolean stillWatching(File state, File marker, Session expected) {
+        return expected.sameSession(read(marker)) && read(state).equals("fg " + expected.pid);
+    }
+
+    private static final class ExitEvidence {
+        final long time;
+        final String crash;
+
+        ExitEvidence(long time, String crash) {
+            this.time = time;
+            this.crash = crash;
+        }
+    }
+
+    /// Keep Android 11's framework types out of the service on older devices.
+    private static final class Android30 {
+        static ExitEvidence exitInfo(Context context, Session expected) {
+            ActivityManager am = context.getSystemService(ActivityManager.class);
+            if (am == null) return null;
+            try {
+                for (ApplicationExitInfo exit : am.getHistoricalProcessExitReasons(context.getPackageName(), expected.pid, 8)) {
+                    if (!context.getPackageName().equals(exit.getProcessName()) ||
+                            exit.getPid() != expected.pid || exit.getTimestamp() < expected.startedAt) continue;
+                    String crash = null;
+                    if (exit.getReason() == ApplicationExitInfo.REASON_CRASH) crash = "uncaught exception";
+                    else if (exit.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE) crash = "native crash";
+                    return new ExitEvidence(exit.getTimestamp(), crash);
+                }
+            } catch (RuntimeException ignored) {
+                // Inconclusive, not positive evidence of a crash.
+            }
+            return null;
+        }
+    }
+
+    static File nativeCrashReport(File reports, Session expected) {
+        // File age alone cannot identify the dead process. New native files
+        // carry both the PID in the name and a PID line written in the header.
+        File[] files = reports.listFiles((dir, name) ->
+                name.startsWith("crash-") && name.endsWith("-" + expected.pid + ".txt"));
+        File best = null;
+        if (files == null) return null;
+        for (File file : files) {
+            long written = file.lastModified();
+            if (written < expected.startedAt || (best != null && written <= best.lastModified())) continue;
+            String text = CrashActivity.read(file);
+            boolean ours = false, crash = false;
+            for (String line : text.split("\n")) {
+                if (line.equals("PID: " + expected.pid)) ours = true;
+                if (line.startsWith("Crash: ") && line.length() > "Crash: ".length()) crash = true;
+            }
+            if (ours && crash) best = file;
+        }
+        return best;
+    }
+
+    private static File systemCrashReport(Context context, Session session, ExitEvidence exit) {
+        File reports = new File(context.getFilesDir(), "reports");
+        reports.mkdirs();
+        File report = new File(reports, "crash-" + exit.time + "-android-" + session.pid + ".txt");
+        String text = "BreezeCAD crash report\nPID: " + session.pid + "\nCrash: " + exit.crash +
+                " (Android)\nReason: confirmed by Android; no BreezeCAD native report\n";
+        if (!writeAtomically(report, text)) return null;
+        return report;
+    }
+
+    static final class Session {
+        final int pid;
+        final long startedAt;
+
+        Session(int pid, long startedAt) {
+            this.pid = pid;
+            this.startedAt = startedAt;
+        }
+
+        static Session parse(String text) {
+            String[] parts = text.split(" ");
+            if (parts.length != 2) return null;
+            try {
+                int pid = Integer.parseInt(parts[0]);
+                long startedAt = Long.parseLong(parts[1]);
+                return pid > 0 && startedAt > 0 ? new Session(pid, startedAt) : null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        boolean matches(String state) {
+            return state.equals("fg " + pid) || state.equals("bg " + pid);
+        }
+
+        boolean sameSession(String marker) {
+            Session other = parse(marker);
+            return other != null && pid == other.pid && startedAt == other.startedAt;
+        }
+    }
+
+    static boolean currentForeground(Context context, Session session) {
+        File directory = dir(context);
+        return stillWatching(new File(directory, "state"), new File(directory, "session"), session);
+    }
+
+    static void beginSession(Context context) {
+        File directory = dir(context);
+        directory.mkdirs();
+        int pid = android.os.Process.myPid();
+        // The native activity keeps writing state and beat; it never replaces
+        // this separate launch identity when the app goes to the background.
+        writeAtomically(new File(directory, "session"), pid + " " + PROCESS_STARTED_AT);
+        writeAtomically(new File(directory, "state"), "fg " + pid);
+        writeAtomically(new File(directory, "beat"), "start");
+    }
+
+    private static boolean writeAtomically(File file, String text) {
+        AtomicFile atomic = new AtomicFile(file);
+        FileOutputStream out = null;
+        try {
+            out = atomic.startWrite();
             out.write(text.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
+            atomic.finishWrite(out);
+            return true;
+        } catch (IOException ignored) {
+            if (out != null) atomic.failWrite(out);
+            return false;
         }
     }
 
@@ -147,12 +317,14 @@ public class Watchdog extends Service {
         getSystemService(NotificationManager.class).cancel(id);
     }
 
-    private void notifyProblem(boolean hang, int pid) {
+    private void notifyProblem(boolean hang, Session session, File report) {
         channel();
         Intent open = new Intent(this, CrashActivity.class)
                 .putExtra(CrashActivity.EXTRA_HANG, hang)
-                .putExtra(CrashActivity.EXTRA_PID, pid)
+                .putExtra(CrashActivity.EXTRA_PID, session.pid)
+                .putExtra(CrashActivity.EXTRA_STARTED_AT, session.startedAt)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        if (report != null) open.putExtra(CrashActivity.EXTRA_REPORT, report.getName());
         int immutable = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
         PendingIntent show = PendingIntent.getActivity(this, hang ? 2 : 1, open, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);

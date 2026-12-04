@@ -27,7 +27,9 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class CrashActivity extends Activity {
-    static final String EXTRA_HANG = "hang", EXTRA_PID = "pid", ACTION_WAIT = "io.github.mikeverx.breezecad.WAIT";
+    static final String EXTRA_HANG = "hang", EXTRA_PID = "pid", EXTRA_REPORT = "report";
+    static final String EXTRA_STARTED_AT = "startedAt";
+    static final String ACTION_WAIT = "io.github.mikeverx.breezecad.WAIT";
 
     static {
         try {
@@ -49,13 +51,24 @@ public class CrashActivity extends Activity {
         }
         boolean hang = getIntent().getBooleanExtra(EXTRA_HANG, false);
         int pid = getIntent().getIntExtra(EXTRA_PID, 0);
-        File report = newest(hang ? "hang-" : "crash-");
+        File report = hang ? newest("hang-") : confirmedReport(getIntent().getStringExtra(EXTRA_REPORT));
         if (hang) {
+            long startedAt = getIntent().getLongExtra(EXTRA_STARTED_AT, 0);
+            if (!Watchdog.currentForeground(this, new Watchdog.Session(pid, startedAt))) {
+                finish();
+                return;
+            }
             if (report == null) report = writeHangReport();
             if (pid > 0) android.os.Process.killProcess(pid);   // "Закрыть и отправить отчёт"
             getSystemService(NotificationManager.class).cancel(Watchdog.HANG_NOTICE);
         }
         String text = report != null ? read(report) : "";
+        // A notification from an earlier app version, or a report already
+        // cleaned up, is not a reason to show an empty crash screen.
+        if (!hang && text.isEmpty()) {
+            finish();
+            return;
+        }
         String code;
         try {
             code = nativeErrorCode(text);
@@ -63,6 +76,13 @@ public class CrashActivity extends Activity {
             code = "BZ-" + (hang ? "HANG" : "CRASH") + "-" + Integer.toHexString(text.hashCode() & 0xFFFFFF).toUpperCase();
         }
         show(hang, code, text, report);
+    }
+
+    private File confirmedReport(String name) {
+        if (name == null || !name.equals(new File(name).getName()) ||
+                !name.startsWith("crash-") || !name.endsWith(".txt")) return null;
+        File report = new File(new File(getFilesDir(), "reports"), name);
+        return report.isFile() ? report : null;
     }
 
     private File newest(String prefix) {

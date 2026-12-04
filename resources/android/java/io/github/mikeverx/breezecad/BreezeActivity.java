@@ -93,7 +93,7 @@ public class BreezeActivity extends NativeActivity {
         applyImmersive();
         // This run's state at once: the watchdog must not read the last run's
         // ("fg" with a dead pid) and cry crash before the program writes its own.
-        Watchdog.writeState(this, "fg " + android.os.Process.myPid());
+        Watchdog.beginSession(this);
         Watchdog.start(this);
         passLink(getIntent());
     }

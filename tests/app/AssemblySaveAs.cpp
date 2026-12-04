@@ -105,7 +105,8 @@ int main(int argc, char** argv) {
         const std::string scenario = argv[1];
         const bool otherFolder = scenario == "cross-folder" || scenario == "undo";
         const bool useContext = scenario == "context";
-        const bool combined = scenario == "combined";
+        const bool aliasScenario = scenario == "alias";
+        const bool combined = scenario == "combined" || aliasScenario;
         const bool depthChanged = combined || scenario == "changed-depth";
         Fixture f(root);
         const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
@@ -190,12 +191,18 @@ int main(int argc, char** argv) {
             // Use the public command while the assembly itself is the current document.
             ReturnToAssembly(f.app);
             const auto beforeCommand = doc::DocumentToJson(edited.doc);
+            fs::path requested = occupied;
+            if (aliasScenario) {
+                requested = from / "alias.bza";
+                fs::create_symlink(occupied.filename(), requested);
+            }
             const auto response = scripting::Run(f.app,
-                nlohmann::json{{"command", "doc.save"}, {"args", {{"path", occupied.string()}}}}.dump());
+                nlohmann::json{{"command", "doc.save"}, {"args", {{"path", requested.string()}}}}.dump());
             conflictRejected = !nlohmann::json::parse(response).value("ok", true)
                 && Bytes(occupied) == occupiedBytes && Bytes(original) == source && Bytes(partFile) == details
                 && other->IsModified() && assembly.path == original && edited.path == partFile && edited.IsModified()
-                && doc::DocumentToJson(edited.doc) == beforeCommand;
+                && doc::DocumentToJson(edited.doc) == beforeCommand
+                && (!aliasScenario || fs::read_symlink(requested) == occupied.filename());
             std::cout << "shared destination rejected without mutation=" << conflictRejected << '\n';
             if (!conflictRejected) return 1; // do not run the remaining phases on a corrupt fixture
             Require(EditInPlace(f.app, assembly, id), "resume editing after rejection");

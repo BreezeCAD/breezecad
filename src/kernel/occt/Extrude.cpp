@@ -162,16 +162,8 @@ gp_Pnt PointInside(const TopoDS_Face& face, const gp_Vec& dir, double offset) {
     return centre.Translated(dir.Normalized() * offset);
 }
 
-/// The prism swept from `profiles` cut off by `face` (a curved one): the
-/// part on the sketch's side. The face as it is first; if it does not
-/// cover the prism, its surface carried on beyond the face's edges.
-Expected<TopoDS_Shape> CutToFace(const TopoDS_Shape& prism, const TopoDS_Face& face, const std::vector<TopoDS_Face>& profiles,
-                                 const gp_Vec& dir, double reach) {
-    std::vector<gp_Pnt> seeds;
-    for (const TopoDS_Face& p : profiles) seeds.push_back(PointInside(p, dir, 1e-3));
-    GProp_GProps whole;
-    BRepGProp::VolumeProperties(prism, whole);
-
+/// Try the face as selected before extending it across the profile.
+std::vector<TopoDS_Shape> CurvedFaceCutters(const TopoDS_Face& face, double reach) {
     std::vector<TopoDS_Shape> cutters{face};
     Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
     if (const auto trimmed = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)) surface = trimmed->BasisSurface();
@@ -200,6 +192,16 @@ Expected<TopoDS_Shape> CutToFace(const TopoDS_Shape& prism, const TopoDS_Face& f
     }
     BRepBuilderAPI_MakeFace grown(surface, u1, u2, v1, v2, 1e-7);
     if (grown.IsDone()) cutters.push_back(grown.Face());
+    return cutters;
+}
+
+/// Keep the solid next to the sweep origin, but only if this profile was
+/// actually shortened. Another profile reaching the face does not count.
+Expected<TopoDS_Shape> CutProfileToFace(const TopoDS_Shape& prism, const TopoDS_Face& profile, const gp_Vec& direction,
+                                      const std::vector<TopoDS_Shape>& cutters) {
+    const gp_Pnt seed = PointInside(profile, direction, 1e-3);
+    GProp_GProps whole;
+    BRepGProp::VolumeProperties(prism, whole);
 
     for (const TopoDS_Shape& cutter : cutters) {
         BRepAlgoAPI_Splitter splitter;
@@ -210,22 +212,16 @@ Expected<TopoDS_Shape> CutToFace(const TopoDS_Shape& prism, const TopoDS_Face& f
         splitter.SetTools(tools);
         splitter.Build();
         if (!splitter.IsDone()) continue;
-        TopoDS_Shape kept;
-        double volume = 0;
         for (TopExp_Explorer e(splitter.Shape(), TopAbs_SOLID); e.More(); e.Next()) {
             BRepClass3d_SolidClassifier classifier(e.Current());
-            const bool start = std::any_of(seeds.begin(), seeds.end(), [&](const gp_Pnt& seed) {
-                classifier.Perform(seed, 1e-6);
-                return classifier.State() == TopAbs_IN;
-            });
-            if (!start) continue;
-            GProp_GProps props;
-            BRepGProp::VolumeProperties(e.Current(), props);
-            volume += props.Mass();
-            kept = kept.IsNull() ? e.Current() : BRepAlgoAPI_Fuse(kept, e.Current()).Shape();
+            classifier.Perform(seed, 1e-6);
+            if (classifier.State() != TopAbs_IN) continue;
+            GProp_GProps properties;
+            BRepGProp::VolumeProperties(e.Current(), properties);
+            if (properties.Mass() < whole.Mass() * (1 - 1e-6)) return e.Current();
         }
-        if (!kept.IsNull() && volume < whole.Mass() * (1 - 1e-6)) return kept;
     }
+
     return Error{"Грань «до» не перекрывает выдавливание: выберите другую грань или плоскость"};
 }
 
@@ -288,15 +284,16 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
         if (gap < 0) dir.Reverse();
         const double reach = std::max(throughAllLength * 2, std::abs(gap) * 2 + 1);
         try {
-            TopoDS_Shape prism;
+            const auto cutters = CurvedFaceCutters(*untilFace, reach * 2);
+            TopoDS_Shape result;
             for (const TopoDS_Face& face : faces) {
-                const TopoDS_Shape piece = Sweep(face, dir, reach, f.taper.value);
-                if (IsEmpty(piece)) return Error{"Не удалось построить выдавливание (уклон слишком большой?)"};
-                prism = prism.IsNull() ? piece : BRepAlgoAPI_Fuse(prism, piece).Shape();
+                const TopoDS_Shape prism = Sweep(face, dir, reach, f.taper.value);
+                if (IsEmpty(prism)) return Error{"Не удалось построить выдавливание (уклон слишком большой?)"};
+                const auto cut = CutProfileToFace(prism, face, dir, cutters);
+                if (!cut) return cut;
+                result = result.IsNull() ? *cut : BRepAlgoAPI_Fuse(result, *cut).Shape();
             }
-            const Expected<TopoDS_Shape> cut = CutToFace(prism, *untilFace, faces, dir, reach * 2);
-            if (!cut) return cut;
-            return Clean(*cut);
+            return Clean(result);
         } catch (const Standard_Failure& failure) {
             return Error{std::format("Ошибка выдавливания: {}", failure.GetMessageString())};
         }

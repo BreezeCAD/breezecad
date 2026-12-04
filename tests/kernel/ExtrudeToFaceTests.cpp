@@ -233,4 +233,32 @@ TEST_CASE("extrude preserves the rise of a shallow slanted work plane") {
     CHECK(model.Volume() == doctest::Approx(10006).epsilon(1e-7));
 }
 
+TEST_CASE("extrude to a curved face rejects a profile outside the cylinder") {
+    doc::Document d;
+    auto& cylinder = AddLathe(d, {{-30, 20}, {30, 20}, {30, 40}, {-30, 40}});
+    auto& post = AddPostUpTo(d, {1, 0, 20}, {0, 0, -1});
+    auto* profile = d.FindAs<doc::SketchFeature>(post.sketch);
+    REQUIRE(profile);
+
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(cylinder.status.state == FeatureState::Ok);
+    REQUIRE(post.status.state == FeatureState::Ok);
+    const double cylinderVolume = kPi * 400 * 60;
+    CHECK(model.Volume() - cylinderVolume == doctest::Approx(PostUnder(20)).epsilon(1e-3));
+
+    AddRect(d, *profile, {10, -5}, {20, 5});
+    d.MarkChanged(static_cast<std::size_t>(d.IndexOf(profile->id)));
+    model.Rebuild(d);
+    REQUIRE(post.status.state == FeatureState::Ok);
+    CHECK(model.Volume() - cylinderVolume == doctest::Approx(2 * PostUnder(20)).epsilon(1e-3));
+
+    // This profile's +Z rays stay at y >= 26, outside the radius-20 surface.
+    AddRect(d, *profile, {-5, 26}, {5, 36});
+    d.MarkChanged(static_cast<std::size_t>(d.IndexOf(profile->id)));
+    model.Rebuild(d);
+    CHECK(post.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(cylinderVolume).epsilon(1e-8));
+}
+
 TEST_SUITE_END();

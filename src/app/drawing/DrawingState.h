@@ -44,8 +44,9 @@ public:
     /// A recovered drawing is not the saved original and has no undo step for recovery.
     void MarkUnsaved() { ++myRevision; }
 
-    /// The file the model paths are relative to (the drawing's own file);
-    /// empty before the first save — then they are full paths.
+    /// Absolute file the model links are relative to. For a recovered
+    /// drawing this is the autosave copy, not the next Save destination.
+    /// Empty before the first save; model links then have full paths.
     std::filesystem::path savedAt;
 
     /// The page shown of a specification sheet (it may take several), from 0.
@@ -59,10 +60,13 @@ public:
     Vec2   center;          ///< sheet point in the middle of the canvas, mm
     double zoom = 0;        ///< pixels per mm; 0 — fit the sheet on the next frame
 
-    /// Model paths for a drawing written to `target` (was at `from`, empty
-    /// before its first save): relative to the new folder, '/' between folders.
+    /// Bind a relative drawing filename to the current working directory.
+    /// A missing file is allowed (Save As); empty and absolute paths are unchanged.
+    static std::filesystem::path AbsoluteFilePath(const std::filesystem::path& path);
     /// A path as the drawing keeps it: UTF-8, '/' between folders on every system.
     static std::string StoredPath(const std::filesystem::path& path);
+    /// Re-express model links relative to the new drawing folder. An empty
+    /// original drawing path means the links already have full paths.
     static void RebasePaths(drawing::Drawing& d, const std::filesystem::path& from, const std::filesystem::path& target);
 
 private:

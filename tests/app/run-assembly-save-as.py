@@ -15,6 +15,9 @@ SUITES = {
         "same-folder", "write-refused", "cross-folder", "second-refused", "context",
         "undo", "combined", "alias", "ordinary-refused", "ordinary-second-refused",
     )),
+    "drawing-paths": ("DrawingPaths.cpp", (
+        "relative-absolute", "relative-relative", "absolute-relative", "absolute-absolute", "basename-relative",
+    )),
     "autosave": ("AutosaveRecovery.cpp", (
         "index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only",
         "drawing-named", "drawing-untitled", "drawing-command-save",
@@ -28,7 +31,7 @@ SUITES = {
 
 def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in SUITES):
-        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [save-as|autosave|rebuild]")
+        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [save-as|drawing-paths|autosave|rebuild]")
     build = Path(sys.argv[1]).resolve()
     suite = sys.argv[2] if len(sys.argv) == 3 else "save-as"
     source_name, cases = SUITES[suite]

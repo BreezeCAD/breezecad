@@ -228,8 +228,9 @@ void Session::MarkSaved() {
     recoveredSinceSave = false;
     if (drawing) {
         // Saved to `path`: from now on its models are relative to it.
-        DrawingState::RebasePaths(drawing->drawing, drawing->savedAt, path);
-        drawing->savedAt = path;
+        const auto target = DrawingState::AbsoluteFilePath(path);
+        DrawingState::RebasePaths(drawing->drawing, drawing->savedAt, target);
+        drawing->savedAt = target;
         drawing->MarkSaved();
     } else if (assembly) assembly->MarkSaved();
     else history.MarkSaved();

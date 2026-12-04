@@ -148,7 +148,7 @@ Expected<std::unique_ptr<Session>> Workspace::LoadSession(const std::filesystem:
         Expected<drawing::Drawing> loaded = drawing::LoadDrawing(file, &report);
         if (!loaded) return loaded.GetError();
         session->MakeDrawing().drawing = std::move(*loaded);
-        session->drawing->savedAt = file;
+        session->drawing->savedAt = DrawingState::AbsoluteFilePath(file);
         if (warnings) warnings->insert(warnings->end(), report.warnings.begin(), report.warnings.end());
     } else if (*type == doc::kAssemblyType) {
         Expected<assembly::Assembly> loaded = assembly::LoadAssembly(file, warnings);
@@ -191,7 +191,7 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
         settings.RemoveRecent(file);
         return false;
     }
-    (*loaded)->path = file;
+    (*loaded)->path = (*loaded)->drawing ? (*loaded)->drawing->savedAt : file;
     // Its parts as they are now in their folder (Android: fetched again from
     // the projects folder — they may come from a computer).
     if ((*loaded)->assembly)
@@ -199,7 +199,7 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
             platform::RefreshDocument(assembly::ResolvePartPath(file, c.path));
     sessions.push_back(std::move(*loaded));
     Activate(static_cast<int>(sessions.size()) - 1);
-    settings.AddRecent(file);
+    settings.AddRecent(sessions.back()->path);
     for (const auto& w : warnings) notes.Info(Tr(w));
     log::Info("Opened {}", ToUtf8(file));
     return true;
@@ -263,7 +263,8 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
     if (isOpenElsewhere(requested)) return false;
     // Android: a projects-folder document whose copy lies apart from the
     // others (made by 0.2.3.x) is saved beside them from now on.
-    const std::filesystem::path target = platform::SettledDocument(requested);
+    std::filesystem::path target = platform::SettledDocument(requested);
+    if (session.drawing) target = DrawingState::AbsoluteFilePath(target);
     if (target != requested && isOpenElsewhere(target)) return false;
 #if defined(BZ_MOBILE)
     // The local copy of a document lives in the app's cache, which the system

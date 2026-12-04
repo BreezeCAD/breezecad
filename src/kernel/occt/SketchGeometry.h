@@ -31,7 +31,8 @@ Expected<SketchProfile> BuildProfile(const doc::SketchFeature& sketch);
 Expected<TopoDS_Wire> BuildPath(const doc::SketchFeature& sketch);
 
 /// Faces chosen by a profile selection: the automatic set, or the regions
-/// that contain the selection's sample points.
-std::vector<TopoDS_Face> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection);
+/// that contain every explicit sample point. Missing samples invalidate the
+/// whole selection; repeated samples within one face still choose it once.
+Expected<std::vector<TopoDS_Face>> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection);
 
 } // namespace bz::kernel::occt

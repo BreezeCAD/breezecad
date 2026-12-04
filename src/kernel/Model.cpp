@@ -296,12 +296,12 @@ void ApplyLoft(doc::LoftFeature& f, Model::Impl& impl, std::vector<Body>& bodies
             f.status = {FeatureState::Error, "Сечение лофта не найдено или содержит ошибки"};
             return;
         }
-        const std::vector<TopoDS_Face> faces = occt::SelectFaces(profile->second, {});
-        if (faces.size() != 1) {
+        const auto faces = occt::SelectFaces(profile->second, {});
+        if (!faces || faces->size() != 1) {
             f.status = {FeatureState::Error, std::format("В «{}» должен быть ровно один замкнутый контур", sketch->name)};
             return;
         }
-        outlines.push_back(BRepTools::OuterWire(faces.front()));
+        outlines.push_back(BRepTools::OuterWire(faces->front()));
     }
     Expected<TopoDS_Shape> solid = occt::MakeLoft(outlines, f.ruled);
     if (!solid) {
@@ -333,12 +333,16 @@ void ApplySketchSolid(const doc::SketchSolidFeature& f, Model::Impl& impl, std::
             return;
         }
 
-    const std::vector<TopoDS_Face> faces = occt::SelectFaces(profile->second, f.profiles);
-    if (faces.empty() && !f.profiles.automatic && !profile->second.faces.empty()) {
+    const auto faces = occt::SelectFaces(profile->second, f.profiles);
+    if (!faces) {
+        status = {FeatureState::Error, faces.GetError().message};
+        return;
+    }
+    if (faces->empty() && !f.profiles.automatic && !profile->second.faces.empty()) {
         status = {FeatureState::Error, "Щёлкните замкнутый контур эскиза, который использовать"};
         return;
     }
-    Expected<TopoDS_Shape> tool = makeTool(faces, *sketch, profile->second.frame);
+    Expected<TopoDS_Shape> tool = makeTool(*faces, *sketch, profile->second.frame);
     if (!tool) {
         status = {FeatureState::Error, tool.GetError().message};
         return;
@@ -1307,8 +1311,12 @@ void ApplySheetCut(doc::SheetCutFeature& f, Model::Impl& impl, std::vector<Body>
         f.status = {FeatureState::Error, "Эскиз выреза не найден или с ошибками"};
         return;
     }
-    const std::vector<TopoDS_Face> faces = occt::SelectFaces(profile->second, f.profiles);
-    if (faces.empty()) {
+    const auto faces = occt::SelectFaces(profile->second, f.profiles);
+    if (!faces) {
+        f.status = {FeatureState::Error, faces.GetError().message};
+        return;
+    }
+    if (faces->empty()) {
         f.status = {FeatureState::Error, "Щёлкните замкнутый контур эскиза, который вырезать"};
         return;
     }
@@ -1345,7 +1353,7 @@ void ApplySheetCut(doc::SheetCutFeature& f, Model::Impl& impl, std::vector<Body>
     };
     const Vec2 ex = toFace({1, 0}) - toFace({0, 0}), ey = toFace({0, 1}) - toFace({0, 0});
     const bool flips = ex.Cross(ey) < 0;
-    for (const TopoDS_Face& region : faces) {
+    for (const TopoDS_Face& region : *faces) {
         Expected<sheet::Region> r = occt::RegionFromFace(region, sketchFrame);
         if (!r) {
             f.status = {FeatureState::Error, r.GetError().message};

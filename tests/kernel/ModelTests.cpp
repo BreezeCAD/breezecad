@@ -67,6 +67,47 @@ TEST_CASE("manual profile picks the region under a point") {
     CHECK(model.Volume() == doctest::Approx(kPi * 64.0 * 5.0).epsilon(1e-4));
 }
 
+TEST_CASE("manual extrusion rejects a lost selection without publishing a partial tool") {
+    doc::Document d;
+    auto& stock = AddSketch(d);
+    AddRect(d, stock, {-30, 0}, {-20, 10});
+    AddExtrude(d, stock.id, "4");
+
+    auto& sketch = AddSketch(d);
+    AddRect(d, sketch, {0, 0}, {10, 10});
+    AddRect(d, sketch, {20, 0}, {30, 10});
+    auto& tool = AddExtrude(d, sketch.id, "5", BooleanOp::NewBody);
+    tool.profiles.automatic = false;
+    tool.profiles.regions = {{5, 5}, {25, 5}};
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(tool.status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(1400));
+
+    tool.profiles.regions[1] = {35, 5};
+    d.MarkChanged(d.FeatureCount() - 1);
+    model.Rebuild(d);
+    CHECK(tool.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(400));
+
+    // The stored sample is valid for the original sketch, but an upstream
+    // edit can move a contour away from it while keeping other areas valid.
+    tool.profiles.regions[1] = {25, 5};
+    for (auto& point : sketch.sketch.points)
+        if (point.pos.x >= 20) point.pos.x += 20;
+    d.MarkChanged(static_cast<std::size_t>(d.IndexOf(sketch.id)));
+    model.Rebuild(d);
+    CHECK(tool.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(400));
+
+    // Two samples in one region still select one face.
+    tool.profiles.regions[1] = {6, 5};
+    d.MarkChanged(d.FeatureCount() - 1);
+    model.Rebuild(d);
+    CHECK(tool.status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(900));
+}
+
 TEST_CASE("a crossing line splits a rectangle into two regions") {
     doc::Document d;
     auto& sk = AddSketch(d);

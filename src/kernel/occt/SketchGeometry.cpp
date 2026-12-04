@@ -304,22 +304,24 @@ Expected<SketchProfile> BuildProfile(const doc::SketchFeature& feature) {
     return profile;
 }
 
-std::vector<TopoDS_Face> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection) {
+Expected<std::vector<TopoDS_Face>> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection) {
     std::vector<TopoDS_Face> chosen;
     if (selection.automatic) {
         for (std::size_t i = 0; i < profile.faces.size(); ++i)
             if (profile.regions[i].automatic) chosen.push_back(profile.faces[i]);
         return chosen;
     }
-    for (const Vec2 p : selection.regions) {
-        const Vec3 w = profile.frame.ToWorld(p);
-        for (const auto& face : profile.faces) {
-            BRepClass_FaceClassifier classifier(face, gp_Pnt(w.x, w.y, w.z), 1e-6);
-            if (classifier.State() != TopAbs_IN) continue;
-            const bool already = std::any_of(chosen.begin(), chosen.end(), [&](const TopoDS_Face& f) { return f.IsSame(face); });
-            if (!already) chosen.push_back(face);
-            break;
-        }
+
+    for (const Vec2 sample : selection.regions) {
+        const Vec3 world = profile.frame.ToWorld(sample);
+        const gp_Pnt point(world.x, world.y, world.z);
+        const auto face = std::find_if(profile.faces.begin(), profile.faces.end(), [&](const TopoDS_Face& candidate) {
+            return BRepClass_FaceClassifier(candidate, point, 1e-6).State() == TopAbs_IN;
+        });
+        if (face == profile.faces.end())
+            return Error{"Один из выбранных контуров не найден: выберите контуры заново"};
+        if (std::none_of(chosen.begin(), chosen.end(), [&](const TopoDS_Face& selected) { return selected.IsSame(*face); }))
+            chosen.push_back(*face);
     }
     return chosen;
 }

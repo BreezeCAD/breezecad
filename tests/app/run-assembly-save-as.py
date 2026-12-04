@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the desktop Save As command against a configured Linux Ninja build."""
+"""Run desktop file integrations against a configured Linux Ninja build."""
 
 import json
 import os
@@ -11,10 +11,12 @@ from pathlib import Path
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: run-assembly-save-as.py <build-directory>")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "autosave"):
+        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [autosave]")
     build = Path(sys.argv[1]).resolve()
-    source = Path(__file__).with_name("AssemblySaveAs.cpp").resolve()
+    autosave = len(sys.argv) == 3
+    source_name = "AutosaveRecovery.cpp" if autosave else "AssemblySaveAs.cpp"
+    source = Path(__file__).with_name(source_name).resolve()
     commands = json.loads((build / "compile_commands.json").read_text())
     entry = next(entry for entry in commands if entry["file"].endswith("/src/app/main.cpp"))
     compile_args = shlex.split(entry["command"])
@@ -43,8 +45,11 @@ def main():
         dialog.chmod(0o755)
         env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
+        cases = ("index-refused", "retain-index", "index-unreadable", "assembly-bundle") if autosave else (
+            "same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined", "alias"
+        )
         failed = []
-        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined", "alias"):
+        for scenario in cases:
             print(scenario, flush=True)
             if subprocess.run([executable, scenario, root / scenario], env=env).returncode != 0:
                 failed.append(scenario)

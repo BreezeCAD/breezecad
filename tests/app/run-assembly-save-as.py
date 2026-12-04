@@ -10,12 +10,24 @@ import tempfile
 from pathlib import Path
 
 
+SUITES = {
+    "save-as": ("AssemblySaveAs.cpp", (
+        "same-folder", "write-refused", "cross-folder", "second-refused", "context",
+        "undo", "combined", "alias", "ordinary-refused", "ordinary-second-refused",
+    )),
+    "autosave": ("AutosaveRecovery.cpp", (
+        "index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only",
+    )),
+    "rebuild": ("RebuildWait.cpp", ("cancel-frame", "cancel-sync", "accept")),
+}
+
+
 def main():
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "autosave"):
-        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [autosave]")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in SUITES):
+        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [save-as|autosave|rebuild]")
     build = Path(sys.argv[1]).resolve()
-    autosave = len(sys.argv) == 3
-    source_name = "AutosaveRecovery.cpp" if autosave else "AssemblySaveAs.cpp"
+    suite = sys.argv[2] if len(sys.argv) == 3 else "save-as"
+    source_name, cases = SUITES[suite]
     source = Path(__file__).with_name(source_name).resolve()
     commands = json.loads((build / "compile_commands.json").read_text())
     entry = next(entry for entry in commands if entry["file"].endswith("/src/app/main.cpp"))
@@ -26,6 +38,11 @@ def main():
     link = next(line for line in ninja_commands.splitlines() if " -o bin/breezecad " in line)
     link_args = shlex.split(link.split(" && ")[1])
     link_args = [arg for arg in link_args if not arg.startswith("-Wl,--dependency-file=")]
+    if suite == "rebuild":
+        link_args.extend((
+            "-Wl,--wrap=_ZN2bz6render8Viewport13PrepareMeshesERKNS_6kernel5ModelEi",
+            "-Wl,--wrap=_ZN2bz6kernel5Model5AdoptEOS1_m",
+        ))
 
     with tempfile.TemporaryDirectory(prefix="bz-save-as-") as temp:
         root = Path(temp)
@@ -45,14 +62,11 @@ def main():
         dialog.chmod(0o755)
         env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
-        cases = ("index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only") if autosave else (
-            "same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined", "alias",
-            "ordinary-refused", "ordinary-second-refused",
-        )
         failed = []
         for scenario in cases:
             print(scenario, flush=True)
-            if subprocess.run([executable, scenario, root / scenario], env=env).returncode != 0:
+            timeout = 20 if suite == "rebuild" else None
+            if subprocess.run([executable, scenario, root / scenario], env=env, timeout=timeout).returncode != 0:
                 failed.append(scenario)
         if failed:
             raise SystemExit("Failed: " + ", ".join(failed))

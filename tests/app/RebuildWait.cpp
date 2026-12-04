@@ -1,0 +1,134 @@
+#include "app/AppContext.h"
+#include "app/AssemblyState.h"
+#include "app/features/OperationEditors.h"
+#include "app/sketch/SketchEditor.h"
+#include "app/scripting/Scripting.h"
+#include "document/Origin.h"
+#include "document/SketchFeature.h"
+
+#include <cmath>
+#include <filesystem>
+#include <future>
+#include <iostream>
+#include <latch>
+#include <stdexcept>
+
+using namespace bz;
+using namespace bz::app;
+namespace fs = std::filesystem;
+
+namespace {
+std::latch atMesh{1};
+std::latch releaseMesh{1};
+std::promise<void> threadExited;
+int published = 0;
+} // namespace
+
+// Linux integration fixture. Wrap the actual worker's meshing call only;
+// after it returns, Session sets its normal finished flag. The callback
+// waits for thread exit, so the order never depends on model timing.
+extern "C" void __real__ZN2bz6render8Viewport13PrepareMeshesERKNS_6kernel5ModelEi(const kernel::Model&, int);
+extern "C" void __wrap__ZN2bz6render8Viewport13PrepareMeshesERKNS_6kernel5ModelEi(const kernel::Model& model, int quality) {
+    __real__ZN2bz6render8Viewport13PrepareMeshesERKNS_6kernel5ModelEi(model, quality);
+    threadExited.set_value_at_thread_exit();
+    atMesh.count_down();
+    releaseMesh.wait();
+}
+
+extern "C" void __real__ZN2bz6kernel5Model5AdoptEOS1_m(kernel::Model*, kernel::Model&&, std::size_t);
+extern "C" void __wrap__ZN2bz6kernel5Model5AdoptEOS1_m(kernel::Model* model, kernel::Model&& fork, std::size_t from) {
+    ++published;
+    __real__ZN2bz6kernel5Model5AdoptEOS1_m(model, std::move(fork), from);
+}
+
+struct Fixture {
+    ui::Theme theme = ui::Theme::Light();
+    ui::Fonts fonts;
+    ui::Icons icons;
+    ui::Ui ui{theme, fonts, icons};
+    Settings settings;
+    Workspace workspace;
+    ActionRegistry actions;
+    Notifications notes;
+    Autosave autosave;
+    render::Viewport viewport;
+    SketchEditor sketch;
+    OperationEditors ops;
+    ShellState shell;
+    std::vector<std::function<void()>> deferred;
+    AppContext app{ui, settings, workspace, actions, notes, autosave, viewport, sketch, ops, shell, deferred};
+    explicit Fixture(const fs::path& root) : autosave(root / "recovery") {}
+};
+
+template<class T>
+void Require(const T& ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+doc::SketchFeature& Rectangle(doc::Document& doc) {
+    auto sketch = std::make_unique<doc::SketchFeature>();
+    sketch->id = doc.Ids().Next();
+    sketch->placement = {doc::origin::kPlaneXY, *doc::origin::PlaneFrame(doc::origin::kPlaneXY), false, {}};
+    ObjectId points[4];
+    const Vec2 corners[4] = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+    for (int i = 0; i < 4; ++i) points[i] = sketch->sketch.AddPoint(doc.Ids(), corners[i]);
+    for (int i = 0; i < 4; ++i) sketch->sketch.AddLine(doc.Ids(), points[i], points[(i + 1) % 4]);
+    auto& result = *sketch;
+    doc.Insert(std::move(sketch), doc.FeatureCount());
+    return result;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) return 2;
+    try {
+        Fixture f(argv[2]);
+        const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        Session& session = f.workspace.NewPart();
+        const ObjectId sketch = Rectangle(session.doc).id;
+        session.RebuildNow();
+        const auto initialRevision = session.model.Revision();
+        Require(session.model.Volume() == 0, "initial sketch should not create a solid");
+        const std::string scenario = argv[1];
+        const bool cancel = scenario != "accept";
+        auto workerExited = threadExited.get_future();
+        int callbackCount = 0;
+        bool rebuiltInCallback = false;
+        double volumeInCallback = -1;
+        f.app.keepAlive = [&] {
+            ++callbackCount;
+            atMesh.wait();
+            releaseMesh.count_down();
+            workerExited.wait();
+            rebuiltInCallback = scenario == "cancel-sync" ? session.RebuildNow() : session.RebuildIfNeeded();
+            volumeInCallback = session.model.Volume();
+            return !cancel;
+        };
+
+        const auto request = nlohmann::json{{"command", "feature.extrude"},
+            {"args", {{"sketch", sketch.value}, {"distance", 9.0}, {"operation", "new_body"}}}};
+        const auto response = nlohmann::json::parse(scripting::Run(f.app, request.dump()));
+        const double finalVolume = session.model.Volume();
+        const bool ok = response.value("ok", false);
+        const bool cancelled = response.value("cancelled", false);
+        std::cout << "rebuild: callbacks=" << callbackCount << " reentrant=" << rebuiltInCallback
+                  << " intermediate=" << volumeInCallback << " ok=" << ok << " cancelled=" << cancelled
+                  << " finalVolume=" << finalVolume << " features=" << session.doc.FeatureCount()
+                  << " published=" << published << '\n';
+
+        Require(callbackCount == 1, "expected exactly one callback");
+        Require(!rebuiltInCallback && volumeInCallback == 0.0, "did not preserve the last accepted geometry during callback");
+        Require(!session.RebuildingInBackground(), "wait left a background job");
+        Require(published == (cancel ? 0 : 1), "wrong number of published worker models");
+        if (cancel) {
+            Require(!ok && cancelled && finalVolume == 0.0, "cancellation returned success or changed geometry");
+            Require(session.doc.FeatureCount() == 1 && session.model.Revision() == initialRevision, "cancel left an edit or published revision");
+        } else {
+            Require(ok && !cancelled && std::abs(finalVolume - 900.0) < 1e-6, "successful command lost the accepted result");
+            Require(session.doc.FeatureCount() == 2, "accepted extrusion missing from history");
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

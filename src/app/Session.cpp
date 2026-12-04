@@ -41,6 +41,18 @@ struct Session::Background {
     std::thread                thread;
     std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
     double                     rebuildMs = 0, meshMs = 0;   ///< for the monitor
+    bool                       decisionPending = false;  ///< only the window thread reads or writes this
+
+    bool DrawWaitFrame(const std::function<bool()>& alive) {
+        struct ResetDecision {
+            bool& pending;
+            ~ResetDecision() { pending = false; }
+        };
+        decisionPending = true;
+        const ResetDecision reset{decisionPending};
+        return alive();
+    }
+
 };
 
 Session::Session() : autosaveKey(NewAutosaveKey()) {}
@@ -231,6 +243,7 @@ void Session::AdoptBackground() {
 }
 
 bool Session::RebuildWaiting(const std::function<bool()>& alive) {
+    if (myBackground && myBackground->decisionPending) return false;
     using Clock = std::chrono::steady_clock;
     if (assembly || !alive) {
         RebuildNow();
@@ -246,41 +259,36 @@ bool Session::RebuildWaiting(const std::function<bool()>& alive) {
             StartBackground(limit);
             myRebuilding = true;
         }
-        // The window is drawn while the other thread works: not at once (a
-        // rebuild of a tenth of a second needs no frame), then as often as
-        // a frame takes. `alive` may take the result itself (the frame's own
-        // RebuildIfNeeded): then there is nothing left to wait for.
+        // A re-entrant frame can display progress, but cannot take the job
+        // while it is still collecting the decision to accept or cancel it.
         const Clock::time_point began = Clock::now();
-        bool cancelled = false;
-        while (myBackground && !myBackground->finished) {
+        while (!myBackground->finished) {
             mon::Beat();
             if (std::chrono::duration<double>(Clock::now() - began).count() < 0.1) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
             const Clock::time_point frame = Clock::now();
-            if (!alive() && myBackground && !cancelled) {
-                cancelled = true;
-                myBackground->cancel = true;
+            if (!myBackground->DrawWaitFrame(alive)) {
                 log::Info("Rebuild: cancelled by the user while a command waited for it");
+                auto cancelled = std::move(myBackground);
+                cancelled->cancel = true;
+                cancelled->thread.join();
+                myRebuilding = false;
+                return false;
             }
             // A frame that was not drawn (the window is hidden) must not spin.
             if (std::chrono::duration<double>(Clock::now() - frame).count() < 0.004)
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
-        if (cancelled && myBackground && myBackground->cancel) {
-            std::unique_ptr<Background> job = std::move(myBackground);
-            job->thread.join();
-            myRebuilding = false;
-            return false;   // the fork is dropped: the model shown was never touched
-        }
-        if (myBackground) AdoptBackground();
+        AdoptBackground();
     }
     RebuildNow();
     return true;
 }
 
 bool Session::Rebuild(double budgetMs) {
+    if (myBackground && myBackground->decisionPending) return false;
     if (assembly) {
         // Parts are rebuilt as they load; what is left is cheap (placing).
         prof::Scope scope("assembly");

@@ -1444,6 +1444,220 @@ Model::Progress Model::RebuildProgress() const { return {myImpl->sliceDone, myIm
 
 namespace {
 
+void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
+                  const doc::Document& doc, std::size_t i) {
+    if (auto* sk = dynamic_cast<doc::SketchFeature*>(&f)) {
+        const bool placed = FollowSupport(*sk, doc, bodies);
+        const bool projectedFound = UpdateProjections(*sk, bodies, doc, i, impl.sheets);
+        Expected<occt::SketchProfile> profile = occt::BuildProfile(*sk);
+        if (profile) {
+            impl.sketches[sk->id] = std::move(*profile);
+        } else {
+            impl.sketches.erase(sk->id);
+            sk->status = {FeatureState::Error, profile.GetError().message};
+        }
+        if (!placed && sk->status.state == FeatureState::Ok)
+            sk->status = {FeatureState::Warning, "Грань эскиза не найдена: эскиз остался на прежнем месте"};
+        if (!projectedFound && sk->status.state == FeatureState::Ok)
+            sk->status = {FeatureState::Warning, "Часть проецированных рёбер не найдена: они остались на прежнем месте"};
+        // Edges of other parts lost in the assembly, or constraints on a
+        // projection that no longer hold: the projection is broken too.
+        if (sk->status.state == FeatureState::Ok && sk->HasBrokenProjections())
+            sk->status = {FeatureState::Warning, N_("Проекция потеряла своё ребро или не сходится с эскизом после изменений выше по дереву")};
+    } else if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(&f)) {
+        ApplySketchSolid(*ex, impl, bodies, ex->status, doc,
+                         [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame) {
+                             std::optional<Frame> target;
+                             std::optional<TopoDS_Face> until;
+                             if (ex->extent == doc::ExtentType::ToPlane) {
+                                 if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
+                                 else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
+                                 else if (ex->toFace.IsSet() && ex->toFace.curved) {
+                                     for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
+                                         until = occt::ResolveAnyFace(it->shape, ex->toFace);
+                                     if (!until) return Expected<TopoDS_Shape>(Error{"Грань «до» не найдена: выберите её заново"});
+                                 } else if (ex->toFace.IsSet())
+                                     for (auto it = bodies.rbegin(); it != bodies.rend() && !target; ++it)
+                                         target = occt::ResolvePlaneFrame(it->shape, ex->toFace);
+                             }
+                             return occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame), target, until);
+                         });
+    } else if (auto* rev = dynamic_cast<doc::RevolveFeature*>(&f)) {
+        ApplySketchSolid(*rev, impl, bodies, rev->status, doc,
+                         [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& profile, const Frame& frame) {
+                             return occt::MakeRevolution(faces, *rev, profile.sketch, frame);
+                         });
+    } else if (auto* fillet = dynamic_cast<doc::FilletFeature*>(&f)) {
+        ApplyEdgeFeature(*fillet, bodies, fillet->status,
+                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&) {
+                             return occt::MakeFillet(body, edges, fillet->radius.value);
+                         });
+    } else if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&f)) {
+        ApplyEdgeFeature(*chamfer, bodies, chamfer->status,
+                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept) {
+                             occt::ChamferSize size{chamfer->mode, chamfer->distance.value, chamfer->distance2.value,
+                                                    chamfer->angle.value, chamfer->flipped, {}};
+                             // Per edge: its own turn of side (the global one is `flipped`).
+                             for (const std::size_t k : kept) size.flips.push_back(chamfer->FlippedAt(k) != chamfer->flipped);
+                             return occt::MakeChamfer(body, edges, size);
+                         });
+    } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
+        ApplyToBody(bodies, hole->status, "Нет тела, в котором делать отверстие",
+                        [&](const TopoDS_Shape& body) { return FaceMiss(body, hole->face); },
+                        [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
+                            // «По эскизу»: the centres of the sketch's circles, on the body's
+                            // flat face in the sketch's plane (facing either way).
+                            if (hole->sketch) {
+                                if (Status s = HoleCentresFromSketch(body, doc, impl, *hole); !s) return s.GetError();
+                            }
+                            // Keep the reference on the face as it is now, so the
+                            // panel draws the centres where the holes are.
+                            if (const auto plane = occt::ResolvePlaneFrame(body, hole->face)) {
+                                const Vec3 n = hole->face.normal;
+                                hole->face.point = hole->face.point + n * (plane->origin - hole->face.point).Dot(n);
+                            }
+                            // Centres held coaxial with a round edge or a cylinder go
+                            // where that axis is now.
+                            if (occt::FollowAxes(body, *hole) > 0)
+                                return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
+                            const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
+                            if (!tools) return tools.GetError();
+                            impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
+                            return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
+                        });
+    } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
+        if (shell->thickness.HasError()) {
+            shell->status = {FeatureState::Error, shell->thickness.error};
+        } else {
+            std::size_t lost = 0;
+            const auto openFaceMiss = [&](const TopoDS_Shape& body) {
+                double miss = 0;   // a closed shell (no faces): the most recent body
+                for (const doc::FaceReference& r : shell->faces) miss += std::min(FaceMiss(body, r), 1e6);
+                return miss;
+            };
+            ApplyToBody(bodies, shell->status, "Нет тела, из которого делать оболочку", openFaceMiss,
+                            [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
+                                std::vector<TopoDS_Face> open;
+                                for (const doc::FaceReference& r : shell->faces) {
+                                    const auto face = r.curved ? occt::ResolveAnyFace(body, r) : occt::ResolveFace(body, r);
+                                    if (face) open.push_back(*face);
+                                    else ++lost;
+                                }
+                                if (open.empty() && !shell->faces.empty())
+                                    return Error{"Грани оболочки не найдены: модель изменилась слишком сильно"};
+                                return occt::MakeShell(body, open, shell->thickness.value, shell->outward);
+                            });
+            if (lost > 0 && shell->status.state == FeatureState::Ok)
+                shell->status = {FeatureState::Warning, std::format("Не найдено граней: {}", lost)};
+        }
+    } else if (auto* thread = dynamic_cast<doc::ThreadFeature*>(&f)) {
+        ApplyThread(*thread, impl, bodies);
+    } else if (auto* pattern = dynamic_cast<doc::PatternFeature*>(&f)) {
+        if (const auto placements = PatternPlacements(*pattern, doc))
+            ApplyCopies(*pattern, *placements, impl, bodies, pattern->status, doc);
+        else
+            pattern->status = {FeatureState::Error, placements.GetError().message};
+    } else if (auto* mirror = dynamic_cast<doc::MirrorFeature*>(&f)) {
+        const auto placement = MirrorPlacement(*mirror, doc, bodies);
+        if (!placement) {
+            mirror->status = {FeatureState::Error, placement.GetError().message};
+        } else if (mirror->wholeBody) {
+            // The body and its mirror image, joined (touching halves become one).
+            ApplyToLastBody(bodies, mirror->status, "Нет тела, которое отражать",
+                            [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
+                                const TopoDS_Shape image = BRepBuilderAPI_Transform(body, *placement, true).Shape();
+                                impl.tools[mirror->id] = {image, doc::BooleanOp::Join, {}};
+                                return occt::ApplyBoolean(body, image, doc::BooleanOp::Join);
+                            });
+        } else {
+            ApplyCopies(*mirror, {*placement}, impl, bodies, mirror->status, doc);
+        }
+    } else if (auto* sweep = dynamic_cast<doc::SweepFeature*>(&f)) {
+        const auto* pathSketch = doc.FindAs<doc::SketchFeature>(sweep->path);
+        const Expected<TopoDS_Wire> path =
+            pathSketch ? occt::BuildPath(*pathSketch) : Expected<TopoDS_Wire>(Error{"Выберите эскиз траектории"});
+        if (!path)
+            sweep->status = {FeatureState::Error, path.GetError().message};
+        else
+            ApplySketchSolid(*sweep, impl, bodies, sweep->status, doc,
+                             [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame&) {
+                                 return occt::MakeSweep(faces, *path);
+                             });
+    } else if (auto* coil = dynamic_cast<doc::CoilFeature*>(&f)) {
+        ApplySketchSolid(*coil, impl, bodies, coil->status, doc,
+                         [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& profile, const Frame& frame) {
+                             return occt::MakeCoil(faces, *coil, profile.sketch, frame);
+                         });
+    } else if (auto* imported = dynamic_cast<doc::ImportFeature*>(&f)) {
+        ApplyImported(*imported, impl, bodies);
+    } else if (auto* loft = dynamic_cast<doc::LoftFeature*>(&f)) {
+        ApplyLoft(*loft, impl, bodies, doc);
+    } else if (auto* wp = dynamic_cast<doc::WorkPlaneFeature*>(&f)) {
+        PlaceWorkPlane(*wp, doc, bodies);
+    } else if (auto* wa = dynamic_cast<doc::WorkAxisFeature*>(&f)) {
+        PlaceWorkAxis(*wa, doc, bodies);
+    } else if (auto* wpt = dynamic_cast<doc::WorkPointFeature*>(&f)) {
+        PlaceWorkPoint(*wpt, doc, bodies);
+    } else if (auto* section = dynamic_cast<doc::SectionFeature*>(&f)) {
+        ApplySection(*section, doc, bodies);
+    } else if (auto* sheetBase = dynamic_cast<doc::SheetMetalFeature*>(&f)) {
+        ApplySheet(*sheetBase, impl, bodies, doc);
+    } else if (auto* flange = dynamic_cast<doc::FlangeFeature*>(&f)) {
+        ApplyFlange(*flange, impl, bodies, doc, i);
+    } else if (auto* sheetCut = dynamic_cast<doc::SheetCutFeature*>(&f)) {
+        ApplySheetCut(*sheetCut, impl, bodies, doc, i);
+    } else if (f.status.state == FeatureState::NotComputed) {
+        f.status = {FeatureState::Error, "Операция этого типа не поддерживается"};
+    }
+}
+
+void RebuildFeature(Model::Impl& impl, doc::Document& doc, std::vector<Body>& bodies, std::size_t index) {
+    doc::Feature& f = *doc.Features()[index];
+    impl.cachedOrder[index] = f.id;
+    impl.tools.erase(f.id);   // set again below if the operation succeeds
+    impl.decorations.erase(f.id);
+    impl.sheets.erase(f.id);
+
+    const auto featureStart = std::chrono::steady_clock::now();
+    const bool skip = !doc.IsActive(index) || f.suppressed;
+    // Known long work: the hang guard waits for it, the status bar names it.
+    if (!skip) mon::Work("Перестроение", f.name, impl.sliceDone, impl.sliceTotal);
+    // One failing operation must not take the program down: whatever OCCT
+    // or our code throws becomes that operation's error, and the bodies
+    // stay as they were before it.
+    const std::vector<Body> before = skip ? std::vector<Body>{} : bodies;
+    // A crash inside OCCT itself (it happens on some degenerate shapes)
+    // costs this operation only: RunGuarded stops it and the part goes on.
+    std::string fault;
+    const bool survived = skip || guard::RunGuarded([&] {
+        try {
+            ApplyFeature(f, impl, bodies, doc, index);
+        } catch (const Standard_Failure& failure) {
+            bodies = before;
+            f.status = {FeatureState::Error, std::format("Ошибка геометрического ядра: {}", failure.GetMessageString())};
+        } catch (const std::exception& e) {
+            bodies = before;
+            f.status = {FeatureState::Error, std::format("Внутренняя ошибка: {}", e.what())};
+        }
+    }, &fault);
+    if (!survived) {
+        bodies = before;
+        f.status = {FeatureState::Error, "Геометрическое ядро не смогло выполнить операцию (сбой внутри OpenCASCADE): измените параметры или геометрию"};
+        log::Error("{}: OCCT fault ({}) — operation skipped", f.name, fault);
+    }
+    if (f.status.state == FeatureState::Error) {
+        log::Warn("{}: {}", f.name, f.status.message);
+        // Keep the previous bodies rather than a half-applied cut.
+        // Leave no tool for a pattern or mirror to copy.
+        // Other feature data is not part of this rollback.
+        if (!skip) bodies = before;
+        impl.tools.erase(f.id);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - featureStart).count();
+    if (!skip) impl.costMs[f.id] = ms;
+    if (ms > 50) log::Info("Rebuild: {} took {:.0f} ms", f.name, ms);
+}
+
 void ShowBuiltBodies(Model::Impl& impl, std::size_t end) {
     impl.bodies = end > 0 ? impl.bodiesAfter[end - 1] : std::vector<Body>{};
     impl.bodiesSet = true;
@@ -1489,210 +1703,7 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
             break;
         }
         impl.sliceDone = i - std::min(i, impl.sliceFirst);
-        doc::Feature& f = *doc.Features()[i];
-        impl.cachedOrder[i] = f.id;
-        impl.tools.erase(f.id);   // set again below if the operation succeeds
-        impl.decorations.erase(f.id);
-        impl.sheets.erase(f.id);
-
-        const auto featureStart = std::chrono::steady_clock::now();
-        const bool skip = !doc.IsActive(i) || f.suppressed;
-        // Known long work: the hang guard waits for it, the status bar names it.
-        if (!skip) mon::Work("Перестроение", f.name, impl.sliceDone, impl.sliceTotal);
-        // One failing operation must not take the program down: whatever OCCT
-        // or our code throws becomes that operation's error, and the bodies
-        // stay as they were before it.
-        const std::vector<Body> before = skip ? std::vector<Body>{} : bodies;
-        // A crash inside OCCT itself (it happens on some degenerate shapes)
-        // costs this operation only: RunGuarded stops it and the part goes on.
-        std::string fault;
-        const bool survived = skip || guard::RunGuarded([&] { try {
-            if (auto* sk = dynamic_cast<doc::SketchFeature*>(&f)) {
-                const bool placed = FollowSupport(*sk, doc, bodies);
-                const bool projectedFound = UpdateProjections(*sk, bodies, doc, i, impl.sheets);
-                Expected<occt::SketchProfile> profile = occt::BuildProfile(*sk);
-                if (profile) {
-                    impl.sketches[sk->id] = std::move(*profile);
-                } else {
-                    impl.sketches.erase(sk->id);
-                    sk->status = {FeatureState::Error, profile.GetError().message};
-                }
-                if (!placed && sk->status.state == FeatureState::Ok)
-                    sk->status = {FeatureState::Warning, "Грань эскиза не найдена: эскиз остался на прежнем месте"};
-                if (!projectedFound && sk->status.state == FeatureState::Ok)
-                    sk->status = {FeatureState::Warning, "Часть проецированных рёбер не найдена: они остались на прежнем месте"};
-                // Edges of other parts lost in the assembly, or constraints on a
-                // projection that no longer hold: the projection is broken too.
-                if (sk->status.state == FeatureState::Ok && sk->HasBrokenProjections())
-                    sk->status = {FeatureState::Warning, N_("Проекция потеряла своё ребро или не сходится с эскизом после изменений выше по дереву")};
-            } else if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(&f)) {
-                ApplySketchSolid(*ex, impl, bodies, ex->status, doc,
-                                 [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame) {
-                                     std::optional<Frame> target;
-                                     std::optional<TopoDS_Face> until;
-                                     if (ex->extent == doc::ExtentType::ToPlane) {
-                                         if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
-                                         else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
-                                         else if (ex->toFace.IsSet() && ex->toFace.curved) {
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
-                                                 until = occt::ResolveAnyFace(it->shape, ex->toFace);
-                                             if (!until) return Expected<TopoDS_Shape>(Error{"Грань «до» не найдена: выберите её заново"});
-                                         } else if (ex->toFace.IsSet())
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !target; ++it)
-                                                 target = occt::ResolvePlaneFrame(it->shape, ex->toFace);
-                                     }
-                                     return occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame), target, until);
-                                 });
-            } else if (auto* rev = dynamic_cast<doc::RevolveFeature*>(&f)) {
-                ApplySketchSolid(*rev, impl, bodies, rev->status, doc,
-                                 [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& profile, const Frame& frame) {
-                                     return occt::MakeRevolution(faces, *rev, profile.sketch, frame);
-                                 });
-            } else if (auto* fillet = dynamic_cast<doc::FilletFeature*>(&f)) {
-                ApplyEdgeFeature(*fillet, bodies, fillet->status,
-                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&) {
-                                     return occt::MakeFillet(body, edges, fillet->radius.value);
-                                 });
-            } else if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&f)) {
-                ApplyEdgeFeature(*chamfer, bodies, chamfer->status,
-                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept) {
-                                     occt::ChamferSize size{chamfer->mode, chamfer->distance.value, chamfer->distance2.value,
-                                                            chamfer->angle.value, chamfer->flipped, {}};
-                                     // Per edge: its own turn of side (the global one is `flipped`).
-                                     for (const std::size_t k : kept) size.flips.push_back(chamfer->FlippedAt(k) != chamfer->flipped);
-                                     return occt::MakeChamfer(body, edges, size);
-                                 });
-            } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
-                ApplyToBody(bodies, hole->status, "Нет тела, в котором делать отверстие",
-                                [&](const TopoDS_Shape& body) { return FaceMiss(body, hole->face); },
-                                [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                                    // «По эскизу»: the centres of the sketch's circles, on the body's
-                                    // flat face in the sketch's plane (facing either way).
-                                    if (hole->sketch) {
-                                        if (Status s = HoleCentresFromSketch(body, doc, impl, *hole); !s) return s.GetError();
-                                    }
-                                    // Keep the reference on the face as it is now, so the
-                                    // panel draws the centres where the holes are.
-                                    if (const auto plane = occt::ResolvePlaneFrame(body, hole->face)) {
-                                        const Vec3 n = hole->face.normal;
-                                        hole->face.point = hole->face.point + n * (plane->origin - hole->face.point).Dot(n);
-                                    }
-                                    // Centres held coaxial with a round edge or a cylinder go
-                                    // where that axis is now.
-                                    if (occt::FollowAxes(body, *hole) > 0)
-                                        return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
-                                    const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
-                                    if (!tools) return tools.GetError();
-                                    impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
-                                    return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
-                                });
-            } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
-                if (shell->thickness.HasError()) {
-                    shell->status = {FeatureState::Error, shell->thickness.error};
-                } else {
-                    std::size_t lost = 0;
-                    const auto openFaceMiss = [&](const TopoDS_Shape& body) {
-                        double miss = 0;   // a closed shell (no faces): the most recent body
-                        for (const doc::FaceReference& r : shell->faces) miss += std::min(FaceMiss(body, r), 1e6);
-                        return miss;
-                    };
-                    ApplyToBody(bodies, shell->status, "Нет тела, из которого делать оболочку", openFaceMiss,
-                                    [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                                        std::vector<TopoDS_Face> open;
-                                        for (const doc::FaceReference& r : shell->faces) {
-                                            const auto face = r.curved ? occt::ResolveAnyFace(body, r) : occt::ResolveFace(body, r);
-                                            if (face) open.push_back(*face);
-                                            else ++lost;
-                                        }
-                                        if (open.empty() && !shell->faces.empty())
-                                            return Error{"Грани оболочки не найдены: модель изменилась слишком сильно"};
-                                        return occt::MakeShell(body, open, shell->thickness.value, shell->outward);
-                                    });
-                    if (lost > 0 && shell->status.state == FeatureState::Ok)
-                        shell->status = {FeatureState::Warning, std::format("Не найдено граней: {}", lost)};
-                }
-            } else if (auto* thread = dynamic_cast<doc::ThreadFeature*>(&f)) {
-                ApplyThread(*thread, impl, bodies);
-            } else if (auto* pattern = dynamic_cast<doc::PatternFeature*>(&f)) {
-                if (const auto placements = PatternPlacements(*pattern, doc))
-                    ApplyCopies(*pattern, *placements, impl, bodies, pattern->status, doc);
-                else
-                    pattern->status = {FeatureState::Error, placements.GetError().message};
-            } else if (auto* mirror = dynamic_cast<doc::MirrorFeature*>(&f)) {
-                const auto placement = MirrorPlacement(*mirror, doc, bodies);
-                if (!placement) {
-                    mirror->status = {FeatureState::Error, placement.GetError().message};
-                } else if (mirror->wholeBody) {
-                    // The body and its mirror image, joined (touching halves become one).
-                    ApplyToLastBody(bodies, mirror->status, "Нет тела, которое отражать",
-                                    [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                                        const TopoDS_Shape image = BRepBuilderAPI_Transform(body, *placement, true).Shape();
-                                        impl.tools[mirror->id] = {image, doc::BooleanOp::Join, {}};
-                                        return occt::ApplyBoolean(body, image, doc::BooleanOp::Join);
-                                    });
-                } else {
-                    ApplyCopies(*mirror, {*placement}, impl, bodies, mirror->status, doc);
-                }
-            } else if (auto* sweep = dynamic_cast<doc::SweepFeature*>(&f)) {
-                const auto* pathSketch = doc.FindAs<doc::SketchFeature>(sweep->path);
-                const Expected<TopoDS_Wire> path =
-                    pathSketch ? occt::BuildPath(*pathSketch) : Expected<TopoDS_Wire>(Error{"Выберите эскиз траектории"});
-                if (!path)
-                    sweep->status = {FeatureState::Error, path.GetError().message};
-                else
-                    ApplySketchSolid(*sweep, impl, bodies, sweep->status, doc,
-                                     [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame&) {
-                                         return occt::MakeSweep(faces, *path);
-                                     });
-            } else if (auto* coil = dynamic_cast<doc::CoilFeature*>(&f)) {
-                ApplySketchSolid(*coil, impl, bodies, coil->status, doc,
-                                 [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& profile, const Frame& frame) {
-                                     return occt::MakeCoil(faces, *coil, profile.sketch, frame);
-                                 });
-            } else if (auto* imported = dynamic_cast<doc::ImportFeature*>(&f)) {
-                ApplyImported(*imported, impl, bodies);
-            } else if (auto* loft = dynamic_cast<doc::LoftFeature*>(&f)) {
-                ApplyLoft(*loft, impl, bodies, doc);
-            } else if (auto* wp = dynamic_cast<doc::WorkPlaneFeature*>(&f)) {
-                PlaceWorkPlane(*wp, doc, bodies);
-            } else if (auto* wa = dynamic_cast<doc::WorkAxisFeature*>(&f)) {
-                PlaceWorkAxis(*wa, doc, bodies);
-            } else if (auto* wpt = dynamic_cast<doc::WorkPointFeature*>(&f)) {
-                PlaceWorkPoint(*wpt, doc, bodies);
-            } else if (auto* section = dynamic_cast<doc::SectionFeature*>(&f)) {
-                ApplySection(*section, doc, bodies);
-            } else if (auto* sheetBase = dynamic_cast<doc::SheetMetalFeature*>(&f)) {
-                ApplySheet(*sheetBase, impl, bodies, doc);
-            } else if (auto* flange = dynamic_cast<doc::FlangeFeature*>(&f)) {
-                ApplyFlange(*flange, impl, bodies, doc, i);
-            } else if (auto* sheetCut = dynamic_cast<doc::SheetCutFeature*>(&f)) {
-                ApplySheetCut(*sheetCut, impl, bodies, doc, i);
-            } else if (f.status.state == FeatureState::NotComputed) {
-                f.status = {FeatureState::Error, "Операция этого типа не поддерживается"};
-            }
-        } catch (const Standard_Failure& failure) {
-            bodies = before;
-            f.status = {FeatureState::Error, std::format("Ошибка геометрического ядра: {}", failure.GetMessageString())};
-        } catch (const std::exception& e) {
-            bodies = before;
-            f.status = {FeatureState::Error, std::format("Внутренняя ошибка: {}", e.what())};
-        } }, &fault);
-        if (!survived) {
-            bodies = before;
-            f.status = {FeatureState::Error, "Геометрическое ядро не смогло выполнить операцию (сбой внутри OpenCASCADE): измените параметры или геометрию"};
-            log::Error("{}: OCCT fault ({}) — operation skipped", f.name, fault);
-        }
-        if (f.status.state == FeatureState::Error) {
-            log::Warn("{}: {}", f.name, f.status.message);
-            // An operation that failed changes nothing: no half-applied cut
-            // (the first of two bodies already cut), and nothing for a
-            // pattern or a mirror to copy — "копируются операции без ошибок".
-            if (!skip) bodies = before;
-            impl.tools.erase(f.id);
-        }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - featureStart).count();
-        if (!skip) impl.costMs[f.id] = ms;
-        if (ms > 50) log::Info("Rebuild: {} took {:.0f} ms", f.name, ms);
+        RebuildFeature(impl, doc, bodies, i);
         impl.bodiesAfter[i] = bodies;
     }
 

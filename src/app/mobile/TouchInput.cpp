@@ -25,6 +25,11 @@ ImVec2 ToIm(Vec2 p) { return {static_cast<float>(p.x), static_cast<float>(p.y)};
 
 bool Inside(ImVec2 p, ImVec2 a, ImVec2 b) { return p.x >= a.x && p.y >= a.y && p.x < b.x && p.y < b.y; }
 
+bool NumpadAcceptsInput(const MobileState& m) {
+    // The calculator is drawn below menus and dialogs.
+    return m.numpad && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
 /// Whether a panel, island, menu or dialog is at `p` (the last frame's
 /// windows): anything but the root window and the 3D view.
 bool UiAt(ImVec2 p) {
@@ -220,7 +225,7 @@ void TouchInput::BeginFrame(AppContext& app, double now) {
         Click(myUi.at, ImGuiMouseButton_Right);
     }
     // A held backspace repeats.
-    if (myNumpadId >= 0 && m.numpadDown >= 0 && m.numpadDown < static_cast<int>(m.numpadKeys.size()) &&
+    if (NumpadAcceptsInput(m) && myNumpadId >= 0 && m.numpadDown >= 0 && m.numpadDown < static_cast<int>(m.numpadKeys.size()) &&
         m.numpadKeys[static_cast<std::size_t>(m.numpadDown)].code == NumpadBackspace && now - myNumpadSince > 0.45 &&
         now - myNumpadRepeat > 0.06) {
         myNumpadRepeat = now;
@@ -243,6 +248,56 @@ void TouchInput::BeginFrame(AppContext& app, double now) {
     m.framesWanted = Busy() ? 2 : 0;
 }
 
+bool TouchInput::RouteNumpad(AppContext& app, const PointerEvent& e) {
+    MobileState& m = app.shell.mobile;
+    const ImVec2 at{e.x, e.y};
+    if (e.action == PointerAction::Down) {
+        if (!NumpadAcceptsInput(m) || !Inside(at, m.numpadMin, m.numpadMax)) return false;
+        // The entire calculator covers its panel, even between keys and while another key is held.
+        Route route = Route::NumpadGap;
+        if (myNumpadId < 0 && Inside(at, m.numpadLineMin, m.numpadLineMax)) {
+            route = Route::NumpadLine;
+            m.caretTapX = at.x;
+        } else if (myNumpadId < 0) {
+            for (std::size_t i = 0; i < m.numpadKeys.size(); ++i) {
+                if (!Inside(at, m.numpadKeys[i].min, m.numpadKeys[i].max)) continue;
+                route = Route::Numpad;
+                myNumpadId = e.id;
+                myNumpadSince = myNumpadRepeat = e.time;
+                m.numpadDown = static_cast<int>(i);
+                break;
+            }
+        }
+        myRoutes[e.id] = route;
+        myQueued = std::max(myQueued, 2);
+        return true;
+    }
+
+    const auto it = myRoutes.find(e.id);
+    if (it == myRoutes.end()) return false;
+    const Route route = it->second;
+    if (route != Route::Numpad && route != Route::NumpadLine && route != Route::NumpadGap) return false;
+    const bool released = e.action == PointerAction::Up || e.action == PointerAction::Cancel;
+    if (route == Route::NumpadLine && NumpadAcceptsInput(m) && (e.action == PointerAction::Move || e.action == PointerAction::Up)) {
+        m.caretTapX = at.x;
+        myQueued = std::max(myQueued, 2);
+    }
+    if (route == Route::Numpad && released) {
+        if (e.action == PointerAction::Up && NumpadAcceptsInput(m) && m.numpadDown >= 0 &&
+            m.numpadDown < static_cast<int>(m.numpadKeys.size())) {
+            const MobileState::NumpadKey& key = m.numpadKeys[static_cast<std::size_t>(m.numpadDown)];
+            // Held backspace already repeated: no extra one on release.
+            const bool repeated = key.code == NumpadBackspace && e.time - myNumpadSince > 0.45;
+            if (Inside(at, key.min, key.max) && !repeated) FireNumpadKey(app, key.code);
+        }
+        m.numpadDown = -1;
+        myNumpadId = -1;
+        myQueued = std::max(myQueued, 2);
+    }
+    if (released) myRoutes.erase(it);
+    return true;
+}
+
 void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
     MobileState& m = app.shell.mobile;
     const ImVec2 at{e.x, e.y};
@@ -253,6 +308,8 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
     if (e.tool == PointerTool::Stylus || e.tool == PointerTool::Eraser) {
         m.penNear = e.action != PointerAction::HoverExit;
         m.penSeenAt = e.time;
+        const bool plainTip = e.action != PointerAction::Down || (e.buttons & (2 | 4)) == 0;
+        if (e.tool == PointerTool::Stylus && plainTip && RouteNumpad(app, e)) return;
         PenEvent(app, e);
         return;
     }
@@ -279,29 +336,7 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
         // Any other panel: let go first, then the touch goes on as usual.
         if (UiAt(at) || !Inside(at, m.viewMin, m.viewMax)) EndHold(app, false);
     }
-    if (e.action == PointerAction::Down && m.numpad && myNumpadId < 0) {
-        for (std::size_t i = 0; i < m.numpadKeys.size(); ++i) {
-            if (!Inside(at, m.numpadKeys[i].min, m.numpadKeys[i].max)) continue;
-            myRoutes[e.id] = Route::Numpad;
-            myNumpadId = e.id;
-            myNumpadSince = myNumpadRepeat = e.time;
-            m.numpadDown = static_cast<int>(i);
-            myQueued = std::max(myQueued, 2);
-            return;
-        }
-        // The line with the field's text: the caret goes where the finger is.
-        if (Inside(at, m.numpadLineMin, m.numpadLineMax)) {
-            myRoutes[e.id] = Route::NumpadLine;
-            m.caretTapX = at.x;
-            myQueued = std::max(myQueued, 2);
-            return;
-        }
-        // Between the keys: the panel drawn under the numpad must not get it.
-        if (Inside(at, m.numpadMin, m.numpadMax)) {
-            myRoutes[e.id] = Route::Ignored;
-            return;
-        }
-    }
+    if (RouteNumpad(app, e)) return;
     if (e.action == PointerAction::Down && myCanvas && Inside(at, m.canvasMin, m.canvasMax)) {
         // A flat drawing in a panel: the panel takes the finger as it is.
         myFlingX = myFlingY = 0;
@@ -328,24 +363,7 @@ void TouchInput::Route1(AppContext& app, const PointerEvent& e) {
     const auto it = myRoutes.find(e.id);
     if (it == myRoutes.end()) return;
     const Route route = it->second;
-    if (route == Route::NumpadLine) {
-        if (e.action == PointerAction::Move || e.action == PointerAction::Up) {
-            m.caretTapX = at.x;   // dragged along the line: the caret follows
-            myQueued = std::max(myQueued, 2);
-        }
-    } else if (route == Route::Numpad) {
-        if (e.action == PointerAction::Up && m.numpadDown >= 0 && m.numpadDown < static_cast<int>(m.numpadKeys.size())) {
-            const MobileState::NumpadKey& key = m.numpadKeys[static_cast<std::size_t>(m.numpadDown)];
-            // Held backspace already repeated: no extra one on release.
-            const bool repeated = key.code == NumpadBackspace && e.time - myNumpadSince > 0.45;
-            if (Inside(at, key.min, key.max) && !repeated) FireNumpadKey(app, key.code);
-        }
-        if (e.action == PointerAction::Up || e.action == PointerAction::Cancel) {
-            m.numpadDown = -1;
-            myNumpadId = -1;
-            myQueued = std::max(myQueued, 2);
-        }
-    } else if (route == Route::Canvas) {
+    if (route == Route::Canvas) {
         CanvasEvent(m, e);
     } else if (route == Route::Ui) {
         UiEvent(e);

@@ -11,6 +11,9 @@ from pathlib import Path
 
 
 SUITES = {
+    "touch": ("TouchNumpad.cpp", (
+        "finger-digit", "pen-digit", "pen-caret", "pen-cancel-gaps", "pen-outside-shortcuts", "popup-priority",
+    )),
     "save-as": ("AssemblySaveAs.cpp", (
         "same-folder", "write-refused", "cross-folder", "second-refused", "context",
         "undo", "combined", "alias", "ordinary-refused", "ordinary-second-refused",
@@ -31,7 +34,8 @@ SUITES = {
 
 def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in SUITES):
-        raise SystemExit("usage: run-assembly-save-as.py <build-directory> [save-as|drawing-paths|autosave|rebuild]")
+        choices = "|".join(SUITES)
+        raise SystemExit(f"usage: run-assembly-save-as.py <build-directory> [{choices}]")
     build = Path(sys.argv[1]).resolve()
     suite = sys.argv[2] if len(sys.argv) == 3 else "save-as"
     source_name, cases = SUITES[suite]

@@ -19,7 +19,9 @@ SUITES = {
         "index-refused", "retain-index", "index-unreadable", "assembly-bundle", "metadata-only",
     )),
     "rebuild": ("RebuildWait.cpp", ("cancel-frame", "cancel-sync", "accept", "worker-failure", "worker-failure-frame",
-        "preview-limit-changed", "preview-mode-changed", "cached-preview-limit", "cached-preview-mode")),
+        "preview-limit-changed", "preview-mode-changed", "cached-preview-limit", "cached-preview-mode",
+        "cached-cosmetic-preview", "computed-cosmetic-preview", "background-cosmetic-preview",
+        "unpublished-cosmetic-preview", "assembly-cosmetic")),
 }
 
 

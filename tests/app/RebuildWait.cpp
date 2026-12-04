@@ -7,6 +7,8 @@
 #include "document/ExtrudeFeature.h"
 #include "document/Origin.h"
 #include "document/SketchFeature.h"
+#include "document/ThreadFeature.h"
+#include "kernel/occt/ModelImpl.h"
 
 #include <cmath>
 #include <filesystem>
@@ -69,12 +71,12 @@ void Require(const T& ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-doc::SketchFeature& Rectangle(doc::Document& doc) {
+doc::SketchFeature& Rectangle(doc::Document& doc, double x = 0.0) {
     auto sketch = std::make_unique<doc::SketchFeature>();
     sketch->id = doc.Ids().Next();
     sketch->placement = {doc::origin::kPlaneXY, *doc::origin::PlaneFrame(doc::origin::kPlaneXY), false, {}};
     ObjectId points[4];
-    const Vec2 corners[4] = {{0, 0}, {10, 0}, {10, 10}, {0, 10}};
+    const Vec2 corners[4] = {{x, 0}, {x + 10, 0}, {x + 10, 10}, {x, 10}};
     for (int i = 0; i < 4; ++i) points[i] = sketch->sketch.AddPoint(doc.Ids(), corners[i]);
     for (int i = 0; i < 4; ++i) sketch->sketch.AddLine(doc.Ids(), points[i], points[(i + 1) % 4]);
     auto& result = *sketch;
@@ -194,20 +196,180 @@ void CheckCachedPreview(Session& session, ObjectId sketch, bool modeOnly) {
             "leaving preview did not apply the pending edit");
 }
 
+constexpr double kShaftVolume = kPi * 16 * 20;
+
+ObjectId AddCosmeticThread(Session& session) {
+    auto sketch = std::make_unique<doc::SketchFeature>();
+    const ObjectId sketchId = sketch->id = session.doc.Ids().Next();
+    sketch->placement = {doc::origin::kPlaneXY, *doc::origin::PlaneFrame(doc::origin::kPlaneXY), false, {}};
+    sketch->sketch.AddCircle(session.doc.Ids(), sketch->sketch.AddPoint(session.doc.Ids(), {0, 0}), 4);
+    session.doc.Insert(std::move(sketch), 0);
+
+    auto shaft = std::make_unique<doc::ExtrudeFeature>();
+    shaft->id = session.doc.Ids().Next();
+    shaft->sketch = sketchId;
+    shaft->distance.expression = "20";
+    session.doc.Insert(std::move(shaft), 1);
+
+    auto thread = std::make_unique<doc::ThreadFeature>();
+    const ObjectId threadId = thread->id = session.doc.Ids().Next();
+    thread->face = doc::CylinderTouch{{0, 0, 0}, {0, 0, 1}, 4, {1, 0, 0}};
+    thread->pitch.expression = "1.25";
+    thread->size = 8;
+    thread->cosmetic = true;
+    session.doc.Insert(std::move(thread), 2);
+    return threadId;
+}
+
+ObjectId BuildCosmeticThread(Session& session) {
+    const ObjectId threadId = AddCosmeticThread(session);
+
+    Require(session.RebuildNow() && session.doc.Find(threadId)->status.state == doc::FeatureState::Ok,
+            "control: the cosmetic thread must build");
+    Require(std::abs(session.model.Volume() - kShaftVolume) < 1e-6, "control: wrong shaft geometry");
+    Require(session.model.GetImpl().DecorationsForDisplay().size() == 1, "control: the thread must be shown");
+    return threadId;
+}
+
+void CheckCachedCosmeticPreview(Session& session) {
+    const ObjectId threadId = BuildCosmeticThread(session);
+    session.AllowBackground(false);
+    const auto revision = session.doc.Revision();
+    const auto shownCount = [&] {
+        Require(std::abs(session.model.Volume() - kShaftVolume) < 1e-6, "the preview changed shaft volume");
+        Require(session.doc.Revision() == revision && session.doc.EndMarker() == 3, "the preview changed document history");
+        Require(session.model.GetImpl().decorations.contains(threadId), "view switch invalidated the calculated decoration");
+        return session.model.GetImpl().DecorationsForDisplay().size();
+    };
+    const auto full = shownCount();
+    session.LimitRebuild(1, false);
+    session.RebuildIfNeeded();
+    const auto keepFull = shownCount();
+    session.LimitRebuild(1, true);
+    session.RebuildIfNeeded();
+    const auto preview = shownCount();
+    session.LimitRebuild(1, false);
+    session.RebuildIfNeeded();
+    const auto keepPreview = shownCount();
+    session.LimitRebuild(std::nullopt, false);
+    session.RebuildIfNeeded();
+    const auto restored = shownCount();
+
+    std::cout << "cosmetic thread at renderer input: " << full << ' ' << keepFull << ' '
+              << preview << ' ' << keepPreview << ' ' << restored << "; volume=" << session.model.Volume() << '\n';
+    Require(full == 1 && keepFull == 1 && preview == 0 && keepPreview == 0 && restored == 1,
+            "the renderer must see only the decorations of the shown history");
+}
+
+void CheckComputedCosmeticPreview(Session& session) {
+    const ObjectId threadId = BuildCosmeticThread(session);
+    const auto shown = session.model.GetImpl().DecorationsForDisplay().at(threadId);
+    session.AllowBackground(false);
+    Rectangle(session.doc, 30.0);
+    auto* thread = session.doc.FindAs<doc::ThreadFeature>(threadId);
+    Require(thread != nullptr, "the computed thread disappeared from history");
+    thread->pitch.expression = "0";
+    session.doc.MarkChanged(2);
+    session.LimitRebuild(2, false);
+    Require(session.RebuildIfNeeded(), "the limited rebuild did not finish");
+    const auto& inEditor = session.model.GetImpl();
+    Require(thread->status.state == doc::FeatureState::Error && !inEditor.decorations.contains(threadId),
+            "the failed thread still has computed decoration");
+    Require(inEditor.DecorationsForDisplay().size() == 1 && inEditor.DecorationsForDisplay().at(threadId).IsEqual(shown),
+            "KeepShown must retain the previous view even when its cache entry changed");
+
+    session.LimitRebuild(std::nullopt, false);
+    Require(session.RebuildNow(), "the full rebuild did not finish");
+    Require(session.model.GetImpl().DecorationsForDisplay().empty(), "the failed thread survived full publication");
+    Require(std::abs(session.model.Volume() - kShaftVolume) < 1e-6, "the failed operation changed shaft volume");
+}
+
+void CheckCosmeticBeforeFirstPublication(Session& session) {
+    const ObjectId threadId = AddCosmeticThread(session);
+    Rectangle(session.doc, 30.0);
+    session.AllowBackground(false);
+    session.LimitRebuild(2, false);
+    Require(session.RebuildNow() && session.doc.Find(threadId)->status.state == doc::FeatureState::Ok,
+            "limited first rebuild did not calculate the thread");
+    const auto& unpublished = session.model.GetImpl();
+    Require(unpublished.decorations.contains(threadId), "test must have a calculated decoration to hide");
+    Require(unpublished.DecorationsForDisplay().empty() && session.model.Bodies().empty(),
+            "a decoration appeared before the first body publication");
+
+    session.LimitRebuild(std::nullopt, false);
+    Require(session.RebuildNow() && session.model.GetImpl().DecorationsForDisplay().contains(threadId),
+            "the thread was not published with the body");
+}
+
+void CheckAssemblyCosmeticDisplay(Session& part, Workspace& workspace, const fs::path& root) {
+    BuildCosmeticThread(part);
+    Session& session = workspace.NewAssembly();
+    session.path = root / "assembly.bza";
+    auto& assembly = *session.assembly;
+    const auto partPath = root / "shaft.bzc";
+    assembly.geometry.UsePartInMemory(partPath, &part.doc, &part.model);
+    const auto component = assembly.assembly.AddComponent("shaft.bzc", "Shaft").id;
+
+    Require(session.RebuildNow() && session.model.Bodies().size() == 1, "assembly did not show the shaft");
+    const auto& shown = session.model.GetImpl().DecorationsForDisplay();
+    Require(shown.size() == 1 && shown.contains(component) && !shown.at(component).IsNull(),
+            "the assembly lost the placed cosmetic thread");
+}
+
+void CheckBackgroundCosmeticPreview(Session& session, std::future<void>& workerExited) {
+    const ObjectId threadId = BuildCosmeticThread(session);
+    const auto shown = session.model.GetImpl().DecorationsForDisplay().at(threadId);
+    const ObjectId sketch = Rectangle(session.doc, 30.0).id;
+    auto laterExtrusion = std::make_unique<doc::ExtrudeFeature>();
+    laterExtrusion->id = session.doc.Ids().Next();
+    laterExtrusion->sketch = sketch;
+    laterExtrusion->distance.expression = "5";
+    session.doc.Insert(std::move(laterExtrusion), 4);
+    session.LimitRebuild(3, true);
+
+    Require(session.model.FirstToRebuild(session.doc) == 3, "the thread must be earlier than the worker start");
+    Require(!session.RebuildIfNeeded() && session.RebuildingInBackground(), "the dirty suffix must go to the worker");
+    atMesh.wait();
+    releaseMesh.count_down();
+    workerExited.wait();
+    Require(session.RebuildIfNeeded() && published == 1, "the worker result must be published once");
+    const auto& prefix = session.model.GetImpl();
+    Require(prefix.decorations.contains(threadId), "worker publication lost the unchanged decoration cache");
+    Require(prefix.DecorationsForDisplay().size() == 1 && prefix.DecorationsForDisplay().at(threadId).IsEqual(shown),
+            "worker publication did not include the decoration from the unchanged prefix");
+    Require(std::abs(session.model.Volume() - kShaftVolume) < 1e-6, "the later extrusion was shown too early");
+
+    session.AllowBackground(false);
+    session.LimitRebuild(std::nullopt, false);
+    Require(session.RebuildNow() && std::abs(session.model.Volume() - (kShaftVolume + 500.0)) < 1e-6,
+            "the later extrusion did not build after leaving preview");
+    Require(session.model.GetImpl().DecorationsForDisplay().size() == 1, "the thread was lost after leaving preview");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     try {
         Fixture f(argv[2]);
         const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
         Session& session = f.workspace.NewPart();
+        const std::string scenario = argv[1];
+        auto workerExited = threadExited.get_future();
+        if (scenario == "cached-cosmetic-preview" || scenario == "computed-cosmetic-preview" ||
+            scenario == "background-cosmetic-preview" || scenario == "unpublished-cosmetic-preview" ||
+            scenario == "assembly-cosmetic") {
+            if (scenario == "cached-cosmetic-preview") CheckCachedCosmeticPreview(session);
+            if (scenario == "computed-cosmetic-preview") CheckComputedCosmeticPreview(session);
+            if (scenario == "background-cosmetic-preview") CheckBackgroundCosmeticPreview(session, workerExited);
+            if (scenario == "unpublished-cosmetic-preview") CheckCosmeticBeforeFirstPublication(session);
+            if (scenario == "assembly-cosmetic") CheckAssemblyCosmeticDisplay(session, f.workspace, argv[2]);
+            return 0;
+        }
         const ObjectId sketch = Rectangle(session.doc).id;
         session.RebuildNow();
         const auto initialRevision = session.model.Revision();
         Require(session.model.Volume() == 0, "initial sketch should not create a solid");
-        const std::string scenario = argv[1];
         failWorker = scenario == "worker-failure" || scenario == "worker-failure-frame";
         const bool cancel = scenario == "cancel-frame" || scenario == "cancel-sync";
-        auto workerExited = threadExited.get_future();
         if (scenario == "preview-limit-changed" || scenario == "preview-mode-changed") {
             CheckChangedPreviewLimit(session, sketch, workerExited, scenario == "preview-mode-changed");
             return 0;

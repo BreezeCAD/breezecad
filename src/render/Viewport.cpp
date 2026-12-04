@@ -1069,7 +1069,7 @@ void Viewport::Sync(const kernel::Model& model) {
     // Decorations (cosmetic threads) that did not change keep theirs.
     std::vector<Handle(AIS_Shape)> oldDecorations = std::move(m.decorations);
     m.decorations.clear();
-    for (const auto& [id, shape] : model.GetImpl().decorations) {
+    for (const auto& [id, shape] : model.GetImpl().DecorationsForDisplay()) {
         const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
                                        [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
         if (kept != oldDecorations.end()) {

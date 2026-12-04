@@ -1658,11 +1658,21 @@ void RebuildFeature(Model::Impl& impl, doc::Document& doc, std::vector<Body>& bo
     if (ms > 50) log::Info("Rebuild: {} took {:.0f} ms", f.name, ms);
 }
 
-void ShowBuiltBodies(Model::Impl& impl, std::size_t end) {
+void ShowPartDecorations(Model::Impl& impl, std::size_t end) {
+    auto& view = impl.partDecorationView.emplace(Model::Impl::PartDecorationView{end, {}});
+    if (impl.decorations.empty()) return;
+    for (std::size_t i = 0; i < end; ++i) {
+        const auto decoration = impl.decorations.find(impl.cachedOrder[i]);
+        if (decoration != impl.decorations.end()) view.shapes.insert(*decoration);
+    }
+}
+
+void ShowBuiltPrefix(Model::Impl& impl, std::size_t end) {
     impl.bodies = end > 0 ? impl.bodiesAfter[end - 1] : std::vector<Body>{};
     impl.bodiesSet = true;
     impl.infos.clear();
     for (const Body& body : impl.bodies) impl.infos.push_back({body.id, body.name});
+    ShowPartDecorations(impl, end);
 }
 
 } // namespace
@@ -1672,7 +1682,7 @@ bool Model::TryShowCached(const doc::Document& doc, std::size_t last, Stopped sh
     const std::size_t end = last < count ? last + 1 : count;
     if (myImpl->slicing || myImpl->bodiesAfter.size() < end || FirstToRebuild(doc) < end) return false;
     if (end < count && shown == Stopped::KeepShown) return true;
-    ShowBuiltBodies(*myImpl, std::min(end, doc.EndMarker()));
+    ShowBuiltPrefix(*myImpl, std::min(end, doc.EndMarker()));
     ++myImpl->revision;
     return true;
 }
@@ -1719,9 +1729,9 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
     // an operation is edited, right after it).
     if (end < count) {
         doc.KeepDirtyFrom(end);
-        if (shown == Stopped::ShowAtStop) ShowBuiltBodies(impl, end);
+        if (shown == Stopped::ShowAtStop) ShowBuiltPrefix(impl, std::min(end, doc.EndMarker()));
     } else {
-        ShowBuiltBodies(impl, std::min(doc.EndMarker(), count));
+        ShowBuiltPrefix(impl, std::min(doc.EndMarker(), count));
         doc.ClearDirty();
     }
     // Drawings of features deleted or past the end-of-part marker go.
@@ -1829,6 +1839,10 @@ void Model::Adopt(Model&& fork, std::size_t start) {
     if (b.bodiesSet) {   // otherwise the part shown stays as it was
         a.bodies = std::move(b.bodies);
         a.infos = std::move(b.infos);
+        // The fork did not copy decorations of the unchanged prefix.
+        // Select the shown decorations from the merged cache, not the fork.
+        if (b.partDecorationView) ShowPartDecorations(a, b.partDecorationView->featureCount);
+        else a.partDecorationView.reset();
     }
     a.slicing = false;
     a.sliceDone = a.sliceTotal = 0;

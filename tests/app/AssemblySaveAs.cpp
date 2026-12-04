@@ -5,6 +5,8 @@
 #include "app/features/OperationEditors.h"
 #include "assembly/AssemblyFile.h"
 #include "app/sketch/SketchEditor.h"
+#include "app/scripting/Scripting.h"
+#include <cmath>
 #include "document/BzcFile.h"
 #include "document/Commands.h"
 #include "document/Origin.h"
@@ -103,7 +105,8 @@ int main(int argc, char** argv) {
         const std::string scenario = argv[1];
         const bool otherFolder = scenario == "cross-folder" || scenario == "undo";
         const bool useContext = scenario == "context";
-        const bool depthChanged = scenario == "changed-depth";
+        const bool combined = scenario == "combined";
+        const bool depthChanged = combined || scenario == "changed-depth";
         Fixture f(root);
         const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
         RegisterActions(f.app);
@@ -142,6 +145,16 @@ int main(int argc, char** argv) {
         const auto source = Bytes(original);
         const auto details = Bytes(partFile);
         const auto untouched = Bytes(untouchedFile);
+        Session* other = nullptr;
+        const fs::path occupied = from / "occupied.bza";
+        std::string occupiedBytes;
+        if (combined) {
+            Require(assembly::SaveAssembly(seed, occupied, "tests"), "seed occupied assembly");
+            occupiedBytes = Bytes(occupied);
+            Require(f.workspace.Open(occupied, f.notes, f.settings), "open occupied assembly");
+            other = f.app.Doc();
+            other->assembly->MarkUnsaved();
+        }
         Require(f.workspace.Open(original, f.notes, f.settings), "open assembly");
         Session& assembly = *f.app.Doc();
         assembly.hasCamera = true;
@@ -163,9 +176,8 @@ int main(int argc, char** argv) {
             static_cast<doc::ExtrudeFeature&>(*altered).distance.expression = "9";
             edited.Execute(doc::ReplaceFeature(std::move(altered), "controller changed depth"));
         }
-        const auto editDoc = doc::DocumentToJson(edited.doc);
         const auto componentPath = assembly.assembly->assembly.FindComponent(id)->path;
-        const auto inPlaceSnapshot = assembly.assembly->inPlaceStart.part;
+        auto inPlaceSnapshot = assembly.assembly->inPlaceStart.part;
 
         // Exercise cancellation through the registered action and native-dialog adapter.
         unsetenv("BZ_TEST_SAVE_PATH");
@@ -173,6 +185,26 @@ int main(int argc, char** argv) {
         Require(assembly.path == original && edited.path == partFile && edited.IsModified(), "cancel retains document paths and edit");
         Require(Bytes(original) == source && Bytes(partFile) == details, "cancel retains source bytes");
 
+        bool conflictRejected = true;
+        if (combined) {
+            // Use the public command while the assembly itself is the current document.
+            ReturnToAssembly(f.app);
+            const auto beforeCommand = doc::DocumentToJson(edited.doc);
+            const auto response = scripting::Run(f.app,
+                nlohmann::json{{"command", "doc.save"}, {"args", {{"path", occupied.string()}}}}.dump());
+            conflictRejected = !nlohmann::json::parse(response).value("ok", true)
+                && Bytes(occupied) == occupiedBytes && Bytes(original) == source && Bytes(partFile) == details
+                && other->IsModified() && assembly.path == original && edited.path == partFile && edited.IsModified()
+                && doc::DocumentToJson(edited.doc) == beforeCommand;
+            std::cout << "shared destination rejected without mutation=" << conflictRejected << '\n';
+            if (!conflictRejected) return 1; // do not run the remaining phases on a corrupt fixture
+            Require(EditInPlace(f.app, assembly, id), "resume editing after rejection");
+            inPlaceSnapshot = assembly.assembly->inPlaceStart.part;
+        }
+
+        // Returning to the assembly legitimately evaluates the active feature.
+        // Compare with the state immediately before the failing Save As.
+        const auto editDoc = doc::DocumentToJson(edited.doc);
         setenv("BZ_TEST_SAVE_PATH", target.c_str(), 1);
         Require(f.actions.Run("file.saveAs"), "run registered Save As for failure");
         const bool sourceBytesOk = Bytes(original) == source && Bytes(partFile) == details && Bytes(untouchedFile) == untouched;
@@ -180,10 +212,16 @@ int main(int argc, char** argv) {
             assembly.assembly->assembly.FindComponent(id)->path == componentPath && assembly.assembly->InPlaceSession() == &edited;
         const bool dirtyOk = edited.IsModified() && assembly.IsModified() && doc::DocumentToJson(edited.doc) == editDoc &&
             assembly.assembly->inPlaceStart.part == inPlaceSnapshot;
+        bool noOrphanParts = true;
+        for (const auto& entry : fs::directory_iterator(to)) {
+            const auto& file = entry.path();
+            if (file.extension() == ".bzc" && file != partFile && file != untouchedFile)
+                noOrphanParts = false;
+        }
         const auto notes = f.notes.Current();
         const bool errorOk = !notes.empty() && notes.back().kind == Notifications::Kind::Error;
         std::cout << "failure: sourceBytes=" << sourceBytesOk << " links=" << linksOk << " dirty=" << dirtyOk
-                  << " status=" << errorOk << '\n';
+                  << " status=" << errorOk << " no orphan parts=" << noOrphanParts << '\n';
 
         // Screen result on retries even on faulty baselines so we can distinguish failures.
         Require(fs::remove(obstruction), "remove real filesystem barrier");
@@ -207,6 +245,14 @@ int main(int argc, char** argv) {
         const bool cacheOk = !depthChanged || (saved && saved->FeatureCount() == 2 &&
             static_cast<const doc::ExtrudeFeature&>(*saved->Features().back()).distance.expression == "9" &&
             static_cast<const doc::ExtrudeFeature&>(*saved->Features().back()).distance.value == 9.0);
+        bool geometryOk = true;
+        if (combined && saved) {
+            kernel::Model rebuilt;
+            rebuilt.Rebuild(*saved);
+            geometryOk = std::abs(rebuilt.Volume() - 900.0) < 1e-6
+                && other->IsModified() && Bytes(occupied) == occupiedBytes;
+            std::cout << "volume after reopen=" << rebuilt.Volume() << '\n';
+        }
         std::cout << "evaluated on disk=" << cacheOk << '\n';
         const bool referencesOk = !useContext || (sketch && sketch->contextProjections.size() == 2 &&
             sketch->contextProjections[0].assembly == "destination" && sketch->contextProjections[1].assembly == "destination");
@@ -229,7 +275,8 @@ int main(int argc, char** argv) {
         const bool regularOk = regular && regular->info.name == "Written by regular Save" &&
             Bytes(original) == source && Bytes(partFile) == details;
         std::cout << "regular save=" << regularOk << '\n';
-        return sourceBytesOk && linksOk && dirtyOk && errorOk && successOk && referencesOk && cacheOk && regularOk ? 0 : 1;
+        return conflictRejected && sourceBytesOk && linksOk && dirtyOk && errorOk && noOrphanParts
+            && successOk && referencesOk && cacheOk && geometryOk && regularOk ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 2;

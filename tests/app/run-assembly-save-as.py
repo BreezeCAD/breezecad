@@ -44,7 +44,7 @@ def main():
         env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
         failed = []
-        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo"):
+        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo", "combined"):
             print(scenario, flush=True)
             if subprocess.run([executable, scenario, root / scenario], env=env).returncode != 0:
                 failed.append(scenario)

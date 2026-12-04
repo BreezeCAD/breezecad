@@ -93,6 +93,10 @@ public:
     /// part shown changes only then.
     bool RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, double budgetMs);
 
+    /// Apply a view-only change when the requested history is already built.
+    /// Leaves the document, including its feature diagnostics and dirty range, unchanged.
+    bool TryShowCached(const doc::Document& doc, std::size_t last, Stopped shown);
+
     /// How far the rebuild in progress is: operations done and to do.
     struct Progress {
         std::size_t done = 0, total = 0;

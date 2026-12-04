@@ -35,8 +35,7 @@ struct Session::Background {
     doc::Document              doc;     ///< a copy, rebuilt on the other thread
     kernel::Model              model;   ///< a fork of the session's model
     std::size_t                start = 0;
-    std::size_t                limit = 0;
-    bool                       showAtLimit = false;
+    RebuildTarget              target;
     std::atomic<std::size_t>   done{0}, total{0};
     std::atomic<bool>          finished{false};
     std::atomic<bool>          cancel{false};   ///< asked to stop: after the operation under way
@@ -68,25 +67,23 @@ kernel::Model::Progress Session::RebuildProgress() const {
     return model.RebuildProgress();
 }
 
-void Session::StartBackground(std::size_t limit) {
+void Session::StartBackground() {
     auto job = std::make_unique<Background>();
     job->doc = doc.Clone();
     job->start = model.FirstToRebuild(doc);
     job->model = model.Fork(job->start);
-    job->limit = limit;
-    job->showAtLimit = myShowAtLimit;
-    const auto shown = myShowAtLimit ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown;
+    job->target = myRebuildTarget;
     Background* b = job.get();
-    b->thread = std::thread([b, limit, shown, quality = myMeshQuality] {
+    b->thread = std::thread([b, quality = myMeshQuality] {
         // RebuildSlice keeps every OCCT error inside the operation that
         // caused it; anything else must not leave this thread — not even a
         // crash (meshing a degenerate shape): this thread is guarded too
         // (core/FaultGuard.h), the window's thread never sees it.
         std::string fault;
         const bool survived = guard::RunGuarded(
-            [b, limit, shown, quality] {
+            [b, quality] {
                 try {
-                    while (!b->model.RebuildSlice(b->doc, limit, shown, 0.0)) {
+                    while (!b->model.RebuildSlice(b->doc, b->target.last, b->target.shown, 0.0)) {
                         const kernel::Model::Progress p = b->model.RebuildProgress();
                         b->total = p.total;
                         b->done = p.done;
@@ -120,8 +117,7 @@ bool Session::AdoptBackground() {
 
     // The part's revision does not change just because editing moves the
     // preview stop. Geometry for the previous stop cannot be published.
-    const std::size_t limit = myRebuildLimit.value_or(static_cast<std::size_t>(-1));
-    if (job->limit != limit || job->showAtLimit != myShowAtLimit) return false;
+    if (job->target != myRebuildTarget) return false;
 
     if (mon::Enabled())
         mon::Timed("rebuild", std::format("в фоне, операции {}..{}, сетка {:.0f} мс, всего до показа {:.0f} мс", job->start, doc.FeatureCount(),
@@ -140,6 +136,7 @@ bool Session::AdoptBackground() {
     // stayed on screen.
     myBuiltFeatureCount = job->doc.FeatureCount();
     model.Adopt(std::move(job->model), job->start);
+    myBuiltTarget = job->target;
     if (current) {
         myBuiltRevision = doc.Revision();
         myBuiltFeatureCount = doc.FeatureCount();
@@ -263,9 +260,8 @@ bool Session::RebuildWaiting(const std::function<bool()>& alive) {
     // rebuild of its own: twice is enough, the third time is RebuildNow.
     for (int round = 0; round < 2; ++round) {
         if (!myBackground) {
-            const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
-            if (!myBackgroundAllowed || model.EstimateRebuildMs(doc, limit) <= kBackgroundAfterMs) break;
-            StartBackground(limit);
+            if (!myBackgroundAllowed || model.EstimateRebuildMs(doc, myRebuildTarget.last) <= kBackgroundAfterMs) break;
+            StartBackground();
             myRebuilding = true;
         }
         // A re-entrant frame can display progress, but cannot take the job
@@ -312,14 +308,22 @@ bool Session::Rebuild(double budgetMs) {
         adopted = AdoptBackground();
         retryOnWindowThread = !adopted;
     }
-    // Something left over from a partial rebuild that is no longer limited.
-    const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
-    const bool leftOver = doc.DirtyFrom() < doc.FeatureCount() && doc.DirtyFrom() <= limit;
-    if (doc.Revision() == myBuiltRevision && !leftOver) return adopted;
+    const RebuildTarget target = myRebuildTarget;
+    const bool targetChanged = target != myBuiltTarget;
+    // A previous slice can have seen this revision without reaching the requested stop.
+    const std::size_t dirtyFrom = doc.DirtyFrom();
+    const bool workBeforeStop = dirtyFrom < doc.FeatureCount() && dirtyFrom <= target.last;
+    if (!targetChanged && doc.Revision() == myBuiltRevision && !workBeforeStop) return adopted;
+    if (targetChanged && doc.Revision() == myBuiltRevision && !myRebuilding &&
+        model.TryShowCached(doc, target.last, target.shown)) {
+        myBuiltTarget = target;
+        return true;
+    }
     // A change that needs no rebuild (the look of the part). Not when the
     // last operation went away (undo, delete): nothing after it is dirty,
     // yet the part shown still has it.
-    if (doc.DirtyFrom() >= doc.FeatureCount() && !leftOver && model.Revision() > 0 && doc.FeatureCount() == myBuiltFeatureCount) {
+    if (!targetChanged && dirtyFrom >= doc.FeatureCount() && model.Revision() > 0 &&
+        doc.FeatureCount() == myBuiltFeatureCount) {
         myBuiltRevision = doc.Revision();
         return adopted;
     }
@@ -333,8 +337,8 @@ bool Session::Rebuild(double budgetMs) {
     // Long work (a heavy boolean, a part just opened) goes to another
     // thread: one operation alone can take seconds and cannot be sliced.
     if (budgetMs >= 0 && myBackgroundAllowed && !retryOnWindowThread &&
-        model.EstimateRebuildMs(doc, limit) > kBackgroundAfterMs) {
-        StartBackground(limit);
+        model.EstimateRebuildMs(doc, target.last) > kBackgroundAfterMs) {
+        StartBackground();
         myRebuilding = true;
         return adopted;
     }
@@ -345,8 +349,8 @@ bool Session::Rebuild(double budgetMs) {
     }
     // A slice at a time: the window keeps answering while a large part
     // rebuilds; the part shown changes when the rebuild is done.
-    const bool done = model.RebuildSlice(doc, limit, myShowAtLimit ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown,
-                                         budgetMs);
+    const bool done = model.RebuildSlice(doc, target.last, target.shown, budgetMs);
+    if (done) myBuiltTarget = target;
     myLastRebuildSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     myLastRebuildAt = ImGui::GetTime();
     myBuiltRevision = doc.Revision();

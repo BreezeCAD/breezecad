@@ -1442,6 +1442,27 @@ void Model::RebuildUpTo(doc::Document& doc, std::size_t last, Stopped shown) { R
 
 Model::Progress Model::RebuildProgress() const { return {myImpl->sliceDone, myImpl->sliceTotal}; }
 
+namespace {
+
+void ShowBuiltBodies(Model::Impl& impl, std::size_t end) {
+    impl.bodies = end > 0 ? impl.bodiesAfter[end - 1] : std::vector<Body>{};
+    impl.bodiesSet = true;
+    impl.infos.clear();
+    for (const Body& body : impl.bodies) impl.infos.push_back({body.id, body.name});
+}
+
+} // namespace
+
+bool Model::TryShowCached(const doc::Document& doc, std::size_t last, Stopped shown) {
+    const std::size_t count = doc.FeatureCount();
+    const std::size_t end = last < count ? last + 1 : count;
+    if (myImpl->slicing || myImpl->bodiesAfter.size() < end || FirstToRebuild(doc) < end) return false;
+    if (end < count && shown == Stopped::KeepShown) return true;
+    ShowBuiltBodies(*myImpl, std::min(end, doc.EndMarker()));
+    ++myImpl->revision;
+    return true;
+}
+
 bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, double budgetMs) {
     Impl& impl = *myImpl;
     const auto sliceStart = std::chrono::steady_clock::now();
@@ -1687,18 +1708,11 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
     // an operation is edited, right after it).
     if (end < count) {
         doc.KeepDirtyFrom(end);
-        if (shown == Stopped::ShowAtStop) {
-            impl.bodies = end > 0 ? impl.bodiesAfter[end - 1] : std::vector<Body>{};
-            impl.bodiesSet = true;
-        }
+        if (shown == Stopped::ShowAtStop) ShowBuiltBodies(impl, end);
     } else {
-        const std::size_t marker = std::min(doc.EndMarker(), count);
-        impl.bodies = marker > 0 ? impl.bodiesAfter[marker - 1] : std::vector<Body>{};
-        impl.bodiesSet = true;
+        ShowBuiltBodies(impl, std::min(doc.EndMarker(), count));
         doc.ClearDirty();
     }
-    impl.infos.clear();
-    for (const Body& b : impl.bodies) impl.infos.push_back({b.id, b.name});
     // Drawings of features deleted or past the end-of-part marker go.
     std::erase_if(impl.decorations, [&](const auto& d) {
         const int i = doc.IndexOf(d.first);

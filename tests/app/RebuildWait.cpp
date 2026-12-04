@@ -132,6 +132,68 @@ void CheckChangedPreviewLimit(Session& session, ObjectId sketch, std::future<voi
     Require(std::abs(session.model.Volume() - 900.0) < 1e-6, "full rebuild did not follow after leaving preview");
 }
 
+void CheckCachedPreview(Session& session, ObjectId sketch, bool modeOnly) {
+    auto* profile = session.doc.FindAs<doc::SketchFeature>(sketch);
+    Require(profile, "sketch missing from history");
+    // Its remembered attachment face no longer exists, but its XY profile is valid.
+    profile->placement.onFace = true;
+    profile->placement.face.normal = {0, 0, 1};
+    session.doc.MarkChanged(0);
+    Rectangle(session.doc); // keep a valid feature between the preview stop and the edited extrusion
+    auto feature = std::make_unique<doc::ExtrudeFeature>();
+    feature->id = session.doc.Ids().Next();
+    const ObjectId extrusion = feature->id;
+    feature->sketch = sketch;
+    feature->distance.expression = "9";
+    session.Execute(doc::AddFeature(std::move(feature), session.doc.EndMarker()));
+    session.AllowBackground(false);
+    Require(session.RebuildNow() && std::abs(session.model.Volume() - 900.0) < 1e-6,
+            "test did not start with the whole model visible");
+    Require(profile->status.state == doc::FeatureState::Warning, "missing attachment did not raise a warning");
+    const auto warning = profile->status.message;
+    const auto revision = session.doc.Revision();
+    const auto count = session.doc.FeatureCount();
+    if (modeOnly) {
+        session.LimitRebuild(0, false);
+        session.RebuildIfNeeded();
+        Require(std::abs(session.model.Volume() - 900.0) < 1e-6,
+                "sketch editing should keep the last shown geometry");
+    }
+
+    session.LimitRebuild(0, true);
+    const bool shown = session.RebuildIfNeeded();
+    std::cout << "cached preview: shown=" << shown << " volume=" << session.model.Volume()
+              << " dirtyFrom=" << session.doc.DirtyFrom() << '\n';
+    Require(shown && session.model.Volume() == 0.0 && session.model.Bodies().empty(),
+            "a cached sketch preview still shows the following extrusion");
+    Require(session.doc.Revision() == revision && session.doc.DirtyFrom() == count,
+            "showing a cached prefix changed or invalidated the document");
+    Require(profile->status.state == doc::FeatureState::Warning && profile->status.message == warning,
+            "cached preview lost the warning about the missing attachment");
+    Require(!session.RebuildIfNeeded(), "an unchanged preview was published twice");
+
+    session.LimitRebuild(std::nullopt, false);
+    Require(session.RebuildIfNeeded() && std::abs(session.model.Volume() - 900.0) < 1e-6,
+            "leaving the preview did not restore the full solid");
+    Require(session.doc.Revision() == revision && session.doc.DirtyFrom() == count,
+            "restoring cached geometry changed the document");
+    Require(profile->status.state == doc::FeatureState::Warning && profile->status.message == warning,
+            "leaving preview lost the warning about the missing attachment");
+
+    // An actual edit beyond the preview stop still needs a rebuild on exit.
+    auto* edited = dynamic_cast<doc::ExtrudeFeature*>(session.doc.Find(extrusion));
+    Require(edited, "extrusion missing from history");
+    edited->distance.expression = "6";
+    const auto editedIndex = count - 1;
+    session.doc.MarkChanged(editedIndex);
+    session.LimitRebuild(0, true);
+    Require(session.RebuildIfNeeded() && session.model.Volume() == 0.0 && session.doc.DirtyFrom() <= editedIndex,
+            "the preview lost the pending edit beyond its limit");
+    session.LimitRebuild(std::nullopt, false);
+    Require(session.RebuildIfNeeded() && std::abs(session.model.Volume() - 600.0) < 1e-6,
+            "leaving preview did not apply the pending edit");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     try {
@@ -148,6 +210,10 @@ int main(int argc, char** argv) {
         auto workerExited = threadExited.get_future();
         if (scenario == "preview-limit-changed" || scenario == "preview-mode-changed") {
             CheckChangedPreviewLimit(session, sketch, workerExited, scenario == "preview-mode-changed");
+            return 0;
+        }
+        if (scenario == "cached-preview-limit" || scenario == "cached-preview-mode") {
+            CheckCachedPreview(session, sketch, scenario == "cached-preview-mode");
             return 0;
         }
         if (scenario == "worker-failure-frame") {

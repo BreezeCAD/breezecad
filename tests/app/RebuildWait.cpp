@@ -105,6 +105,33 @@ void CheckFailedFrame(Session& session, ObjectId sketch, std::future<void>& work
     std::cout << "frame failure: published=" << published << " fallbackVolume=" << session.model.Volume() << '\n';
 }
 
+void CheckChangedPreviewLimit(Session& session, ObjectId sketch, std::future<void>& workerExited, bool modeOnly) {
+    auto feature = std::make_unique<doc::ExtrudeFeature>();
+    feature->id = session.doc.Ids().Next();
+    feature->sketch = sketch;
+    feature->distance.expression = "9";
+    session.Execute(doc::AddFeature(std::move(feature), session.doc.EndMarker()));
+    if (modeOnly) {
+        Rectangle(session.doc); // keep another feature beyond the chosen preview stop
+        session.LimitRebuild(1, true);
+    }
+
+    Require(!session.RebuildIfNeeded() && session.RebuildingInBackground(), "frame must start worker without publishing");
+    atMesh.wait();
+    releaseMesh.count_down();
+    workerExited.wait();
+    // Change exactly one member of the request without changing the document.
+    session.LimitRebuild(modeOnly ? 1 : 0, false);
+    session.RebuildIfNeeded();
+    std::cout << "changed preview: published=" << published << " volume=" << session.model.Volume() << '\n';
+    Require(published == 0 && session.model.Volume() == 0.0, "frame published geometry outside the requested preview");
+    Require(!session.RebuildingInBackground(), "preview wait left an unrelated background job");
+
+    session.LimitRebuild(std::nullopt, false);
+    session.RebuildNow();
+    Require(std::abs(session.model.Volume() - 900.0) < 1e-6, "full rebuild did not follow after leaving preview");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     try {
@@ -119,6 +146,10 @@ int main(int argc, char** argv) {
         failWorker = scenario == "worker-failure" || scenario == "worker-failure-frame";
         const bool cancel = scenario == "cancel-frame" || scenario == "cancel-sync";
         auto workerExited = threadExited.get_future();
+        if (scenario == "preview-limit-changed" || scenario == "preview-mode-changed") {
+            CheckChangedPreviewLimit(session, sketch, workerExited, scenario == "preview-mode-changed");
+            return 0;
+        }
         if (scenario == "worker-failure-frame") {
             CheckFailedFrame(session, sketch, workerExited);
             return 0;

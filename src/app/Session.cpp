@@ -35,6 +35,8 @@ struct Session::Background {
     doc::Document              doc;     ///< a copy, rebuilt on the other thread
     kernel::Model              model;   ///< a fork of the session's model
     std::size_t                start = 0;
+    std::size_t                limit = 0;
+    bool                       showAtLimit = false;
     std::atomic<std::size_t>   done{0}, total{0};
     std::atomic<bool>          finished{false};
     std::atomic<bool>          cancel{false};   ///< asked to stop: after the operation under way
@@ -71,6 +73,8 @@ void Session::StartBackground(std::size_t limit) {
     job->doc = doc.Clone();
     job->start = model.FirstToRebuild(doc);
     job->model = model.Fork(job->start);
+    job->limit = limit;
+    job->showAtLimit = myShowAtLimit;
     const auto shown = myShowAtLimit ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown;
     Background* b = job.get();
     b->thread = std::thread([b, limit, shown, quality = myMeshQuality] {
@@ -113,6 +117,12 @@ bool Session::AdoptBackground() {
     job->thread.join();
     myRebuilding = false;
     if (!job->resultReady) return false;
+
+    // The part's revision does not change just because editing moves the
+    // preview stop. Geometry for the previous stop cannot be published.
+    const std::size_t limit = myRebuildLimit.value_or(static_cast<std::size_t>(-1));
+    if (job->limit != limit || job->showAtLimit != myShowAtLimit) return false;
+
     if (mon::Enabled())
         mon::Timed("rebuild", std::format("в фоне, операции {}..{}, сетка {:.0f} мс, всего до показа {:.0f} мс", job->start, doc.FeatureCount(),
                                           job->meshMs,
@@ -296,11 +306,11 @@ bool Session::Rebuild(double budgetMs) {
         return changed;
     }
     bool adopted = false;
-    bool backgroundFailed = false;
+    bool retryOnWindowThread = false;
     if (myBackground) {
         if (budgetMs >= 0 && !myBackground->finished) return false;   // still at it; the window goes on
         adopted = AdoptBackground();
-        backgroundFailed = !adopted;
+        retryOnWindowThread = !adopted;
     }
     // Something left over from a partial rebuild that is no longer limited.
     const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
@@ -317,12 +327,12 @@ bool Session::Rebuild(double budgetMs) {
     // rebuild is rebuilt at most every so often, and once more on release:
     // the drag stays smooth instead of waiting for every step.
     const double now = ImGui::GetTime();
-    if (!backgroundFailed && budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+    if (!retryOnWindowThread && budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
         myLastRebuildSeconds > 0.04 && now - myLastRebuildAt < std::max(0.25, 3 * myLastRebuildSeconds))
         return false;
     // Long work (a heavy boolean, a part just opened) goes to another
     // thread: one operation alone can take seconds and cannot be sliced.
-    if (budgetMs >= 0 && myBackgroundAllowed && !backgroundFailed &&
+    if (budgetMs >= 0 && myBackgroundAllowed && !retryOnWindowThread &&
         model.EstimateRebuildMs(doc, limit) > kBackgroundAfterMs) {
         StartBackground(limit);
         myRebuilding = true;

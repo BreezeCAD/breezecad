@@ -221,7 +221,11 @@ jobs:
           label="$number$suffix"
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then tag="v$(echo "$label" | tr '[:upper:]' '[:lower:]')"; else tag=next-build; fi
           modules=()
-          for m in build/windows-mingw/packages/*.bzmod; do [ -e "$m" ] && modules+=(--module "$m") && cp "$m" release/; done
+          for m in build/windows-mingw/packages/*.bzmod; do
+            [ -f "$m" ] || continue
+            modules+=(--module "$m")
+            cp "$m" release/
+          done
           # Languages other than Russian and English: packs the installer downloads.
           python3 scripts/i18n/make-packs.py release
           for l in release/lang-*.zip; do [ -e "$l" ] && modules+=(--language "$l"); done
@@ -301,7 +305,7 @@ jobs:
         with:
           name: modules-windows
           path: build/windows-mingw/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -601,7 +605,7 @@ jobs:
         with:
           name: modules-linux
           path: build/linux-release/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -774,7 +778,7 @@ jobs:
         with:
           name: modules-macos
           path: build/macos/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}

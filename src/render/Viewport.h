@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+namespace bz::doc { struct Projection; }
+
 namespace bz::kernel {
 class Model;
 }
@@ -271,7 +273,8 @@ public:
     /// it picks would rebuild the targets every frame for one that does.)
     void ExpirePickingOriginal();
     /// Edge under the cursor (PickTarget::Edges), described for storing.
-    std::optional<doc::EdgeReference> PickEdge(Vec2 pixel);
+    /// Optionally retain the identity of a cap edge for a new sketch projection.
+    std::optional<doc::EdgeReference> PickEdge(Vec2 pixel, doc::Projection* projection = nullptr);
     /// Every edge of the face under the cursor (PickTarget::EdgesAndFaces,
     /// when no edge is nearer), described for storing.
     std::vector<doc::EdgeReference> PickFaceEdges(Vec2 pixel);

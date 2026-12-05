@@ -42,6 +42,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Wire.hxx>
@@ -65,7 +66,8 @@ bool IsEmpty(const TopoDS_Shape& shape) {
     return !it.More();
 }
 
-TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper);
+TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper,
+                   std::vector<PrismEdgeHistory>* edgeHistory = nullptr);
 
 /// A face with holes, drafted: LocOpe_DPrism drops the holes (the solid came
 /// out filled), so the outline and every hole are swept on their own and the
@@ -101,9 +103,29 @@ TopoDS_Shape SweepWithHoles(const TopoDS_Face& face, const gp_Vec& dir, double l
     return solid;
 }
 
+void RecordPrismCaps(BRepPrimAPI_MakePrism& prism, const TopoDS_Face& profile, std::vector<PrismEdgeHistory>& history) {
+    try {
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(profile, TopAbs_EDGE, edges);
+        for (const TopoDS_Shape& edge : edges) {
+            const TopoDS_Shape start = prism.FirstShape(edge), end = prism.LastShape(edge);
+            if (!start.IsNull() && start.ShapeType() == TopAbs_EDGE && !end.IsNull() && end.ShapeType() == TopAbs_EDGE)
+                history.push_back({TopoDS::Edge(edge), TopoDS::Edge(start), TopoDS::Edge(end)});
+        }
+    } catch (const Standard_Failure&) {
+        history.clear();   // the solid remains valid without optional attribution
+    }
+}
+
 /// One face swept along `dir` by `length`, optionally with a draft angle.
-TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper) {
-    if (std::abs(taper) < kStraightDraftAngle) return BRepPrimAPI_MakePrism(face, dir * length).Shape();
+TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper,
+                   std::vector<PrismEdgeHistory>* edgeHistory) {
+    if (std::abs(taper) < kStraightDraftAngle) {
+        BRepPrimAPI_MakePrism prism(face, dir * length);
+        const TopoDS_Shape shape = prism.Shape();
+        if (edgeHistory) RecordPrismCaps(prism, face, *edgeHistory);
+        return shape;
+    }
     int wires = 0;
     for (TopExp_Explorer it(face, TopAbs_WIRE); it.More(); it.Next()) ++wires;
     if (wires > 1) return SweepWithHoles(face, dir, length, taper);
@@ -250,7 +272,8 @@ Expected<double> StraightReachToPlane(const std::vector<TopoDS_Face>& profiles, 
 
 Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, const doc::ExtrudeFeature& f,
                                      const Frame& frame, double throughAllLength, const std::optional<Frame>& target,
-                                     const std::optional<TopoDS_Face>& untilFace) {
+                                     const std::optional<TopoDS_Face>& untilFace, std::vector<PrismEdgeHistory>* edgeHistory) {
+    if (edgeHistory) edgeHistory->clear();
     if (faces.empty()) return Error{"Нет замкнутого контура для выдавливания"};
     // At ±90° the side walls lie in the sketch plane; past it the prism turns
     // inside out (95° made a body far bigger than the profile, 180° a plain one).
@@ -348,11 +371,14 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
         gp_Trsf shift;
         if (behind > 0.0) shift.SetTranslation(dir * (-behind));
 
+        // Fused or clipped sweeps need their own history, not a geometric guess.
+        const bool keepCaps = f.operation == doc::BooleanOp::NewBody && f.extent == doc::ExtentType::Distance &&
+                              straight && faces.size() == 1;
         TopoDS_Shape result;
         for (const TopoDS_Face& face : faces) {
             const TopoDS_Face start =
                 behind > 0.0 ? TopoDS::Face(BRepBuilderAPI_Transform(face, shift, true).Shape()) : face;
-            TopoDS_Shape piece = Sweep(start, dir, length, f.taper.value);
+            TopoDS_Shape piece = Sweep(start, dir, length, f.taper.value, keepCaps ? edgeHistory : nullptr);
             if (IsEmpty(piece)) return Error{"Не удалось построить выдавливание (уклон слишком большой?)"};
             result = result.IsNull() ? piece : BRepAlgoAPI_Fuse(result, piece).Shape();
         }

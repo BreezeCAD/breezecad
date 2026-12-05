@@ -8,6 +8,7 @@
 #include "kernel/occt/FaceMatch.h"
 #include "kernel/occt/Measure.h"
 #include "kernel/occt/ModelImpl.h"
+#include "kernel/occt/SketchSource.h"
 #include "kernel/occt/Section.h"
 #include "render/TexturedFaces.h"
 #include "core/Image.h"
@@ -274,12 +275,15 @@ public:
 /// The same for a plain AIS_Shape (the bodies picked "as they were").
 class PickShape : public AIS_Shape {
 public:
-    PickShape(const TopoDS_Shape& shape, ObjectId id) : AIS_Shape(shape), body(id) {}
+    PickShape(const kernel::Body& picked, ObjectId id)
+        : AIS_Shape(picked.shape), body(id), extrusionCaps(id ? picked.extrusionCaps : nullptr) {}
+
     const ObjectId body;
     void ComputeSelection(const Handle(SelectMgr_Selection)& selection, const Standard_Integer mode) override {
         AIS_Shape::ComputeSelection(selection, mode);
         PickCurvedFacesByMesh(selection);
     }
+    const std::shared_ptr<const std::vector<kernel::occt::BoundCapEdge>> extrusionCaps;
     DEFINE_STANDARD_RTTI_INLINE(PickShape, AIS_Shape)
 };
 
@@ -1987,7 +1991,7 @@ void Viewport::BeginPickingOriginal(const kernel::Model& model, std::size_t feat
         // but with fully transparent faces: only its edges show, over the
         // preview, in the edge colour.
         // One import operation can produce multiple bodies with the same ID.
-        Handle(AIS_Shape) ais = new PickShape(body.shape, bodyCounts.at(body.id) == 1 ? body.id : ObjectId{});
+        Handle(AIS_Shape) ais = new PickShape(body, bodyCounts.at(body.id) == 1 ? body.id : ObjectId{});
         m.ApplyStyle(ais, false);
         Handle(Prs3d_Drawer) drawer = ais->Attributes();
         drawer->SetFaceBoundaryDraw(true);
@@ -2029,7 +2033,7 @@ void Viewport::EndPickingOriginal() {
     m.dirty = true;
 }
 
-std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel) {
+std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel, doc::Projection* projection) {
     Impl& m = *myImpl;
     if (!m.original.active) return std::nullopt;
     const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));
@@ -2043,9 +2047,24 @@ std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel) {
             (m.original.target == PickTarget::EdgesAndFaces || m.original.target == PickTarget::All))
             return std::nullopt;
         if (owner.IsNull() || owner->Shape().ShapeType() != TopAbs_EDGE) continue;
-        for (std::size_t b = 0; b < m.original.targets.size(); ++b)
-            if (owner->Selectable() == m.original.targets[b])
-                return kernel::occt::DescribeEdge(TopoDS::Edge(owner->Shape()), m.original.bodies[b]);
+        for (std::size_t b = 0; b < m.original.targets.size(); ++b) {
+            if (owner->Selectable() != m.original.targets[b]) continue;
+            const TopoDS_Edge& edge = TopoDS::Edge(owner->Shape());
+            const auto ref = kernel::occt::DescribeEdge(edge, m.original.bodies[b]);
+            if (projection) {
+                *projection = {};
+                projection->edge = ref;
+                const auto pick = Handle(PickShape)::DownCast(owner->Selectable());
+                if (!pick.IsNull() && pick->extrusionCaps)
+                    for (const auto& cap : *pick->extrusionCaps)
+                        if (edge.IsSame(cap.edge)) {
+                            projection->source = cap.source;
+                            projection->extrusionCap = doc::Projection::ExtrusionCap{pick->body, cap.end};
+                            break;
+                        }
+            }
+            return ref;
+        }
     }
     return std::nullopt;
 }

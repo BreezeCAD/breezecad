@@ -6,9 +6,11 @@
 #include "document/SketchFeature.h"
 #include "kernel/Model.h"
 
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 
+#include <utility>
 #include <vector>
 
 namespace bz::kernel::occt {
@@ -19,6 +21,8 @@ struct SketchProfile {
     Frame                     frame;
     std::vector<TopoDS_Face>  faces;
     std::vector<SketchRegion> regions;
+    /// Actual closed-region edges that came from one whole sketch line.
+    std::vector<std::pair<TopoDS_Edge, ObjectId>> wholeLines{};
 };
 
 /// Finds every minimal closed region formed by the sketch's (non-construction)

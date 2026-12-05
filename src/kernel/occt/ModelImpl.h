@@ -15,6 +15,8 @@
 
 namespace bz::kernel {
 
+namespace occt { struct BoundCapEdge; }
+
 struct Body {
     ObjectId     id;
     std::string  name;
@@ -22,6 +24,7 @@ struct Body {
     /// A mesh (STL, occt/Import.h): shown, measured and projected, but left
     /// out of booleans, fillets and every other operation on solids.
     bool         mesh = false;
+    std::shared_ptr<const std::vector<occt::BoundCapEdge>> extrusionCaps{};
 };
 
 /// What an operation added to or cut from the body, kept so patterns and

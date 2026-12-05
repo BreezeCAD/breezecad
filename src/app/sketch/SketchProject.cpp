@@ -323,7 +323,8 @@ void SketchEditor::HandleProject(AppContext& app, Session& session, const Sketch
     // whole outline of the face under it. A face of a body of revolution
     // gives the body's axis, outline and cut by the sketch plane instead.
     std::vector<doc::EdgeReference> edges;
-    const std::optional<doc::EdgeReference> pickedEdge = app.viewport.PickEdge(pixel);
+    doc::Projection pickedLink;
+    const auto pickedEdge = app.viewport.PickEdge(pixel, &pickedLink);
     if (pickedEdge) edges.push_back(*pickedEdge);
 
     // A curve of another sketch or a work axis under the cursor, when no model edge is.
@@ -409,7 +410,11 @@ void SketchEditor::HandleProject(AppContext& app, Session& session, const Sketch
     }
     // An edge that does not project on its own (a circle of a turned part
     // seen from the side) is taken as a click on the body of revolution.
-    if (pickedEdge && !session.model.ProjectEdge(*pickedEdge, f->placement.frame, static_cast<std::size_t>(index))) tryRevolved();
+    std::optional<Expected<kernel::ProjectedCurve>> pickedCurve;
+    if (pickedEdge) {
+        pickedCurve = session.model.ProjectEdge(pickedLink, f->placement.frame, static_cast<std::size_t>(index));
+        if (!*pickedCurve && !pickedLink.extrusionCap) tryRevolved();
+    }
     if (!pickedEdge && fromContext.empty()) {
         tryRevolved();
         if (!revolved) edges = app.viewport.PickFaceEdges(pixel);
@@ -455,22 +460,21 @@ void SketchEditor::HandleProject(AppContext& app, Session& session, const Sketch
         }
     }
     // The edges not projected yet, each with where it projects.
-    std::vector<std::pair<doc::EdgeReference, kernel::ProjectedCurve>> fresh;
+    std::vector<std::pair<doc::Projection, kernel::ProjectedCurve>> fresh;
     for (const doc::EdgeReference& edge : edges) {
-        bool known = false;
-        for (const doc::Projection& p : f->projections)
-            known = known || (p.of == Of::Edge && p.edge.curve == edge.curve && (p.edge.middle - edge.middle).Length() < 1e-6);
-        if (known) {
+        doc::Projection link = pickedEdge ? pickedLink : doc::Projection{};
+        link.edge = edge;
+        if (put.Known(link)) {
             ++put.already;
             continue;
         }
-        const Expected<kernel::ProjectedCurve> projected =
-            session.model.ProjectEdge(edge, f->placement.frame, static_cast<std::size_t>(index));
+        const auto projected = pickedCurve ? *pickedCurve
+            : session.model.ProjectEdge(edge, f->placement.frame, static_cast<std::size_t>(index));
         if (!projected) {
             problem = projected.GetError().message;
             continue;
         }
-        fresh.emplace_back(edge, *projected);
+        fresh.emplace_back(std::move(link), *projected);
     }
     // A face's outline whose loops cross or overlap on the sketch plane: cut
     // where they cross, what is covered twice kept once. The pieces are not
@@ -490,11 +494,7 @@ void SketchEditor::HandleProject(AppContext& app, Session& session, const Sketch
         }
     }
     if (!trimmed)
-        for (const auto& [edge, curve] : fresh) {
-            doc::Projection link;
-            link.edge = edge;
-            put.Curve(curve, &link);
-        }
+        for (const auto& [link, curve] : fresh) put.Curve(curve, &link);
     if (revolved) {
         // Not linked to the model: an outline is not an edge to find again.
         if (revolved->axis) put.Curve(*revolved->axis, nullptr, true);
@@ -629,17 +629,15 @@ bool SketchEditor::AutoProject(AppContext& app, Session& session, const SketchVi
         snap.pos = at;
         return true;
     }
-    const std::optional<doc::EdgeReference> edge = app.viewport.PickEdge(pixel);
-    if (!edge) return false;
+    doc::Projection link;
+    if (!app.viewport.PickEdge(pixel, &link)) return false;
     // The edge projected already: snap onto that curve.
     ObjectId curve;
     for (const doc::Projection& p : f->projections)
-        if (p.of == Of::Edge && p.edge.curve == edge->curve && (p.edge.middle - edge->middle).Length() < 1e-6) curve = p.curve;
+        if (IsSameProjectedEdge(p, link)) curve = p.curve;
     if (!curve) {
-        const Expected<kernel::ProjectedCurve> projected = session.model.ProjectEdge(*edge, f->placement.frame, static_cast<std::size_t>(index));
+        const auto projected = session.model.ProjectEdge(link, f->placement.frame, static_cast<std::size_t>(index));
         if (!projected) return false;
-        doc::Projection link;
-        link.edge = *edge;
         if (!put.Curve(*projected, &link)) return false;
         curve = put.last;
     }

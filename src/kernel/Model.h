@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace bz::doc { class ExtrudeFeature; }
+namespace bz::doc { class ExtrudeFeature; struct Projection; }
 
 namespace bz::kernel {
 
@@ -157,6 +157,8 @@ public:
     /// A model edge as it would appear on `plane`, taken from the bodies as
     /// they were before feature number `featureIndex` (a sketch projecting it).
     Expected<ProjectedCurve> ProjectEdge(const doc::EdgeReference& edge, const Frame& plane, std::size_t featureIndex) const;
+    /// A picked cap with a known source; no geometric fallback on a different body.
+    Expected<ProjectedCurve> ProjectEdge(const doc::Projection& edge, const Frame& plane, std::size_t featureIndex) const;
     /// "Проецировать сечение": where `plane` cuts the bodies as they were before
     /// feature number `featureIndex`, on it. Empty when it misses them.
     std::vector<ProjectedCurve> ProjectSection(const Frame& plane, std::size_t featureIndex) const;

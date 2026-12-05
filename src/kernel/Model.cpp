@@ -1000,11 +1000,6 @@ bool PlaceProjected(sketch::Sketch& sk, ObjectId curve, const ProjectedCurve& pc
     return false;
 }
 
-/// Projected model edges follow the model: each is found again on the most
-/// recent body and its curve moved, then the sketch is solved again so what
-/// is constrained to them follows too. Returns false when an edge is lost
-/// (its curve then stays where it was). The lost curves are kept on the
-/// sketch (lostProjections), with the sketch as it was before they broke.
 bool IsSheetOperationOf(const doc::Feature& f, ObjectId base);
 
 /// Where projection `p` (not of a model edge) lies now, or why it is lost.
@@ -1043,12 +1038,31 @@ Expected<ProjectedItem> FollowOther(const doc::Projection& p, const doc::SketchF
     }
 }
 
-/// Projected model edges follow the model: each is found again on the most
-/// recent body and its curve moved, then the sketch is solved again so what
-/// is constrained to them follows too. Returns false when an edge is lost
-/// (its curve then stays where it was). The lost curves are kept on the
-/// sketch (lostProjections), with the sketch as it was before they broke.
-/// Vertices, work geometry, other sketches and flat patterns follow the same way.
+// A cap link is resolved only on the owning body, through the prism's
+// history. Subsequent operations may remove the original topological edge.
+const occt::BoundCapEdge* ResolvePrismCap(const std::vector<Body>& bodies, const doc::Projection& link) {
+    const auto binding = *link.extrusionCap;
+    const Body* owner = nullptr;
+    for (const Body& body : bodies) {
+        if (body.id != binding.extrusion) continue;
+        if (owner) return nullptr;
+        owner = &body;
+    }
+    if (!owner || !owner->extrusionCaps) return nullptr;
+    const occt::BoundCapEdge* match = nullptr;
+    for (const auto& cap : *owner->extrusionCaps) {
+        if (cap.end != binding.end || cap.source.sketch != link.source.sketch || cap.source.curve != link.source.curve) continue;
+        if (match) return nullptr;
+        match = &cap;
+    }
+    if (!match) return nullptr;
+    for (TopExp_Explorer edge(owner->shape, TopAbs_EDGE); edge.More(); edge.Next())
+        if (edge.Current().IsSame(match->edge)) return match;
+    return nullptr;
+}
+
+/// Move the projected curves to their current sources, then solve the sketch.
+/// Lost sources stay in the sketch at the last known position.
 bool UpdateProjections(doc::SketchFeature& sk, const std::vector<Body>& bodies, const doc::Document& doc, std::size_t index,
                        const std::unordered_map<ObjectId, SheetInfo>& sheets) {
     if (sk.projections.empty()) {
@@ -1064,7 +1078,7 @@ bool UpdateProjections(doc::SketchFeature& sk, const std::vector<Body>& bodies, 
     std::vector<doc::EdgeReference> refs;
     std::vector<std::size_t> byEdge;   // the projections that go by an edge
     for (std::size_t i = 0; i < sk.projections.size(); ++i)
-        if (sk.projections[i].of == Of::Edge || sk.projections[i].of == Of::Vertex) {
+        if (!sk.projections[i].extrusionCap && (sk.projections[i].of == Of::Edge || sk.projections[i].of == Of::Vertex)) {
             refs.push_back(sk.projections[i].edge);
             byEdge.push_back(i);
         }
@@ -1086,6 +1100,19 @@ bool UpdateProjections(doc::SketchFeature& sk, const std::vector<Body>& bodies, 
     };
     for (std::size_t i = 0; i < sk.projections.size(); ++i) {
         doc::Projection& p = sk.projections[i];
+        if (p.extrusionCap) {
+            const auto* cap = ResolvePrismCap(bodies, p);
+            if (!cap) {
+                lose(p.curve);
+                continue;
+            }
+            const auto projected = occt::ProjectEdge(cap->edge, sk.placement.frame);
+            if (projected) {
+                place.emplace_back(p.curve, *projected);
+                p.source.offset = cap->source.offset;
+            } else lose(p.curve);
+            continue;
+        }
         if (p.of == Of::Edge || p.of == Of::Vertex) {
             // A projection that knows the profile its edge was made from follows
             // the profile: a fillet or chamfer on the edge does not lose it.
@@ -1522,14 +1549,23 @@ Expected<ExtrusionStop> ResolveExtrusionStop(const doc::ExtrudeFeature& feature,
 
 void ApplyExtrusion(doc::ExtrudeFeature& feature, Model::Impl& impl,
                     std::vector<Body>& bodies, const doc::Document& doc) {
+    std::vector<occt::BoundCapEdge> caps;
     ApplySketchSolid(feature, impl, bodies, feature.status, doc,
-                     [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame)
+                     [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature& sketch, const Frame& frame)
                          -> Expected<TopoDS_Shape> {
                          const auto stop = ResolveExtrusionStop(feature, doc, bodies);
                          if (!stop) return stop.GetError();
-                         return occt::MakeExtrusion(faces, feature, frame, ThroughAllLength(bodies, frame),
-                                                    stop->plane, stop->curvedFace);
+                         std::vector<occt::PrismEdgeHistory> history;
+                         auto solid = occt::MakeExtrusion(faces, feature, frame, ThroughAllLength(bodies, frame),
+                                                          stop->plane, stop->curvedFace, &history);
+                         if (solid && !history.empty()) {
+                             const double depth = feature.distance.value * (feature.reversed ? -1.0 : 1.0);
+                             caps = occt::BindPrismCaps(sketch.id, impl.sketches.at(sketch.id), *solid, depth, history);
+                         }
+                         return solid;
                      });
+    if (!caps.empty() && feature.status.state == FeatureState::Ok && !bodies.empty() && bodies.back().id == feature.id)
+        bodies.back().extrusionCaps = std::make_shared<const std::vector<occt::BoundCapEdge>>(std::move(caps));
 }
 
 void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
@@ -1873,15 +1909,28 @@ Model Model::Fork(std::size_t start) const {
         return image;
     };
 
-    if (start > 0)
-        for (const Body& body : a.bodiesAfter[start - 1])
-            b.bodiesAfter[start - 1].push_back({body.id, body.name, body.mesh ? body.shape : copied(body.shape), body.mesh});
+    if (start > 0) {
+        auto& prefix = b.bodiesAfter[start - 1];
+        for (const Body& body : a.bodiesAfter[start - 1]) {
+            prefix.push_back({body.id, body.name, body.mesh ? body.shape : copied(body.shape), body.mesh});
+            if (!body.extrusionCaps) continue;
+            TopTools_IndexedMapOfShape live;
+            TopExp::MapShapes(body.shape, TopAbs_EDGE, live);
+            std::vector<occt::BoundCapEdge> caps;
+            for (const auto& cap : *body.extrusionCaps)
+                if (live.Contains(cap.edge))
+                    caps.push_back({cap.source, cap.end, TopoDS::Edge(copied(cap.edge))});
+            if (!caps.empty())
+                prefix.back().extrusionCaps = std::make_shared<const std::vector<occt::BoundCapEdge>>(std::move(caps));
+        }
+    }
     for (const auto& [id, tool] : a.tools) b.tools[id] = {copied(tool.shape), tool.op, copied(tool.cuts)};
     for (const auto& [id, profile] : a.sketches) {
         occt::SketchProfile& p = b.sketches[id];
         p.frame = profile.frame;
         p.regions = profile.regions;
         for (const TopoDS_Face& face : profile.faces) p.faces.push_back(TopoDS::Face(copied(face)));
+        for (const auto& [edge, id] : profile.wholeLines) p.wholeLines.emplace_back(TopoDS::Edge(copied(edge)), id);
     }
     b.sheets = a.sheets;   // plain data, no shapes
     return fork;
@@ -2024,6 +2073,15 @@ Expected<ProjectedCurve> Model::ProjectEdge(const doc::EdgeReference& edge, cons
     const std::optional<TopoDS_Edge> found = occt::ResolveEdges({edge}, after[featureIndex - 1].back().shape).front();
     if (!found) return Error{"Ребро не найдено"};
     return occt::ProjectEdge(*found, plane);
+}
+
+Expected<ProjectedCurve> Model::ProjectEdge(const doc::Projection& edge, const Frame& plane, std::size_t featureIndex) const {
+    if (!edge.extrusionCap) return ProjectEdge(edge.edge, plane, featureIndex);
+    const auto& after = myImpl->bodiesAfter;
+    if (featureIndex > 0 && featureIndex <= after.size())
+        if (const auto* cap = ResolvePrismCap(after[featureIndex - 1], edge))
+            return occt::ProjectEdge(cap->edge, plane);
+    return Error{"Ребро не найдено"};
 }
 
 std::vector<ProjectedCurve> Model::ProjectSection(const Frame& plane, std::size_t featureIndex) const {

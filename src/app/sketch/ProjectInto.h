@@ -17,6 +17,14 @@ namespace bz::app {
 
 using Of = doc::Projection::Of;
 
+inline bool IsSameProjectedEdge(const doc::Projection& saved, const doc::Projection& picked) {
+    if (saved.of != doc::Projection::Of::Edge) return false;
+    if (saved.extrusionCap || picked.extrusionCap)
+        return saved.extrusionCap == picked.extrusionCap && saved.source.sketch == picked.source.sketch &&
+               saved.source.curve == picked.source.curve;
+    return saved.edge.curve == picked.edge.curve && (saved.edge.middle - picked.edge.middle).Length() < 1e-6;
+}
+
 /// Puts projected curves and points into a sketch: shares the ends of
 /// neighbouring curves, skips what is already there, links what follows the
 /// model (a doc::Projection), or makes an independent copy held by Fix
@@ -81,7 +89,7 @@ public:
         return std::ranges::any_of(f.projections, [&](const doc::Projection& p) {
             if (p.of != link.of) return false;
             switch (link.of) {
-                case Of::Edge: return p.edge.curve == link.edge.curve && (p.edge.middle - link.edge.middle).Length() < 1e-6;
+                case Of::Edge: return IsSameProjectedEdge(p, link);
                 case Of::Vertex: return (p.at - link.at).Length() < 1e-6;
                 case Of::Work: return p.work == link.work;
                 case Of::Sketch: return p.source.sketch == link.source.sketch && p.source.curve == link.source.curve;

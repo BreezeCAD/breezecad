@@ -1,6 +1,8 @@
 #include "kernel/occt/SketchSource.h"
 
 #include "kernel/occt/EdgeMatch.h"
+#include "kernel/occt/Extrude.h"
+#include "kernel/occt/SketchGeometry.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -160,6 +162,27 @@ std::vector<const doc::SketchFeature*> UsedSketches(const doc::Document& doc, st
 }
 
 } // namespace
+
+std::vector<BoundCapEdge> BindPrismCaps(ObjectId sketch, const SketchProfile& profile,
+                                       const TopoDS_Shape& body, double depth, const std::vector<PrismEdgeHistory>& history) {
+    if (history.empty() || profile.wholeLines.empty()) return {};
+    TopTools_IndexedMapOfShape live;
+    TopExp::MapShapes(body, TopAbs_EDGE, live);
+    TopTools_IndexedMapOfShape sourceEdges;
+    for (const auto& [edge, id] : profile.wholeLines) sourceEdges.Add(edge);
+    std::vector<BoundCapEdge> result;
+    for (const PrismEdgeHistory& edges : history) {
+        const int index = sourceEdges.FindIndex(edges.profile);
+        if (!index) continue;
+        const ObjectId line = profile.wholeLines[static_cast<std::size_t>(index - 1)].second;
+        for (const bool end : {false, true}) {
+            const TopoDS_Edge& cap = end ? edges.end : edges.start;
+            if (!live.Contains(cap)) continue;
+            result.push_back({{sketch, line, end ? depth : 0.0}, end, cap});
+        }
+    }
+    return result;
+}
 
 std::optional<doc::SketchSource> FindSketchSource(const TopoDS_Edge& edge, const doc::Document& doc, std::size_t beforeIndex) {
     try {

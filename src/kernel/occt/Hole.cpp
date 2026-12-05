@@ -66,8 +66,6 @@ Status CheckSizes(const doc::HoleFeature& f) {
     return Status::Ok();
 }
 
-} // namespace
-
 Expected<TopoDS_Shape> HoleTools(const TopoDS_Shape& body, const doc::HoleFeature& f) {
     if (Status s = CheckSizes(f); !s) return s.GetError();
     if (f.centres.empty()) return Error{"Укажите центр отверстия на грани"};
@@ -88,10 +86,17 @@ Expected<TopoDS_Shape> HoleTools(const TopoDS_Shape& body, const doc::HoleFeatur
     }
 }
 
-Expected<TopoDS_Shape> DrillHoles(const TopoDS_Shape& body, const doc::HoleFeature& f) {
-    const Expected<TopoDS_Shape> tools = HoleTools(body, f);
+} // namespace
+
+Expected<DrilledHole> DrillHoles(const TopoDS_Shape& body, const doc::HoleFeature& f) {
+    const auto tools = HoleTools(body, f);
     if (!tools) return tools.GetError();
-    return ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
+
+    BooleanNote cut;
+    const auto result = ApplyBoolean(body, *tools, doc::BooleanOp::Cut, &cut);
+    if (!result) return result.GetError();
+    if (!cut.touched) return Error{"Отверстие не пересекает тело"};
+    return DrilledHole{*result, *tools};
 }
 
 std::size_t FollowAxes(const TopoDS_Shape& body, doc::HoleFeature& feature) {

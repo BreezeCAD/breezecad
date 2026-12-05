@@ -1568,6 +1568,28 @@ void ApplyExtrusion(doc::ExtrudeFeature& feature, Model::Impl& impl,
         bodies.back().extrusionCaps = std::make_shared<const std::vector<occt::BoundCapEdge>>(std::move(caps));
 }
 
+void ApplyHole(doc::HoleFeature& hole, Model::Impl& impl, std::vector<Body>& bodies, const doc::Document& doc) {
+    ApplyToBody(bodies, hole.status, "Нет тела, в котором делать отверстие",
+                [&](const TopoDS_Shape& body) { return FaceMiss(body, hole.face); },
+                [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
+                    if (hole.sketch) {
+                        if (Status s = HoleCentresFromSketch(body, doc, impl, hole); !s) return s.GetError();
+                    }
+                    // Keep the face reference at its current height for the editor.
+                    if (const auto plane = occt::ResolvePlaneFrame(body, hole.face)) {
+                        const Vec3 n = hole.face.normal;
+                        hole.face.point = hole.face.point + n * (plane->origin - hole.face.point).Dot(n);
+                    }
+                    if (occt::FollowAxes(body, hole) > 0)
+                        return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
+
+                    const auto drilled = occt::DrillHoles(body, hole);
+                    if (!drilled) return drilled.GetError();
+                    impl.tools[hole.id] = {drilled->tool, doc::BooleanOp::Cut, {}};
+                    return drilled->body;
+                });
+}
+
 void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
                   const doc::Document& doc, std::size_t i) {
     if (auto* sk = dynamic_cast<doc::SketchFeature*>(&f)) {
@@ -1610,29 +1632,7 @@ void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
                              return occt::MakeChamfer(body, edges, size);
                          });
     } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
-        ApplyToBody(bodies, hole->status, "Нет тела, в котором делать отверстие",
-                        [&](const TopoDS_Shape& body) { return FaceMiss(body, hole->face); },
-                        [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                            // «По эскизу»: the centres of the sketch's circles, on the body's
-                            // flat face in the sketch's plane (facing either way).
-                            if (hole->sketch) {
-                                if (Status s = HoleCentresFromSketch(body, doc, impl, *hole); !s) return s.GetError();
-                            }
-                            // Keep the reference on the face as it is now, so the
-                            // panel draws the centres where the holes are.
-                            if (const auto plane = occt::ResolvePlaneFrame(body, hole->face)) {
-                                const Vec3 n = hole->face.normal;
-                                hole->face.point = hole->face.point + n * (plane->origin - hole->face.point).Dot(n);
-                            }
-                            // Centres held coaxial with a round edge or a cylinder go
-                            // where that axis is now.
-                            if (occt::FollowAxes(body, *hole) > 0)
-                                return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
-                            const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
-                            if (!tools) return tools.GetError();
-                            impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
-                            return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
-                        });
+        ApplyHole(*hole, impl, bodies, doc);
     } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
         if (shell->thickness.HasError()) {
             shell->status = {FeatureState::Error, shell->thickness.error};

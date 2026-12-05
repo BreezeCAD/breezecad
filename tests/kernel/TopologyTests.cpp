@@ -204,4 +204,28 @@ TEST_CASE("circle matching follows only the context plane and preserves a lost r
     CHECK(ref == saved);
 }
 
+TEST_CASE("a sketch whose face is gone says so instead of moving to another face") {
+    doc::Document d;
+    auto& base = AddSketch(d);
+    AddRect(d, base, {0, 0}, {40, 40});
+    AddExtrude(d, base.id, "10");
+    auto& bossSketch = AddSketch(d);
+    bossSketch.placement = {d.Features()[1]->id, {{0, 0, 10}, {1, 0, 0}, {0, 0, 1}}, true, {{0, 0, 1}, {20, 20, 10}}};
+    AddRect(d, bossSketch, {0, 0}, {20, 20});
+    auto& boss = AddExtrude(d, bossSketch.id, "10", doc::BooleanOp::Join);
+    auto& pin = AddSketch(d);
+    pin.placement = {boss.id, {{0, 0, 20}, {1, 0, 0}, {0, 0, 1}}, true, {{0, 0, 1}, {10, 10, 20}}};
+    AddCircle(d, pin, {10, 10}, 3);
+    AddExtrude(d, pin.id, "5", doc::BooleanOp::Join);
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(pin.status.state == doc::FeatureState::Ok);
+    REQUIRE(model.BoundingBox()->max.z == doctest::Approx(25.0).epsilon(1e-4));
+
+    boss.suppressed = true;
+    d.MarkChanged(3);
+    model.Rebuild(d);
+    CHECK(pin.status.state != doc::FeatureState::Ok);
+}
+
 TEST_SUITE_END();

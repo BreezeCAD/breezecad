@@ -248,14 +248,6 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
                                                      {{name, "*" + ext}}, ext);
         if (!chosen) return false;
         target = *chosen;
-        // Another tab with that file would go on with its own copy: whichever
-        // was saved last would silently replace the other's work.
-        for (const auto& other : sessions)
-            if (other.get() != &session && !other->path.empty() && SameFile(other->path, target)) {
-                notes.Error(Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
-                                ToUtf8(target.filename())));
-                return false;
-            }
     }
     const bool asked = target != session.path;
     const bool saved = SaveTo(session, target, notes, settings);
@@ -272,9 +264,25 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
                        std::string* error) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
+    // One tab owns its open file, including when the target is an alias.
+    const auto isOpenElsewhere = [&](const std::filesystem::path& file) {
+        for (const auto& other : sessions) {
+            if (other.get() == &session || other->path.empty()) continue;
+            if (other->path == file || SameFile(other->path, file)) {
+                const std::string message = Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
+                                                ToUtf8(file.filename()));
+                if (error) *error = message;
+                notes.Error(message);
+                return true;
+            }
+        }
+        return false;
+    };
+    if (isOpenElsewhere(requested)) return false;
     // Android: a projects-folder document whose copy lies apart from the
     // others (made by 0.2.3.x) is saved beside them from now on.
     const std::filesystem::path target = platform::SettledDocument(requested);
+    if (target != requested && isOpenElsewhere(target)) return false;
 #if defined(BZ_MOBILE)
     // The local copy of a document lives in the app's cache, which the system
     // may clear while the app is away: its folder made again.

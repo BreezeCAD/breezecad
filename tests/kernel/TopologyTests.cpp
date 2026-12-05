@@ -220,12 +220,15 @@ TEST_CASE("a sketch whose face is gone says so instead of moving to another face
     kernel::Model model;
     model.Rebuild(d);
     REQUIRE(pin.status.state == doc::FeatureState::Ok);
-    REQUIRE(model.BoundingBox()->max.z == doctest::Approx(25.0).epsilon(1e-4));
+    const auto bounds = model.BoundingBox();
+    REQUIRE(bounds);
+    CHECK(bounds->max.z == doctest::Approx(25.0).epsilon(1e-4));
 
     boss.suppressed = true;
     d.MarkChanged(3);
     model.Rebuild(d);
-    CHECK(pin.status.state != doc::FeatureState::Ok);
+    CHECK(pin.status.state == doc::FeatureState::Warning);
+    CHECK(pin.placement.frame.origin.z == doctest::Approx(20.0));
 }
 
 TEST_SUITE_END();

@@ -14,6 +14,7 @@
 #include <Standard_Failure.hxx>
 #include <format>
 
+#include "core/FaultGuard.h"
 #include "core/Log.h"
 #include "kernel/occt/EdgeMatch.h"
 #include "core/Math.h"
@@ -108,7 +109,13 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
     try {
         Builder builder(body);
         for (const TopoDS_Edge& e : edges) add(builder, e);
-        builder.Build();
+        // Leave the builder in this frame so it can be released after a fault.
+        // A failed trial then reaches the same fallbacks as a normal refusal.
+        std::string fault;
+        if (!guard::RunGuarded([&] { builder.Build(); }, &fault)) {
+            log::Warn("{}: OCCT fault during build ({})", what, fault);
+            return Error{tooBig};
+        }
         if (!builder.IsDone() || builder.Shape().IsNull()) {
             // Where it gave up, when OCCT says: the user sees which corner.
             if constexpr (requires { builder.NbFaultyVertices(); }) {
@@ -117,6 +124,21 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
                     return Error{std::format("{} — не сходится у вершины ({:.2f}; {:.2f}; {:.2f}): там ребро обрывается о другую грань. "
                                              "Попробуйте добавить в выбор соседние рёбра у этой вершины или уменьшить размер",
                                              tooBig, p.X(), p.Y(), p.Z())};
+                }
+            }
+            if constexpr (requires { builder.NbFaultyContours(); }) {
+                try {
+                    if (builder.NbFaultyContours() > 0) {
+                        const int contour = builder.FaultyContour(1);
+                        if (contour > 0 && contour <= builder.NbContours() && builder.NbEdges(contour) > 0) {
+                            const BRepAdaptor_Curve curve(builder.Edge(contour, 1));
+                            const gp_Pnt p = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2);
+                            return Error{std::format("{} Сбой на контуре у точки ({:.2f}; {:.2f}; {:.2f}).",
+                                                     tooBig, p.X(), p.Y(), p.Z())};
+                        }
+                    }
+                } catch (const Standard_Failure&) {
+                    // The original failure remains useful if OCCT cannot describe the contour.
                 }
             }
             return Error{tooBig};

@@ -565,6 +565,18 @@ std::optional<Vec2> FenceCrossing(const sketch::Sketch& sk, ObjectId id, Vec2 p,
 
 void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchView& view) {
     doc::SketchFeature* f = Active(session);
+    const auto commitTrim = [&](auto& before, sketch::Sketch& trial, const auto& failure) {
+        if (!sketch::Solve(trial).converged) {
+            app.notes.Error(failure);
+            return false;
+        }
+        f->sketch = std::move(trial);
+        f->PruneProjections();
+        session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
+        session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+        return true;
+    };
+
     // Dragging draws a fence: every piece it crosses is trimmed on release
     // (one undo step), as in KOMPAS and Inventor.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.vf.hovered && myCursor) myFence = {*myCursor};
@@ -610,14 +622,7 @@ void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchVie
             }
         }
         if (trimmed == 0) return;
-        if (!sketch::Solve(trial).converged) {
-            app.notes.Error(Tr("После обрезки эскиз не решается — куски оставлены"));
-            return;
-        }
-        f->sketch = std::move(trial);
-        f->PruneProjections();
-        session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
-        session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+        if (!commitTrim(before, trial, Tr("После обрезки эскиз не решается — куски оставлены"))) return;
         myClickUsed = true;
         return;
     }
@@ -654,14 +659,7 @@ void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchVie
     auto before = f->Clone();
     sketch::Sketch trial = f->sketch;
     if (!sketch::Trim(trial, session.doc.Ids(), *span)) return;
-    if (!sketch::Solve(trial).converged) {
-        app.notes.Error(Tr("После обрезки эскиз не решается — кусок оставлен"));
-        return;
-    }
-    f->sketch = std::move(trial);
-    f->PruneProjections();
-    session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
-    session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+    if (!commitTrim(before, trial, Tr("После обрезки эскиз не решается — кусок оставлен"))) return;
     if (cuttingProjection) app.notes.Info(Tr("Обрезанная проекция осталась на месте, но за моделью больше не следует"));
 }
 

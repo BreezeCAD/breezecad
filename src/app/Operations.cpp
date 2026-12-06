@@ -292,10 +292,12 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
     if (s.drawing) {
         s.drawing->MarkUnsaved();
         app.autosave.ResumeRecoveredCopy(s, rec);
-    } else {
-        if (s.assembly) s.assembly->MarkUnsaved();
-        else s.history.MarkUnsaved();
+    } else if (s.assembly) {
+        s.assembly->MarkUnsaved();
         app.autosave.Remove(rec);
+    } else {
+        s.history.MarkUnsaved();
+        app.autosave.ResumeRecoveredCopy(s, rec);
     }
     const auto recoveredFolder = rec.folder;
     std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == recoveredFolder; });

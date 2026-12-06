@@ -1648,6 +1648,75 @@ void DrawAssemblyProperties(AppContext& app, Session& session, float width) {
 
 // --- 3D view --------------------------------------------------------------------
 
+namespace {
+
+void ArmComponentDrag(AssemblyState& st, const std::optional<render::PickResult>& hit, Vec2 pixel) {
+    auto& drag = st.drag;
+    drag = {};
+    st.selected = hit ? hit->body : ObjectId{};
+    if (!st.selected) return;
+    const Component* component = st.assembly.FindComponent(st.selected);
+    if (!component || st.assembly.IsFixed(component->id)) return;
+
+    drag.armed = true;
+    drag.component = component->id;
+    drag.pressAt = pixel;
+    drag.grab = hit->point;
+    drag.start = component->placement;
+    drag.local = drag.start.Inverse().Point(drag.grab);
+    drag.pivot = drag.start.translation;
+    if (const auto box = st.geometry.ComponentBounds(component->id)) drag.pivot = (box->min + box->max) * 0.5;
+}
+
+void MoveDraggedComponent(AssemblyState& st, Component& component, const ViewProjection& view, Vec2 pixel) {
+    auto& drag = st.drag;
+    // Keep the grabbed point in the plane through the grab, facing the screen.
+    Vec3 origin, direction;
+    view.Unproject(pixel, origin, direction);
+    const double towardPlane = direction.Dot(view.direction);
+    if (!(std::abs(towardPlane) > 1e-12)) return;
+    const double distance = (drag.grab - origin).Dot(view.direction) / towardPlane;
+    const Vec3 target = origin + direction * distance;
+
+    // Free parts follow the pointer directly; the solver pulls constrained ones.
+    const bool constrained = std::ranges::any_of(st.assembly.ConstraintsOf(component.id),
+                                                 [](const assembly::Constraint* c) { return !c->suppressed; });
+    if (!constrained) component.placement.translation = target - component.placement.rotation * drag.local;
+    drag.target = target;
+}
+
+Placement RotatedDragPlacement(const AssemblyState::Drag& drag, const ViewProjection& view, Vec2 offset) {
+    // Turn about the part's box centre using the two screen axes.
+    constexpr double kRadiansPerPixel = 0.01;
+    const Vec3 right = view.direction.Cross(view.up).Normalized();
+    const Rotation turn = Rotation::AxisAngle(view.up, offset.x * kRadiansPerPixel) *
+                          Rotation::AxisAngle(right, offset.y * kRadiansPerPixel);
+    return {(turn * drag.start.rotation).Orthonormalized(), turn * (drag.start.translation - drag.pivot) + drag.pivot};
+}
+
+void ContinueComponentDrag(AssemblyState& st, const ViewProjection& view, Vec2 pixel, double startThreshold) {
+    auto& drag = st.drag;
+    const Vec2 offset = pixel - drag.pressAt;
+    const bool rotating = st.tool == AssemblyState::Tool::Rotate;
+    if (!drag.moving && offset.Length() > startThreshold) {
+        drag.moving = true;
+        st.Checkpoint(rotating ? N_("Поворот компонента") : N_("Перемещение компонента"));
+    }
+    // A stationary pointer must not fight the solver's last placement.
+    constexpr double kMinCursorStep = 0.25;
+    const bool cursorMoved = (pixel - drag.lastPixel).Length() > kMinCursorStep;
+    if (!drag.moving || !cursorMoved) return;
+    drag.lastPixel = pixel;
+    Component* component = st.assembly.FindComponent(drag.component);
+    if (!component) return;
+
+    if (rotating) component->placement = RotatedDragPlacement(drag, view, offset);
+    else MoveDraggedComponent(st, *component, view, pixel);
+    st.assembly.Touch();
+}
+
+} // namespace
+
 void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf) {
     AssemblyState& st = *session.assembly;
     ui::Ui& ui = app.ui;
@@ -1760,67 +1829,9 @@ void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame
         app.Later([&app, &session, id] { EditInPlace(app, session, id); });
         return;
     }
-    if (vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        drag = {};
-        if (hovered) {
-            st.selected = hovered;
-            if (const Component* c = st.assembly.FindComponent(hovered); c && !st.assembly.IsFixed(c->id)) {
-                drag.armed = true;
-                drag.component = hovered;
-                drag.pressAt = pixel;
-                drag.grab = hit->point;
-                drag.start = c->placement;
-                drag.local = c->placement.Inverse().Point(hit->point);
-                drag.pivot = c->placement.translation;
-                if (const auto box = st.geometry.ComponentBounds(hovered)) drag.pivot = (box->min + box->max) * 0.5;
-            }
-        } else {
-            st.selected = {};
-        }
-    }
-    if (drag.armed && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        const Vec2 d = pixel - drag.pressAt;
-        if (!drag.moving && d.Length() > app.ui.S(kDragStartPixels)) {
-            drag.moving = true;
-            st.Checkpoint(st.tool == AssemblyState::Tool::Rotate ? N_("Поворот компонента") : N_("Перемещение компонента"));
-        }
-        // Only when the cursor moved: re-placing it every frame from where
-        // the press was, against where the solver had put it, shook it.
-        const bool cursorMoved = (pixel - drag.lastPixel).Length() > 0.25;
-        if (drag.moving && cursorMoved) drag.lastPixel = pixel;
-        if (drag.moving && cursorMoved)
-            if (Component* c = st.assembly.FindComponent(drag.component)) {
-                const ViewProjection& vp = vf.projection;
-                if (st.tool == AssemblyState::Tool::Rotate) {
-                    // Turntable about the box centre: sideways about the screen's
-                    // up, up-down about its right.
-                    const Vec3 right = vp.direction.Cross(vp.up).Normalized();
-                    const Rotation r = Rotation::AxisAngle(vp.up, d.x * 0.01) * Rotation::AxisAngle(right, d.y * 0.01);
-                    c->placement.rotation = (r * drag.start.rotation).Orthonormalized();
-                    c->placement.translation = r * (drag.start.translation - drag.pivot) + drag.pivot;
-                } else {
-                    // The grabbed point follows the cursor in the plane facing the screen.
-                    Vec3 origin, dir;
-                    vp.Unproject(pixel, origin, dir);
-                    const double denom = dir.Dot(vp.direction);
-                    if (std::abs(denom) > 1e-12) {
-                        const double t = (drag.grab - origin).Dot(vp.direction) / denom;
-                        const Vec3 at = origin + dir * t;
-                        // Shifted there first (a part held by nothing just
-                        // follows), then pulled there by the solver as far
-                        // as its constraints let it: on an axle it turns.
-                        // A part tied by nothing simply goes there (the grabbed
-                        // point exactly under the cursor); a tied one stays where
-                        // the solver put it and is only pulled.
-                        bool tied = false;
-                        for (const assembly::Constraint* k : st.assembly.ConstraintsOf(c->id)) tied = tied || !k->suppressed;
-                        if (!tied) c->placement.translation = at - c->placement.rotation * drag.local;
-                        drag.target = at;
-                    }
-                }
-                st.assembly.Touch();
-            }
-    }
+    if (vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ArmComponentDrag(st, hit, pixel);
+    if (drag.armed && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        ContinueComponentDrag(st, vf.projection, pixel, ui.S(kDragStartPixels));
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (drag.moving) mon::Action("assembly", "конец перетаскивания");
         drag = {};

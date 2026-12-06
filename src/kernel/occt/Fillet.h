@@ -6,12 +6,14 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include <cstddef>
 #include <vector>
 
 namespace bz::kernel::occt {
 
-/// `body` with `edges` rounded by `radius`.
-Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius);
+/// `body` with `edges` rounded by `radius`. Partial results are opt-in: `unbuilt` counts skipped edges.
+Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius,
+                                 std::size_t* unbuilt = nullptr);
 
 /// `body` with `edges` bevelled by `distance` on both faces.
 Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance);

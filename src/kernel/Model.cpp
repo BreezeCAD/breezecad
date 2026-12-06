@@ -457,14 +457,21 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
         status = {FeatureState::Error, "Рёбра операции не найдены: модель изменилась слишком сильно"};
         return;
     }
-    Expected<TopoDS_Shape> result = make(target->shape, edges, kept);
+    std::size_t unbuilt = 0;
+    Expected<TopoDS_Shape> result = make(target->shape, edges, kept, unbuilt);
     if (!result) {
         status = {FeatureState::Error, result.GetError().message};
         return;
     }
     target->shape = *result;
-    status = lost == 0 ? doc::FeatureStatus{FeatureState::Ok, {}}
-                       : doc::FeatureStatus{FeatureState::Warning, std::format("Не найдено рёбер: {}", lost)};
+    if (unbuilt > 0) {
+        status = {FeatureState::Warning, std::format("Построено рёбер: {} из {}. Уменьшите радиус или измените выбор.",
+                                                    edges.size() - unbuilt, f.edges.size())};
+        if (lost > 0) status.message += std::format(" Не найдено рёбер: {}.", lost);
+    } else {
+        status = lost == 0 ? doc::FeatureStatus{FeatureState::Ok, {}}
+                           : doc::FeatureStatus{FeatureState::Warning, std::format("Не найдено рёбер: {}", lost)};
+    }
 }
 
 /// Operations that change one body (hole, shell): `miss` says how far the
@@ -1630,12 +1637,14 @@ void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
                          });
     } else if (auto* fillet = dynamic_cast<doc::FilletFeature*>(&f)) {
         ApplyEdgeFeature(*fillet, bodies, fillet->status,
-                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&) {
-                             return occt::MakeFillet(body, edges, fillet->radius.value);
+                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&,
+                             std::size_t& unbuilt) {
+                             return occt::MakeFillet(body, edges, fillet->radius.value, &unbuilt);
                          });
     } else if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&f)) {
         ApplyEdgeFeature(*chamfer, bodies, chamfer->status,
-                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept) {
+                         [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept,
+                             std::size_t&) {
                              occt::ChamferSize size{chamfer->mode, chamfer->distance.value, chamfer->distance2.value,
                                                     chamfer->angle.value, chamfer->flipped, {}};
                              // Per edge: its own turn of side (the global one is `flipped`).

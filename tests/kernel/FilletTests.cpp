@@ -3,8 +3,13 @@
 #include "document/EdgeFeature.h"
 #include "kernel/Model.h"
 #include "kernel/occt/ModelImpl.h"
+#include "kernel/occt/EdgeMatch.h"
+#include "kernel/occt/Fillet.h"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <GProp_GProps.hxx>
 
 #include <doctest.h>
@@ -34,6 +39,15 @@ EdgeReference TopFrontEdge(double frontY = -40.0) {
     e.direction = {1, 0, 0};
     e.middle = {0, frontY, 30};
     e.faces = {{{SurfaceKind::Plane, {0, -1, 0}}, {SurfaceKind::Plane, {0, 0, 1}}}};
+    return e;
+}
+
+EdgeReference RearRightEdge() {
+    EdgeReference e;
+    e.curve = CurveKind::Line;
+    e.direction = {0, 0, 1};
+    e.middle = {60, 40, 15};
+    e.faces = {{{SurfaceKind::Plane, {1, 0, 0}}, {SurfaceKind::Plane, {0, 1, 0}}}};
     return e;
 }
 
@@ -128,6 +142,79 @@ TEST_CASE("oversized single-edge fillet suggests a radius that builds") {
     model.Rebuild(b.d);
     REQUIRE(fillet.status.state == FeatureState::Ok);
     CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * radius * radius * 120).epsilon(1e-6));
+}
+
+TEST_CASE("partial fillet keeps the viable selected edge and warns") {
+    for (bool reverse : {false, true}) {
+        Box b;
+        auto& fillet = b.Add<doc::FilletFeature>("35");
+        fillet.edges.push_back(RearRightEdge());
+        if (reverse) std::swap(fillet.edges[0], fillet.edges[1]);
+
+        kernel::Model model;
+        model.Rebuild(b.d);
+        REQUIRE(fillet.status.state == FeatureState::Warning);
+        CHECK(fillet.status.message.find("Построено рёбер: 1 из 2") != std::string::npos);
+        CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * 35 * 35 * 30).epsilon(1e-6));
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+
+        int cylinders = 0;
+        for (TopExp_Explorer it(model.GetImpl().bodies.front().shape, TopAbs_FACE); it.More(); it.Next()) {
+            const BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
+            if (surface.GetType() != GeomAbs_Cylinder) continue;
+            const auto c = surface.Cylinder();
+            CHECK(c.Radius() == doctest::Approx(35));
+            CHECK(c.Location().X() == doctest::Approx(25));
+            CHECK(c.Location().Y() == doctest::Approx(5));
+            CHECK(std::abs(c.Axis().Direction().Z()) == doctest::Approx(1));
+            ++cylinders;
+        }
+        CHECK(cylinders == 1);
+    }
+}
+
+TEST_CASE("partial fillet accounts for a lost edge after document reload") {
+    Box b;
+    auto& fillet = b.Add<doc::FilletFeature>("35");
+    fillet.edges.push_back(RearRightEdge());
+    EdgeReference missing = TopFrontEdge();
+    missing.faces = {{{SurfaceKind::Cylinder, {0, 0, 1}}, {SurfaceKind::Torus, {}}}};
+    fillet.edges.push_back(missing);
+
+    auto reopened = doc::DocumentFromJson(doc::DocumentToJson(b.d));
+    REQUIRE(reopened);
+    kernel::Model model;
+    model.Rebuild(*reopened);
+    const auto* op = reopened->FindAs<doc::FilletFeature>(fillet.id);
+    REQUIRE(op);
+    CHECK(op->status.state == FeatureState::Warning);
+    CHECK(op->status.message.find("Построено рёбер: 1 из 3") != std::string::npos);
+    CHECK(op->status.message.find("Не найдено рёбер: 1") != std::string::npos);
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * 35 * 35 * 30).epsilon(1e-6));
+}
+
+TEST_CASE("fillet helper without warning consumer does not return a partial shape") {
+    Box b;
+    kernel::Model model;
+    model.Rebuild(b.d);
+    const auto& body = model.GetImpl().bodies.back().shape;
+    auto edges = kernel::occt::ResolveEdges({TopFrontEdge(), RearRightEdge()}, body);
+    REQUIRE(edges[0]);
+    REQUIRE(edges[1]);
+    CHECK_FALSE(kernel::occt::MakeFillet(body, {*edges[0], *edges[1]}, 35));
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume));
+}
+
+TEST_CASE("failed partial fillet leaves the body as it was") {
+    Box b;
+    auto& fillet = b.Add<doc::FilletFeature>("50");
+    auto rear = TopFrontEdge(40);
+    rear.faces[0] = {SurfaceKind::Plane, {0, 1, 0}};
+    fillet.edges.push_back(rear);
+    kernel::Model model;
+    model.Rebuild(b.d);
+    CHECK(fillet.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume));
 }
 
 TEST_CASE("an edge that no longer exists is reported") {

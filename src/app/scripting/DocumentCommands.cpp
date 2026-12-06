@@ -97,7 +97,7 @@ Json Save(AppContext& app, const Json& args) {
     if (target.has_parent_path()) std::filesystem::create_directories(target.parent_path(), ec);
     std::string error;
     if (!app.workspace.SaveTo(s, target, app.notes, app.settings, &error)) Fail(std::format("Не удалось сохранить: {}", error));
-    if (!s.assembly && !s.host) app.autosave.Discard(s);
+    app.autosave.Discard(s.host ? *s.host : s);
     return DescribeSession(s, app.workspace.ActiveIndex(), true);
 }
 

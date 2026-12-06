@@ -261,22 +261,18 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
         app.notes.Error(Trf("Копию не удалось открыть: {}", Tr(loaded.GetError().message)));
         return;
     }
-    EndEditing(app);
-    app.workspace.sessions.push_back(std::move(*loaded));
-    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
-    Session& s = *app.workspace.sessions.back();
+    Session& s = **loaded;
     // The copy's components refer to their parts from the autosave folder:
     // from the original's place again (else none of them was found).
     if (s.assembly) assembly::RebasePaths(s.assembly->assembly, rec.copy, rec.original);
     s.path = rec.original;
     // Its parts edited in it, as they stood: in memory again, to be saved with it.
-    int lostParts = 0;
     if (s.assembly)
         for (const RecoverableDocument::Part& p : rec.parts) {
             Expected<std::unique_ptr<Session>> part = Workspace::LoadSession(p.copy, nullptr);
-            if (!part) {
-                ++lostParts;
-                continue;
+            if (!part || (*part)->assembly || (*part)->drawing) {
+                app.notes.Error(Trf("Не удалось восстановить деталь «{}». Аварийная копия сборки сохранена.", ToUtf8(p.file)));
+                return;
             }
             (*part)->path = p.file;
             (*part)->history.MarkUnsaved();
@@ -286,19 +282,15 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
             edit.session->RebuildNow();
             st.geometry.UsePartInMemory(p.file, &edit.session->doc, &edit.session->model);
         }
-    if (lostParts > 0) app.notes.Error(Trf("Не восстановлено деталей сборки: {}", lostParts));
     s.untitledName = rec.title;
     // The recovered state is not in the original file.
-    if (s.drawing) {
-        s.drawing->MarkUnsaved();
-        app.autosave.ResumeRecoveredCopy(s, rec);
-    } else if (s.assembly) {
-        s.assembly->MarkUnsaved();
-        app.autosave.Remove(rec);
-    } else {
-        s.history.MarkUnsaved();
-        app.autosave.ResumeRecoveredCopy(s, rec);
-    }
+    if (s.drawing) s.drawing->MarkUnsaved();
+    else if (s.assembly) s.assembly->MarkUnsaved();
+    else s.history.MarkUnsaved();
+    app.autosave.ResumeRecoveredCopy(s, rec);
+    EndEditing(app);
+    app.workspace.sessions.push_back(std::move(*loaded));
+    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
     const auto recoveredFolder = rec.folder;
     std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == recoveredFolder; });
     app.notes.Success(Trf("Восстановлено: {}. Сохраните документ.", rec.title));

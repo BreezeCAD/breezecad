@@ -368,11 +368,16 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     const bool measuring = app.shell.measuring && session.mode == EditMode::Model && !operation;
     app.viewport.SetMeasuring(measuring);
     // Pre-highlight the face (or, for fillets, the edge) under the cursor.
+    // A component drag already owns the pointer and highlights that component.
+    // Finding another face on each motion does not serve the active gesture.
+    const bool draggingComponent = session.mode == EditMode::Model && !operation && !measuring &&
+                                   session.assembly && session.assembly->drag.moving && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool hoverMatters =
         projecting || autoProjecting || (session.mode != EditMode::Sketch && (!operation || pickingOriginal || operation->PicksFaces()));
     {
         const double start = platform::Window::Time();
-        app.viewport.Hover(vf.hovered && hoverMatters ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt);
+        const bool hoverFace = vf.hovered && hoverMatters && !draggingComponent;
+        app.viewport.Hover(hoverFace ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt);
         app.stats.hoverMs = app.stats.hoverMs * 0.9 + (platform::Window::Time() - start) * 100.0;   // ms, smoothed
     }
     // Faces chosen with the left button (a click, Shift/Ctrl, a frame).

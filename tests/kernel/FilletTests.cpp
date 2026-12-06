@@ -106,6 +106,30 @@ TEST_CASE("a fillet too big is an error and leaves the body as it was") {
     CHECK(model.Volume() == doctest::Approx(kBoxVolume));
 }
 
+TEST_CASE("oversized single-edge fillet suggests a radius that builds") {
+    Box b;
+    auto& fillet = b.Add<doc::FilletFeature>("50");
+    kernel::Model model;
+    model.Rebuild(b.d);
+    REQUIRE(fillet.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume));
+    const std::string prefix = "На этом ребре проверен меньший радиус: ";
+    const auto at = fillet.status.message.find(prefix);
+    REQUIRE(at != std::string::npos);
+    const auto first = at + prefix.size();
+    const auto last = fillet.status.message.find(" мм", first);
+    REQUIRE(last != std::string::npos);
+    const auto suggestion = fillet.status.message.substr(first, last - first);
+    const double radius = std::stod(suggestion);
+    REQUIRE(radius > 0);
+    REQUIRE(radius < 30);
+    fillet.radius.expression = suggestion;
+    b.d.MarkChanged(2);
+    model.Rebuild(b.d);
+    REQUIRE(fillet.status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * radius * radius * 120).epsilon(1e-6));
+}
+
 TEST_CASE("an edge that no longer exists is reported") {
     Box b;
     auto& fillet = b.Add<doc::FilletFeature>("2");

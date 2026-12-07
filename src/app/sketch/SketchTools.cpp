@@ -1342,6 +1342,19 @@ std::optional<ObjectId> SketchEditor::AddArc(doc::Document& d, sketch::Sketch& s
     return sk.AddArc(ids, centre, s, e);
 }
 
+std::optional<sketch::RectangleIds> SketchEditor::AddRectangle(doc::Document& d, sketch::Sketch& sk, RectangleMode mode,
+                                                                std::span<const PointRef> clicks) {
+    IdGenerator& ids = d.Ids();
+    if (mode == RectangleMode::ThreePoints)
+        return sketch::AddThreePointRectangle(sk, ids, Resolve(d, sk, clicks[0]), Resolve(d, sk, clicks[1]), clicks[2].pos);
+
+    const Vec2 p = clicks[0].pos, q = clicks[1].pos;
+    if (std::abs(p.x - q.x) < 1e-9 || std::abs(p.y - q.y) < 1e-9) return std::nullopt;
+    if (mode == RectangleMode::Centre)
+        return sketch::AddCentredRectangle(sk, ids, Resolve(d, sk, clicks[0]), q);
+    return sketch::AddCornerRectangle(sk, ids, Resolve(d, sk, clicks[0]), Resolve(d, sk, clicks[1]));
+}
+
 void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Snap& snap) {
     doc::SketchFeature* f = Active(session);
     doc::Document& d = session.doc;
@@ -1460,21 +1473,17 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
                 break;
             }
             std::optional<sketch::RectangleIds> r;
-            if (mode == RectangleMode::ThreePoints) {
-                r = sketch::AddThreePointRectangle(sk, ids, Resolve(d, sk, myClicks[0]), Resolve(d, sk, myClicks[1]), myClicks[2].pos);
-                if (!r) return refuse(Tr("Третья точка лежит на первой стороне — прямоугольник не получится"));
-            } else if (mode == RectangleMode::ThreePointsCentre) {
+            if (mode == RectangleMode::ThreePointsCentre) {
                 r = sketch::AddThreePointCentredRectangle(sk, ids, Resolve(d, sk, myClicks[0]), myClicks[1].pos, myClicks[2].pos);
                 if (!r) return refuse(Tr("Точки на одной прямой — прямоугольник не получится"));
             } else {
-                const Vec2 p = myClicks[0].pos, q = myClicks[1].pos;
-                if (std::abs(p.x - q.x) < 1e-9 || std::abs(p.y - q.y) < 1e-9) {
+                r = AddRectangle(d, sk, mode, myClicks);
+                if (!r) {
+                    if (mode == RectangleMode::ThreePoints)
+                        return refuse(Tr("Третья точка лежит на первой стороне — прямоугольник не получится"));
                     myClicks.pop_back();
                     return;
                 }
-                r = mode == RectangleMode::Centre
-                        ? sketch::AddCentredRectangle(sk, ids, Resolve(d, sk, myClicks[0]), q)
-                        : sketch::AddCornerRectangle(sk, ids, Resolve(d, sk, myClicks[0]), Resolve(d, sk, myClicks[1]));
             }
             const Vec2 centre = (sk.PositionOf(r->corners[0]) + sk.PositionOf(r->corners[2])) * 0.5;
             dims.push_back({Make(ConstraintType::Length, r->sides[0]), myOptions.width, centre});

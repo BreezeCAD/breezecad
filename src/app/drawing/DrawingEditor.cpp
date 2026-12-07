@@ -429,13 +429,15 @@ void AddSpecification(AppContext& app) {
 void ChangeView(DrawingState& d, ObjectId id, const std::string& label, const std::function<void(dw::View&)>& change) {
     const ObjectId sheet = d.Sheet().id;
     d.Change(label, [&](dw::Drawing& dr) {
-        for (dw::Sheet& s : dr.sheets)
-            if (s.id == sheet)
-                if (dw::Item* item = dw::FindViewItem(s, id))
-                    if (auto v = dw::ReadView(*item)) {
-                        change(*v);
-                        dw::WriteView(*item, *v);
-                    }
+        for (dw::Sheet& s : dr.sheets) {
+            if (s.id != sheet) continue;
+            dw::Item* item = dw::FindViewItem(s, id);
+            if (!item) continue;
+            auto view = dw::ReadView(*item);
+            if (!view) continue;
+            change(*view);
+            dw::WriteView(*item, *view);
+        }
     });
 }
 

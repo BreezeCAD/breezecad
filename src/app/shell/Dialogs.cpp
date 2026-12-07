@@ -901,28 +901,10 @@ void DrawModuleSettings(AppContext& app, float width) {
     ImGui::EndChild();
 }
 
-/// The "Мышь" tab: a ready-made set of view gestures, or each one by hand.
-/// "Управление" → "Мышь" → the hot menu: how it is called and its commands.
-void DrawHotMenuSettings(AppContext& app, float width) {
+static void DrawHotMenuCommands(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
     HotMenuSettings& h = app.settings.hotMenu;
-    ImGui::Dummy({0, ui.S(10)});
-    ui::FieldLabel(ui, Tr("Хот-меню"));
-    static constexpr std::array<const char*, 4> triggers{N_("По набору"), N_("ПКМ + движение"), N_("Shift + ЛКМ + движение"), N_("Выключено")};
-    if (const int n = ui::Segmented(ui, "hot-trigger", triggers, h.trigger, 2, width); n != h.trigger) h.trigger = n;
-    {
-        const HotTrigger now = HotMenuTrigger(app.settings);
-        const std::string note = now == HotTrigger::Off ? std::string(Tr("Хот-меню не вызывается движением; удержание ПКМ на месте по-прежнему открывает его."))
-                               : now == HotTrigger::Right ? std::string(Tr("Сейчас: зажмите ПКМ и ведите в сторону — меню появится сразу. Отпустите на команде."))
-                                                          : std::string(Tr("Сейчас: зажмите Shift и ЛКМ и ведите в сторону — меню появится сразу. Отпустите на команде. Щелчок с Shift по-прежнему добавляет к выбору."));
-        ui::FontScope font(ui.fonts.caption);
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        ImGui::TextUnformatted(note.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-    }
     ImGui::Dummy({0, ui.S(6)});
     ui::FieldLabel(ui, Tr("Команды хот-меню"));
     static int env = 1;
@@ -967,6 +949,31 @@ void DrawHotMenuSettings(AppContext& app, float width) {
     if (!own.empty() && ui::SecondaryButton(ui, "##hot-default", Tr("Вернуть набор по умолчанию"), nullptr, {width, ui.S(32)})) own.clear();
 }
 
+/// "Управление" → "Мышь" → the hot menu: how it is called and its commands.
+void DrawHotMenuSettings(AppContext& app, float width) {
+    ui::Ui& ui = app.ui;
+    const ui::ThemeColors& c = ui.C();
+    HotMenuSettings& h = app.settings.hotMenu;
+    ImGui::Dummy({0, ui.S(10)});
+    ui::FieldLabel(ui, Tr("Хот-меню"));
+    static constexpr std::array<const char*, 4> triggers{N_("По набору"), N_("ПКМ + движение"), N_("Shift + ЛКМ + движение"), N_("Выключено")};
+    if (const int n = ui::Segmented(ui, "hot-trigger", triggers, h.trigger, 2, width); n != h.trigger) h.trigger = n;
+    {
+        const HotTrigger now = HotMenuTrigger(app.settings);
+        const std::string note = now == HotTrigger::Off ? std::string(Tr("Хот-меню не вызывается движением; удержание ПКМ на месте по-прежнему открывает его."))
+                               : now == HotTrigger::Right ? std::string(Tr("Сейчас: зажмите ПКМ и ведите в сторону — меню появится сразу. Отпустите на команде."))
+                                                          : std::string(Tr("Сейчас: зажмите Shift и ЛКМ и ведите в сторону — меню появится сразу. Отпустите на команде. Щелчок с Shift по-прежнему добавляет к выбору."));
+        ui::FontScope font(ui.fonts.caption);
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextUnformatted(note.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
+    DrawHotMenuCommands(app, width);
+}
+
+/// The "Мышь" tab: a ready-made set of view gestures, or each one by hand.
 void DrawMouseSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();

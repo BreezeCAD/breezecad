@@ -133,6 +133,30 @@ void DrawBackgroundMenu(AppContext& app) {
     ImGui::EndPopup();
 }
 
+struct MassPropertyValues {
+    std::string unit;
+    std::string mass;
+    std::string volume;
+    std::string area;
+    std::array<std::string, 3> centre;
+    std::array<std::string, 3> size;
+};
+
+MassPropertyValues FormatMassProperties(const kernel::MassProperties& props, const UnitSystem& units, const Material* material) {
+    std::string mass = "\xE2\x80\x94";   // em dash: no density known
+    if (material) {
+        const double grams = props.volume / 1000.0 * material->density;   // mm^3 -> cm^3
+        mass = grams >= 1000.0 ? Trf("{} кг", FormatGrouped(grams / 1000.0, 3)) : Trf("{} г", FormatGrouped(grams, 2));
+    }
+    const double k = units.ToDisplay(1.0, Quantity::Length);   // display units per mm
+    const auto length = [&](double mm) { return FormatValue(mm, Quantity::Length, units, 3); };
+    const Vec3 size = props.bounds.max - props.bounds.min;
+    return {UnitLabel(Quantity::Length, units), std::move(mass),
+            FormatGrouped(props.volume * k * k * k, 2), FormatGrouped(props.area * k * k, 2),
+            {length(props.centre.x), length(props.centre.y), length(props.centre.z)},
+            {length(size.x), length(size.y), length(size.z)}};
+}
+
 /// The "МЦХ" window: mass from the part's material, volume, area, centre of
 /// mass and overall size. Picking a material here sets the part's material.
 void DrawMassProperties(AppContext& app) {
@@ -151,10 +175,6 @@ void DrawMassProperties(AppContext& app) {
         ImGui::EndPopup();
         return;
     }
-    const UnitSystem& units = s->doc.units;
-    const std::string unit = UnitLabel(Quantity::Length, units);
-    const double k = units.ToDisplay(1.0, Quantity::Length);   // display units per mm
-
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Tr("Массово-центровочные характеристики"));
@@ -179,12 +199,8 @@ void DrawMassProperties(AppContext& app) {
     ImGui::Dummy({0, ui.S(6)});
 
     const Material* material = FindMaterial(s->doc.info.material);
-    std::string mass = "\xE2\x80\x94";   // em dash: no density known
-    if (material) {
-        const double grams = props->volume / 1000.0 * material->density;   // mm^3 -> cm^3
-        mass = grams >= 1000.0 ? Trf("{} кг", FormatGrouped(grams / 1000.0, 3)) : Trf("{} г", FormatGrouped(grams, 2));
-    }
-    ValueRow(ui, Tr("Масса"), mass);
+    const MassPropertyValues values = FormatMassProperties(*props, s->doc.units, material);
+    ValueRow(ui, Tr("Масса"), values.mass);
     if (!material) {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
@@ -193,26 +209,24 @@ void DrawMassProperties(AppContext& app) {
         ImGui::PopStyleColor();
     }
     ui::Divider(ui, c.dividerSoft);
-    ValueRow(ui, Tr("Объём"), FormatGrouped(props->volume * k * k * k, 2) + " " + unit + "\xC2\xB3");
-    ValueRow(ui, Tr("Площадь поверхности"), FormatGrouped(props->area * k * k, 2) + " " + unit + "\xC2\xB2");
+    ValueRow(ui, Tr("Объём"), values.volume + " " + values.unit + "\xC2\xB3");
+    ValueRow(ui, Tr("Площадь поверхности"), values.area + " " + values.unit + "\xC2\xB2");
     ui::Divider(ui, c.dividerSoft);
-    const auto length = [&](double mm) { return FormatValue(mm, Quantity::Length, units, 3); };
-    ValueRow(ui, Tr("Центр масс X"), length(props->centre.x) + " " + unit);
-    ValueRow(ui, Tr("Центр масс Y"), length(props->centre.y) + " " + unit);
-    ValueRow(ui, Tr("Центр масс Z"), length(props->centre.z) + " " + unit);
+    ValueRow(ui, Tr("Центр масс X"), values.centre[0] + " " + values.unit);
+    ValueRow(ui, Tr("Центр масс Y"), values.centre[1] + " " + values.unit);
+    ValueRow(ui, Tr("Центр масс Z"), values.centre[2] + " " + values.unit);
     ui::Divider(ui, c.dividerSoft);
-    const Vec3 size = props->bounds.max - props->bounds.min;
     ValueRow(ui, Tr("Габариты X \xC3\x97 Y \xC3\x97 Z"),
-             length(size.x) + " \xC3\x97 " + length(size.y) + " \xC3\x97 " + length(size.z) + " " + unit);
+             values.size[0] + " \xC3\x97 " + values.size[1] + " \xC3\x97 " + values.size[2] + " " + values.unit);
 
     ImGui::Dummy({0, ui.S(8)});
     const float bw = (ImGui::GetContentRegionAvail().x - ui.S(8)) / 2;
     if (ui::SecondaryButton(ui, "##mass-copy", Tr("Копировать"), nullptr, {bw, ui.S(36)})) {
         const std::string text = Trf(
             "Материал: {}\nМасса: {}\nОбъём: {} {}3\nПлощадь: {} {}2\nЦентр масс: {}; {}; {} {}\nГабариты: {} x {} x {} {}\n",
-            material ? std::string(Tr(material->name)) : std::string(Tr("не задан")), mass, FormatGrouped(props->volume * k * k * k, 2), unit,
-            FormatGrouped(props->area * k * k, 2), unit, length(props->centre.x), length(props->centre.y),
-            length(props->centre.z), unit, length(size.x), length(size.y), length(size.z), unit);
+            material ? std::string(Tr(material->name)) : std::string(Tr("не задан")), values.mass,
+            values.volume, values.unit, values.area, values.unit, values.centre[0], values.centre[1],
+            values.centre[2], values.unit, values.size[0], values.size[1], values.size[2], values.unit);
         ImGui::SetClipboardText(text.c_str());
         app.notes.Info(Tr("Характеристики скопированы"));
     }

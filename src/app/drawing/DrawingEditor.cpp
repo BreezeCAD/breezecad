@@ -520,15 +520,20 @@ ViewDrag& Drag() {
     return drag;
 }
 
+void SetViewPosition(dw::Sheet& sheet, ObjectId id, Vec2 at) {
+    dw::Item* item = dw::FindViewItem(sheet, id);
+    if (!item) return;
+    if (auto view = dw::ReadView(*item)) {
+        view->at = at;
+        dw::WriteView(*item, *view);
+    }
+}
+
 /// The positions of the dragged views, set without an undo step (one comes on release).
 void PlaceDragged(DrawingState& d, const ViewDrag& drag, Vec2 delta) {
-    dw::Sheet& s = d.Sheet();
+    dw::Sheet& sheet = d.Sheet();
     for (const auto& [id, at] : drag.from)
-        if (dw::Item* item = dw::FindViewItem(s, id))
-            if (auto v = dw::ReadView(*item)) {
-                v->at = at + delta;
-                dw::WriteView(*item, *v);
-            }
+        SetViewPosition(sheet, id, at + delta);
 }
 
 // --- the tree -------------------------------------------------------------------
@@ -857,22 +862,20 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     }
     if (drag.view && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (drag.moved) {
-            // One undo step for the whole move: back where they were, then the change.
+            // On release, onSheet holds the last drag preview. Restore the original
+            // positions before Change takes the undo snapshot.
             std::vector<std::pair<ObjectId, Vec2>> to;
             for (const auto& [id, at] : drag.from)
-                for (const dw::View& v : dw::ViewsOf(d.Sheet()))
+                for (const dw::View& v : onSheet)
                     if (v.id == id) to.push_back({id, v.at});
             PlaceDragged(d, drag, {0, 0});
-            const ObjectId sheetId = d.Sheet().id;
+            const ObjectId sheetId = sheet.id;
             d.Change(Tr("Сдвинуть вид"), [&](dw::Drawing& dr) {
-                for (dw::Sheet& s : dr.sheets)
-                    if (s.id == sheetId)
-                        for (const auto& [id, at] : to)
-                            if (dw::Item* item = dw::FindViewItem(s, id))
-                                if (auto v = dw::ReadView(*item)) {
-                                    v->at = at;
-                                    dw::WriteView(*item, *v);
-                                }
+                for (dw::Sheet& s : dr.sheets) {
+                    if (s.id != sheetId) continue;
+                    for (const auto& [id, at] : to)
+                        SetViewPosition(s, id, at);
+                }
             });
         }
         drag = {};

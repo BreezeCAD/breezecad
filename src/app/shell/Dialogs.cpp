@@ -1108,6 +1108,36 @@ void DrawSketchSettings(AppContext& app, float width) {
     note(Tr("Как в Inventor: в новом эскизе сразу есть точка начала координат детали, связанная с ней."));
 }
 
+void ExportSettingsFile(AppContext& app) {
+    const std::string title = Tr("Настройки BreezeCAD");
+    const auto file = platform::ShowSaveDialog(title, platform::DocumentsDir() / "breezecad-settings.json",
+                                               {{title, "*.json"}}, ".json");
+    if (!file) return;
+    if (app.settings.Export(*file, Version()) && platform::FileWritten(*file))
+        app.notes.Success(Tr("Настройки сохранены в файл"));
+    else
+        app.notes.Error(Tr("Не удалось записать файл в выбранную папку"));
+}
+
+void ImportSettingsFile(AppContext& app) {
+    const std::string title = Tr("Настройки BreezeCAD");
+    const auto file = platform::ShowOpenDialog(title, {{title, "*.json"}}, {});
+    if (!file) return;
+    Expected<Settings> got = Settings::Import(*file, app.settings);
+    if (!got) {
+        app.notes.Error(Tr(got.GetError().message));
+        return;
+    }
+
+    app.settings = std::move(*got);
+    app.actions.ResetChords();
+    for (const auto& [id, chord] : app.settings.shortcuts)
+        app.actions.SetChord(id, ActionRegistry::ParseChord(chord));
+    if (const std::string problem = ApplyLanguage(app.settings); !problem.empty()) app.notes.Error(Tr(problem));
+    app.settings.Save(platform::ConfigDir() / "settings.json");
+    app.notes.Success(Tr("Настройки загружены"));
+}
+
 void DrawGeneralSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     DrawLanguageSettings(app, width);
@@ -1142,29 +1172,11 @@ void DrawGeneralSettings(AppContext& app, float width) {
     ImGui::Dummy({0, ui.S(10)});
     ui::FieldLabel(ui, Tr("Перенос настроек"));
     const float half = (width - ui.S(8)) / 2;
-    if (ui::SecondaryButton(ui, "##export-settings", Tr("Сохранить в файл…"), nullptr, {half, ui.S(32)})) {
-        if (const auto file = platform::ShowSaveDialog(Tr("Настройки BreezeCAD"), platform::DocumentsDir() / "breezecad-settings.json",
-                                                       {{Tr("Настройки BreezeCAD"), "*.json"}}, ".json")) {
-            if (app.settings.Export(*file, Version()) && platform::FileWritten(*file)) app.notes.Success(Tr("Настройки сохранены в файл"));
-            else app.notes.Error(Tr("Не удалось записать файл в выбранную папку"));
-        }
-    }
+    if (ui::SecondaryButton(ui, "##export-settings", Tr("Сохранить в файл…"), nullptr, {half, ui.S(32)}))
+        ExportSettingsFile(app);
     ImGui::SameLine(0, ui.S(8));
-    if (ui::SecondaryButton(ui, "##import-settings", Tr("Загрузить из файла…"), nullptr, {half, ui.S(32)})) {
-        if (const auto file = platform::ShowOpenDialog(Tr("Настройки BreezeCAD"), {{Tr("Настройки BreezeCAD"), "*.json"}}, {})) {
-            if (Expected<Settings> got = Settings::Import(*file, app.settings); !got) {
-                app.notes.Error(Tr(got.GetError().message));
-            } else {
-                app.settings = std::move(*got);
-                // What is applied once rather than read every frame.
-                app.actions.ResetChords();
-                for (const auto& [id, chord] : app.settings.shortcuts) app.actions.SetChord(id, ActionRegistry::ParseChord(chord));
-                if (const std::string problem = ApplyLanguage(app.settings); !problem.empty()) app.notes.Error(Tr(problem));
-                app.settings.Save(platform::ConfigDir() / "settings.json");
-                app.notes.Success(Tr("Настройки загружены"));
-            }
-        }
-    }
+    if (ui::SecondaryButton(ui, "##import-settings", Tr("Загрузить из файла…"), nullptr, {half, ui.S(32)}))
+        ImportSettingsFile(app);
     {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(ui.C().textMuted));

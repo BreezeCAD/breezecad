@@ -910,13 +910,14 @@ void SketchEditor::HandleText(AppContext& app, Session& session, const SketchVie
         }
         return;
     }
-    // Dragging: the box from the press to the cursor.
-    const Vec2 a = *myTextPress, b = mySnap.pos;
-    const bool dragged = (view.ToScreen(a).x - view.ToScreen(b).x) * (view.ToScreen(a).x - view.ToScreen(b).x) +
-                             (view.ToScreen(a).y - view.ToScreen(b).y) * (view.ToScreen(a).y - view.ToScreen(b).y) >
-                         36.0f;
+    const Vec2 press = *myTextPress, cursor = mySnap.pos;
+    const ImVec2 pressPx = view.ToScreen(press), cursorPx = view.ToScreen(cursor);
+    const float dx = pressPx.x - cursorPx.x, dy = pressPx.y - cursorPx.y;
+    const bool dragged = dx * dx + dy * dy > 36.0f;
+    Vec2 lo = press, hi;
     if (dragged) {
-        const Vec2 lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
+        lo = {std::min(press.x, cursor.x), std::min(press.y, cursor.y)};
+        hi = {std::max(press.x, cursor.x), std::max(press.y, cursor.y)};
         const Vec2 corners[4] = {lo, {hi.x, lo.y}, hi, {lo.x, hi.y}};
         for (int i = 0; i < 4; ++i) DrawSketchSegment(app.ui, dl, view, corners[i], corners[(i + 1) % 4], c.accent, 1.0f, true);
     }
@@ -926,11 +927,7 @@ void SketchEditor::HandleText(AppContext& app, Session& session, const SketchVie
         app.notes.Info(Tr("Введите текст и высоту"));
         return;
     }
-    Vec2 lo = a, hi;
-    if (dragged) {
-        lo = {std::min(a.x, b.x), std::min(a.y, b.y)};
-        hi = {std::max(a.x, b.x), std::max(a.y, b.y)};
-    } else {
+    if (!dragged) {
         const Vec2 size = kernel::TextExtent(format);   // a click: the box just holds the text
         hi = lo + Vec2{std::max(size.x, *height), std::max(size.y, *height)};
     }

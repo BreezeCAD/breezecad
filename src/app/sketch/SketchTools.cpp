@@ -695,14 +695,14 @@ void SketchEditor::HandleOffset(AppContext& app, Session& session, const SketchV
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ui::ThemeColors& c = app.ui.C();
     // First the contour: a click on one of its curves.
-    if (myOffsetCurve && !sketch::ChainOf(f->sketch, myOffsetCurve)) myOffsetCurve = {};
-    if (!myOffsetCurve) {
+    const auto chain = myOffsetCurve ? sketch::ChainOf(f->sketch, myOffsetCurve) : std::nullopt;
+    if (!chain) {
+        myOffsetCurve = {};
         if (!myHover || !IsAnyCurve(myHover.kind) || !sketch::ChainOf(f->sketch, myHover.id)) return;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) myOffsetCurve = myHover.id;
         return;
     }
     // Then the side: the copy follows the cursor.
-    const std::optional<sketch::Chain> chain = sketch::ChainOf(f->sketch, myOffsetCurve);
     for (const auto& poly : sketch::OffsetPreview(f->sketch, *chain, 0.0)) {   // the chosen contour, highlighted
         for (std::size_t i = 0; i + 1 < poly.size(); ++i) DrawSketchSegment(app.ui, dl, view, poly[i], poly[i + 1], c.sketchHover, 3.0f, false);
     }

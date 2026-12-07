@@ -444,6 +444,11 @@ struct Viewport::Impl {
     };
     std::vector<Shown> shown;
 
+    const Shown* FindShownBody(ObjectId body) const {
+        const auto found = std::ranges::find(shown, body, &Shown::body);
+        return found == shown.end() ? nullptr : &*found;
+    }
+
     /// Faces of different bodies that lie in one plane (bodies touching,
     /// overlapping, flush) have the same depth: the depth test picks between
     /// them pixel by pixel by rounding, and the two colours or pictures break
@@ -514,18 +519,17 @@ struct Viewport::Impl {
         context->ClearSelected(false);
         dirty = true;
         if (original.active) return;
-        for (const SelectedFace& f : selectedFaces)
-            for (const auto& s : shown) {
-                if (s.body != f.body) continue;
-                const std::optional<TopoDS_Face> face = kernel::occt::ResolveAnyFace(s.shape->Shape(), f.face);
-                if (!face) break;
-                Handle(SelectMgr_EntityOwner) owner = FaceOwner(s.shape, *face);
-                if (const auto it = textured.find(s.shape.get()); owner.IsNull() && it != textured.end())
-                    for (const auto& obj : it->second)   // a face with a picture: on its skin
-                        if (owner.IsNull()) owner = FaceOwner(obj, *face);
-                if (!owner.IsNull() && !owner->IsSelected()) context->AddOrRemoveSelected(owner, false);
-                break;
-            }
+        for (const SelectedFace& f : selectedFaces) {
+            const Shown* s = FindShownBody(f.body);
+            if (!s) continue;
+            const std::optional<TopoDS_Face> face = kernel::occt::ResolveAnyFace(s->shape->Shape(), f.face);
+            if (!face) continue;
+            Handle(SelectMgr_EntityOwner) owner = FaceOwner(s->shape, *face);
+            if (const auto it = textured.find(s->shape.get()); owner.IsNull() && it != textured.end())
+                for (const auto& obj : it->second)   // a face with a picture: on its skin
+                    if (owner.IsNull()) owner = FaceOwner(obj, *face);
+            if (!owner.IsNull() && !owner->IsSelected()) context->AddOrRemoveSelected(owner, false);
+        }
     }
 
     Handle(Graphic3d_ClipPlane) section;        ///< null: no section
@@ -1223,26 +1227,22 @@ void Viewport::SetQuality(int level) {
 }
 
 bool Viewport::SameFace(ObjectId body, const doc::FaceReference& a, const doc::FaceReference& b) const {
-    for (const auto& s : myImpl->shown) {
-        if (s.body != body) continue;
-        const auto fa = kernel::occt::ResolveAnyFace(s.shape->Shape(), a);
-        const auto fb = kernel::occt::ResolveAnyFace(s.shape->Shape(), b);
-        return fa && fb && fa->IsSame(*fb);
-    }
-    return false;
+    const auto* s = myImpl->FindShownBody(body);
+    if (!s) return false;
+    const auto fa = kernel::occt::ResolveAnyFace(s->shape->Shape(), a);
+    const auto fb = kernel::occt::ResolveAnyFace(s->shape->Shape(), b);
+    return fa && fb && fa->IsSame(*fb);
 }
 
 std::optional<Frame> Viewport::PlaneOfFace(const SelectedFace& chosen) const {
-    for (const auto& s : myImpl->shown) {
-        if (s.body != chosen.body) continue;
-        const auto face = kernel::occt::ResolveAnyFace(s.shape->Shape(), chosen.face);
-        if (!face) return std::nullopt;
-        std::optional<Frame> frame = PlanarFaceFrame(*face);
-        // The side the face was chosen from (the same rule as a click in PickPlane).
-        if (frame && chosen.face.IsSet() && frame->normal.Dot(chosen.face.normal) < 0) frame->normal = -frame->normal;
-        return frame;
-    }
-    return std::nullopt;
+    const auto* s = myImpl->FindShownBody(chosen.body);
+    if (!s) return std::nullopt;
+    const auto face = kernel::occt::ResolveAnyFace(s->shape->Shape(), chosen.face);
+    if (!face) return std::nullopt;
+    std::optional<Frame> frame = PlanarFaceFrame(*face);
+    // The side the face was chosen from (the same rule as a click in PickPlane).
+    if (frame && chosen.face.IsSet() && frame->normal.Dot(chosen.face.normal) < 0) frame->normal = -frame->normal;
+    return frame;
 }
 
 void Viewport::SetBackgroundPicture(int width, int height, std::span<const std::uint8_t> rgba) {

@@ -215,17 +215,22 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
 
     // Position: the part's origin in the assembly.
     ui::FieldLabel(ui, Tr("Положение начала детали, мм"));
+    Vec3& origin = c.placement.translation;
+    double* const coordinates[] = {&origin.x, &origin.y, &origin.z};
     for (int i = 0; i < 3; ++i) {
-        double& value = i == 0 ? c.placement.translation.x : i == 1 ? c.placement.translation.y : c.placement.translation.z;
-        if (!field("pos", i, FormatNumber(value, 3))) continue;
+        double& coordinate = *coordinates[i];
+        if (!field("pos", i, FormatNumber(coordinate, 3))) continue;
         bool ok = false;
-        const double v = ParseLength(app.shell.edit.text, ok);
-        if (!ok) app.notes.Error(Tr("Не число"));
-        else if (!refused()) {
-            st.Checkpoint(N_("Перемещение компонента"));
-            value = v;
-            st.assembly.Touch();
+        const double newCoordinate = ParseLength(app.shell.edit.text, ok);
+        if (!ok) {
+            app.notes.Error(Tr("Не число"));
+            continue;
         }
+        if (refused()) continue;
+
+        st.Checkpoint(N_("Перемещение компонента"));
+        coordinate = newCoordinate;
+        st.assembly.Touch();
     }
     ImGui::Dummy({0, ui.S(10)});
 

@@ -1527,16 +1527,8 @@ void Viewport::ZoomAt(double factor, Vec2 pixel) {
     SetCamera({c.eye + shift, c.center + shift, c.up, c.scale});
 }
 
-CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, double margin, double aspect) const {
-    const Impl& m = *myImpl;
-    Box3 box = extra;
-    if (m.bounds) {
-        box.Include(m.bounds->min);
-        box.Include(m.bounds->max);
-    }
-    // Empty part: frame the origin planes the UI draws (40 mm half-size at
-    // least, see PlaneHalfSize in the viewport panel) with a little air.
-    if (box.IsEmpty()) box = {{-45, -45, -45}, {45, 45, 45}};
+namespace {
+CameraState FitCameraToBounds(const Box3& box, Vec3 direction, Vec3 up, double margin, double aspect) {
     const Vec3 lo = box.min, hi = box.max;
     const Vec3 center = (lo + hi) * 0.5;
     const Vec3 dir = direction.Normalized();
@@ -1550,10 +1542,24 @@ CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, doub
         w = std::max(w, std::abs(d.Dot(right)) * 2);
         h = std::max(h, std::abs(d.Dot(trueUp)) * 2);
     }
-    if (aspect <= 0) aspect = m.width / m.height;
     const double scale = std::max({h, w / aspect, 1.0}) * margin;
     const double distance = (hi - lo).Length() * 2 + 100;
     return {center - dir * distance, center, trueUp, scale};
+}
+} // namespace
+
+CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, double margin, double aspect) const {
+    const Impl& m = *myImpl;
+    Box3 box = extra;
+    if (m.bounds) {
+        box.Include(m.bounds->min);
+        box.Include(m.bounds->max);
+    }
+    // Empty part: frame the origin planes the UI draws (40 mm half-size at
+    // least, see PlaneHalfSize in the viewport panel) with a little air.
+    if (box.IsEmpty()) box = {{-45, -45, -45}, {45, 45, 45}};
+    if (aspect <= 0) aspect = m.width / m.height;
+    return FitCameraToBounds(box, direction, up, margin, aspect);
 }
 
 Box3 Viewport::ModelBounds() const {

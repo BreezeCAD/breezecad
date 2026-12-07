@@ -1170,6 +1170,31 @@ void ShowPreview(AppContext& app, AssemblyState& st) {
     creating.preview = id;
 }
 
+// As Inventor: a constraint that contradicts those already there (or
+// repeats them) is not taken silently — its failure would spread to the
+// others of the same parts. The panel says so; «Всё равно применить» keeps it.
+bool ExplainConstraintConflict(AssemblyState& st) {
+    auto& creating = st.creating;
+    const assembly::Constraint* c = st.assembly.FindConstraint(creating.preview);
+    if (!c) return false;
+    const bool failed = c->state == assembly::ConstraintState::Failed;
+    if (!failed && c->state != assembly::ConstraintState::Redundant) return false;
+
+    std::string others;
+    int count = 0;
+    for (const assembly::Constraint& o : st.assembly.constraints) {
+        if (o.id == c->id || o.Inactive() || assembly::IsTransmission(o.type)) continue;
+        const auto on = [&o](ObjectId k) { return o.first.component == k || o.second.component == k; };
+        if (!(on(c->first.component) || on(c->second.component))) continue;
+        if (count++ < 3) others += (others.empty() ? "" : ", ") + o.name;
+    }
+    if (count > 3) others += ", …";
+    creating.conflict = failed ? (others.empty() ? Tr("Зависимость не выполняется: детали нельзя поставить так, как она требует")
+                                                 : Trf("Зависимость противоречит уже наложенным: {}", others))
+                               : Tr("Зависимость лишняя: повторяет то, что уже задают другие");
+    return true;
+}
+
 } // namespace
 
 bool ApplyConstraint(AppContext& app, Session& session, bool close) {
@@ -1177,28 +1202,7 @@ bool ApplyConstraint(AppContext& app, Session& session, bool close) {
     AssemblyState& st = *session.assembly;
     auto& creating = st.creating;
     if (!creating.active || !creating.preview) return false;
-    // As Inventor: a constraint that contradicts those already there (or
-    // repeats them) is not taken silently — its failure would spread to the
-    // others of the same parts. The panel says so; «Всё равно применить» keeps it.
-    if (!creating.force)
-        if (const assembly::Constraint* c = st.assembly.FindConstraint(creating.preview)) {
-            const bool failed = c->state == assembly::ConstraintState::Failed;
-            if (failed || c->state == assembly::ConstraintState::Redundant) {
-                std::string others;
-                int count = 0;
-                for (const assembly::Constraint& o : st.assembly.constraints) {
-                    if (o.id == c->id || o.Inactive() || assembly::IsTransmission(o.type)) continue;
-                    const auto on = [&o](ObjectId k) { return o.first.component == k || o.second.component == k; };
-                    if (!(on(c->first.component) || on(c->second.component))) continue;
-                    if (count++ < 3) others += (others.empty() ? "" : ", ") + o.name;
-                }
-                if (count > 3) others += ", …";
-                creating.conflict = failed ? (others.empty() ? Tr("Зависимость не выполняется: детали нельзя поставить так, как она требует")
-                                                             : Trf("Зависимость противоречит уже наложенным: {}", others))
-                                           : Tr("Зависимость лишняя: повторяет то, что уже задают другие");
-                return false;
-            }
-        }
+    if (!creating.force && ExplainConstraintConflict(st)) return false;
     // Kept as it is now; the next one of the same kind is ready, as in Inventor.
     const assembly::Constraint keep = creating.constraint;
     const bool redefining = creating.redefine.IsValid();

@@ -78,44 +78,69 @@
 
 [BreezeActivity](../../resources/android/java/io/github/mikeverx/breezecad/BreezeActivity.java) отмечает запуск процесса, а нативный цикл обновляет его состояние и пульс. [Watchdog](../../resources/android/java/io/github/mikeverx/breezecad/Watchdog.java) не считает само исчезновение PID доказательством падения: нужен отчёт этого запуска из [CrashGuard](../../src/app/CrashGuard.cpp) или подтверждение Android 11 и новее. [CrashActivity](../../resources/android/java/io/github/mikeverx/breezecad/CrashActivity.java) открывает конкретный отчёт, связанный с уведомлением. Состояние «приложение было на переднем плане» и причина завершения проверяются отдельно.
 
-## Воспроизведение графа
+## Локальная проверка границ модулей (R03)
 
-На базе: 501 отслеживаемый файл исходников под `src/`, 973 прямые межмодульные директивы, 32 уникальные пары. Запустить из корня нужного снимка:
+Из корня рабочей копии выполнить:
 
 ```bash
-git rev-parse HEAD
-git grep -n -A3 'target_link_libraries' -- 'src/*/CMakeLists.txt'
-python3 - <<'PY'
-from collections import Counter
-import os, re, subprocess
-
-extensions = {'.c', '.cc', '.cpp', '.h', '.hpp', '.mm', '.m', '.swift', '.java'}
-files = {
-    os.fsdecode(p)
-    for p in subprocess.check_output(['git', 'ls-files', '-z', 'src']).split(b'\0')
-    if p and os.path.splitext(os.fsdecode(p))[1] in extensions
-}
-pattern = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
-edges = Counter()
-for source in sorted(files):
-    owner = source.split('/')[1]
-    with open(source, encoding='utf-8', errors='replace') as stream:
-        for header in pattern.findall(stream.read()):
-            for root in (os.path.dirname(source), 'src'):
-                target = os.path.normpath(os.path.join(root, header))
-                if target not in files:
-                    continue
-                dependency = target.split('/')[1]
-                if owner != dependency:
-                    edges[owner, dependency] += 1
-                break
-print(f'{len(files)} исходников, {sum(edges.values())} включений, {len(edges)} пар')
-for (owner, dependency), count in sorted(edges.items()):
-    print(f'{owner} → {dependency}: {count}')
-PY
+python3 scripts/dev/check-include-graph.py
 ```
 
-Метод проверяет только строковые `#include "…"`, разрешимые относительно файла или `src/`. Условные ветки не вычисляются; макросные включения, `<…>`, генерация, фактическое разрешение CMake и граф линковщика вне охвата. При сомнении проверять конкретный пресет и `compile_commands.json`.
+Нужны Git и Python 3.9+. Команда выводит измеренный граф и проверяет два
+инварианта. По таблице целей CMake, `core`, `sketch`, `sheetmetal` и
+`document` образуют нижнюю группу. Для них проверяется отсутствие прямых
+включений из `src/ui/` и `src/app/`. По всему измеренному графу проверяется
+отсутствие межмодульных циклов. Обнаруженное нарушение даёт код 1 и
+указывает файл и строку. Число рёбер и остальные пары могут меняться.
+
+Для сверки с исходной таблицей целей можно вывести объявления без сборки
+командой `git grep -n -A3 'target_link_libraries' -- 'src/*/CMakeLists.txt'`.
+В графе включений модуль определяется по первому каталогу после `src/`
+в найденном пути заголовка. Рецепт ищет `#include "…"` в отслеживаемых
+файлах, сначала относительно файла, затем относительно `src/`. Он
+учитывает и условные ветки, поскольку читает исходный текст. Макросы,
+угловые скобки, генерируемые файлы, пути поиска компилятора и линковка
+вне охвата.
+
+### Повтор на проверенной базе
+
+На Refact `026f854295acdead8e7692ee4dda5f20fb200f6a` результат был
+501 исходник, 978 межмодульных включений, 32 пары, код 0.
+Из корня рабочей копии с проверкой можно повторить штатный прогон и два
+контроля на чистом снимке. Изменения делаются только во временной копии.
+
+```bash
+(
+    set -euo pipefail
+    check="$PWD/scripts/dev/check-include-graph.py"
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    git clone --quiet --shared --no-checkout . "$tmp"
+    cd "$tmp"
+    git checkout --quiet --detach 026f854295acdead8e7692ee4dda5f20fb200f6a
+    python3 "$check"
+
+    expect_failure() {
+        local output status=0
+        output=$(python3 "$check" 2>&1 >/dev/null) || status=$?
+        test "$status" -eq 1 || return 1
+        printf '%s\n' "$output"
+    }
+
+    # Запрещённое ребро без цикла.
+    printf '#include "ui/Theme.h"\n' > src/sheetmetal/Dxf.h
+    boundary=$(expect_failure)
+    test "$boundary" = 'src/sheetmetal/Dxf.h:1: sheetmetal → ui (src/ui/Theme.h)'
+    printf '%s\n' "$boundary"
+    git restore src/sheetmetal/Dxf.h
+
+    # Обратное ребро замыкает существующее sketch → core.
+    printf '#include "sketch/Sketch.h"\n' > src/core/Color.h
+    cycle=$(expect_failure)
+    printf '%s\n' "$cycle" | grep -Ex 'Цикл: (core → sketch → core|sketch → core → sketch)'
+    printf '%s\n' "$cycle" | grep -Fx 'src/core/Color.h:1: core → sketch'
+)
+```
 
 ## Правило сопровождения
 

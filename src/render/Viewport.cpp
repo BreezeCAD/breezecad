@@ -472,6 +472,8 @@ struct Viewport::Impl {
     std::vector<Shown> spare;
     static constexpr std::size_t kSpare = 4;
     std::vector<ObjectId> hiddenBodies;   ///< left out of `shown` (SetHiddenBodies)
+    void SyncBodies(const std::vector<kernel::Body>& bodies);
+
     /// Cosmetic threads and the like: drawn, never picked.
     std::vector<Handle(AIS_Shape)> decorations;
     void SyncDecorations(const kernel::Model::Impl::Decorations& shapes);
@@ -1048,58 +1050,62 @@ void Viewport::Impl::SyncDecorations(const kernel::Model::Impl::Decorations& sha
         if (!d.IsNull()) context->Remove(d, false);
 }
 
+void Viewport::Impl::SyncBodies(const std::vector<kernel::Body>& bodies) {
+    // A body whose shape did not change keeps its presentation: meshing and
+    // the selection structures are the costly part, and most edits (a
+    // sketch, a later operation) leave most bodies as they were.
+    std::vector<Shown> previous = std::move(shown);
+    shown.clear();
+    for (const kernel::Body& body : bodies) {
+        if (std::find(hiddenBodies.begin(), hiddenBodies.end(), body.id) != hiddenBodies.end()) continue;
+        const auto same = std::find_if(previous.begin(), previous.end(), [&](const Shown& s) {
+            return !s.shape.IsNull() && s.body == body.id && s.shape->Shape().IsEqual(body.shape);
+        });
+        if (same != previous.end()) {
+            shown.push_back(*same);
+            same->shape.Nullify();   // taken: not removed below
+            continue;
+        }
+        const auto kept = std::find_if(spare.begin(), spare.end(), [&](const Shown& s) {
+            return s.body == body.id && s.shape->Shape().IsEqual(body.shape);
+        });
+        if (kept != spare.end()) {
+            ApplyLook(*kept);
+            context->Display(kept->shape, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+            shown.push_back(*kept);
+            spare.erase(kept);
+            continue;
+        }
+        const Meshed meshed = MeshForDisplay(body.shape, quality);
+        if (meshed == Meshed::Failed) log::Error("Body {} could not be meshed: shown as edges", body.name);
+        else if (meshed != Meshed::AsAsked) log::Warn("Body {} meshed coarser than asked: finer meshing failed", body.name);
+        Handle(AIS_ColoredShape) ais = new BodyShape(body.shape);
+        const Shown fresh{body.id, ais, nextDepthBias};
+        nextDepthBias = (nextDepthBias + 1) % kDepthBiasClasses;
+        ApplyLook(fresh);
+        if (meshed == Meshed::Coarser || meshed == Meshed::Coarsest) SetMeshPrecisionFor(ais->Attributes(), quality, meshed);
+        context->Display(ais, meshed == Meshed::Failed ? AIS_WireFrame : AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+        shown.push_back(fresh);
+    }
+    for (const auto& s : previous) {
+        if (s.shape.IsNull()) continue;
+        ClearTextured(s.shape.get());
+        context->Erase(s.shape, false);
+        spare.push_back(s);
+    }
+    while (spare.size() > kSpare) {
+        context->Remove(spare.front().shape, false);
+        spare.erase(spare.begin());
+    }
+}
+
 void Viewport::Sync(const kernel::Model& model) {
     Impl& m = *myImpl;
     if (&model == m.syncedModel && model.Revision() == m.syncedRevision) return;
     m.syncedModel = &model;
     m.syncedRevision = model.Revision();
 
-    // A body whose shape did not change keeps its presentation: meshing and
-    // the selection structures are the costly part, and most edits (a
-    // sketch, a later operation) leave most bodies as they were.
-    std::vector<Impl::Shown> previous = std::move(m.shown);
-    m.shown.clear();
-    for (const kernel::Body& body : model.GetImpl().bodies) {
-        if (std::find(m.hiddenBodies.begin(), m.hiddenBodies.end(), body.id) != m.hiddenBodies.end()) continue;
-        const auto same = std::find_if(previous.begin(), previous.end(), [&](const Impl::Shown& s) {
-            return !s.shape.IsNull() && s.body == body.id && s.shape->Shape().IsEqual(body.shape);
-        });
-        if (same != previous.end()) {
-            m.shown.push_back(*same);
-            same->shape.Nullify();   // taken: not removed below
-            continue;
-        }
-        const auto kept = std::find_if(m.spare.begin(), m.spare.end(), [&](const Impl::Shown& s) {
-            return s.body == body.id && s.shape->Shape().IsEqual(body.shape);
-        });
-        if (kept != m.spare.end()) {
-            m.ApplyLook(*kept);
-            m.context->Display(kept->shape, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
-            m.shown.push_back(*kept);
-            m.spare.erase(kept);
-            continue;
-        }
-        const Meshed meshed = MeshForDisplay(body.shape, m.quality);
-        if (meshed == Meshed::Failed) log::Error("Body {} could not be meshed: shown as edges", body.name);
-        else if (meshed != Meshed::AsAsked) log::Warn("Body {} meshed coarser than asked: finer meshing failed", body.name);
-        Handle(AIS_ColoredShape) ais = new BodyShape(body.shape);
-        const Impl::Shown fresh{body.id, ais, m.nextDepthBias};
-        m.nextDepthBias = (m.nextDepthBias + 1) % Impl::kDepthBiasClasses;
-        m.ApplyLook(fresh);
-        if (meshed == Meshed::Coarser || meshed == Meshed::Coarsest) SetMeshPrecisionFor(ais->Attributes(), m.quality, meshed);
-        m.context->Display(ais, meshed == Meshed::Failed ? AIS_WireFrame : AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
-        m.shown.push_back(fresh);
-    }
-    for (const auto& s : previous) {
-        if (s.shape.IsNull()) continue;
-        m.ClearTextured(s.shape.get());
-        m.context->Erase(s.shape, false);
-        m.spare.push_back(s);
-    }
-    while (m.spare.size() > Impl::kSpare) {
-        m.context->Remove(m.spare.front().shape, false);
-        m.spare.erase(m.spare.begin());
-    }
+    m.SyncBodies(model.GetImpl().bodies);
     m.SyncDecorations(model.GetImpl().DecorationsForDisplay());
     m.ActivateShown();
     // Picked entities belonged to the old shapes.

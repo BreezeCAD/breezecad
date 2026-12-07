@@ -1141,13 +1141,11 @@ void SketchEditor::HandleMotion(AppContext& app, Session& session, const SketchV
 
     // The selection follows the cursor (patterns: every copy is shown).
     std::vector<sketch::Motion> previews;
-    if (const auto motion = PendingMotion(session.doc.units, true)) previews.push_back(*motion);
-    if (myTool == SketchTool::PatternRect || myTool == SketchTool::PatternCircular) previews = PatternMotions(session.doc.units);
-    if (myTool == SketchTool::Scale && !myClicks.empty())
-        if (const Expected<double> k = EvaluateExpression(myOptions.factor, Quantity::Scalar, session.doc.units,
-                                                          [](std::string_view) { return std::optional<NamedValue>{}; });
-            k && *k > 0)
-            previews.clear();   // the scaled shape is shown below
+    if (myTool == SketchTool::PatternRect || myTool == SketchTool::PatternCircular) {
+        previews = PatternMotions(session.doc.units);
+    } else if (myTool != SketchTool::Scale) {
+        if (const auto motion = PendingMotion(session.doc.units, true)) previews.push_back(*motion);
+    }
     for (const sketch::Motion& m : previews) {
         const sketch::Motion* motion = &m;
         if (mySelection.empty()) break;

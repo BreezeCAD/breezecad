@@ -2133,6 +2133,11 @@ void DrawDialogs(AppContext& app) {
         if (!s) {
             finish(true);
         } else {
+            const auto closeTab = [&] {
+                app.autosave.Discard(*s);
+                app.workspace.Close(index);
+                finish(true);
+            };
             {
                 ui::FontScope font(ui.fonts.title);
                 ImGui::TextUnformatted(Tr("Сохранить изменения?"));
@@ -2164,19 +2169,14 @@ void DrawDialogs(AppContext& app) {
                 } else
 #endif
                 if (app.workspace.Save(*s, false, app.notes, app.settings)) {
-                    app.autosave.Discard(*s);
-                    app.workspace.Close(index);
-                    finish(true);
+                    closeTab();
                 } else {
                     finish(false);
                 }
             }
             ImGui::SameLine(0, ui.S(8));
-            if (ui::SecondaryButton(ui, "##discard", Tr("Не сохранять"), nullptr, {bw, ui.S(36)})) {
-                app.autosave.Discard(*s);
-                app.workspace.Close(index);
-                finish(true);
-            }
+            if (ui::SecondaryButton(ui, "##discard", Tr("Не сохранять"), nullptr, {bw, ui.S(36)}))
+                closeTab();
             ImGui::SameLine(0, ui.S(8));
             if (ui::SecondaryButton(ui, "##cancel", Tr("Отмена"), "Esc", {bw, ui.S(36)}) || ImGui::IsKeyPressed(ImGuiKey_Escape))
                 finish(false);

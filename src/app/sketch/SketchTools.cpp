@@ -1365,33 +1365,37 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
                 break;
             }
             if (IsSlot(mode)) {
-                std::vector<Vec2> pts;
-                for (const PointRef& c : myClicks) pts.push_back(c.pos);
-                const auto plan = PlanSlot(mode, pts, TypedValue(myOptions.width, Quantity::Length, d.units).value_or(0.0));
-                if (!plan) return refuse(Tr("Паз не получится: проверьте точки и ширину"));
-                sketch::SlotIds slot;
-                if (plan->arc) {
-                    const bool byCentre = mode == RectangleMode::SlotArcCentre;
-                    const ObjectId o = byCentre ? Resolve(d, sk, myClicks[0]) : sk.AddPoint(ids, plan->o);
-                    PointRef startRef = myClicks[byCentre ? 1 : 0], endRef = myClicks[byCentre ? 2 : 1];
-                    if (plan->swapped) std::swap(startRef, endRef);
-                    startRef.pos = plan->s;
-                    endRef.pos = plan->e;
-                    if (byCentre && !plan->swapped) endRef.id = {};   // the end is put onto the radius
-                    slot = sketch::AddArcSlot(sk, ids, o, Resolve(d, sk, startRef), Resolve(d, sk, endRef), plan->width);
-                } else {
+                const auto buildSlot = [&](const SlotPlan& plan) {
+                    if (plan.arc) {
+                        const bool byCentre = mode == RectangleMode::SlotArcCentre;
+                        const ObjectId o = byCentre ? Resolve(d, sk, myClicks[0]) : sk.AddPoint(ids, plan.o);
+                        PointRef startRef = myClicks[byCentre ? 1 : 0], endRef = myClicks[byCentre ? 2 : 1];
+                        if (plan.swapped) std::swap(startRef, endRef);
+                        startRef.pos = plan.s;
+                        endRef.pos = plan.e;
+                        if (byCentre && !plan.swapped) endRef.id = {};   // the end is put onto the radius
+                        return sketch::AddArcSlot(sk, ids, o, Resolve(d, sk, startRef), Resolve(d, sk, endRef), plan.width);
+                    }
+
                     ObjectId c1, c2;
                     if (mode == RectangleMode::SlotCentres) {
                         c1 = Resolve(d, sk, myClicks[0]);
                         c2 = Resolve(d, sk, myClicks[1]);
                     } else {
-                        c1 = sk.AddPoint(ids, plan->c1);
-                        c2 = sk.AddPoint(ids, plan->c2);
+                        c1 = sk.AddPoint(ids, plan.c1);
+                        c2 = sk.AddPoint(ids, plan.c2);
                     }
-                    slot = sketch::AddStraightSlot(sk, ids, c1, c2, plan->width);
+                    const sketch::SlotIds slot = sketch::AddStraightSlot(sk, ids, c1, c2, plan.width);
                     if (mode == RectangleMode::SlotCentre)
                         sk.AddConstraint(ids, Make(ConstraintType::Midpoint, Resolve(d, sk, myClicks[0]), slot.axis));
-                }
+                    return slot;
+                };
+
+                std::vector<Vec2> pts;
+                for (const PointRef& c : myClicks) pts.push_back(c.pos);
+                const auto plan = PlanSlot(mode, pts, TypedValue(myOptions.width, Quantity::Length, d.units).value_or(0.0));
+                if (!plan) return refuse(Tr("Паз не получится: проверьте точки и ширину"));
+                const sketch::SlotIds slot = buildSlot(*plan);
                 dims.push_back({Make(ConstraintType::Diameter, slot.cap), myOptions.width, {}});
                 label = Tr("Паз");
                 break;

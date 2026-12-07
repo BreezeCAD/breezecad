@@ -108,6 +108,86 @@ void ComponentText(AppContext& app, AssemblyState& st, Component& c, const char*
     ImGui::Dummy({0, ui.S(8)});
 }
 
+void DrawComponentPlacement(AppContext& app, AssemblyState& st, Component& c, float width) {
+    ui::Ui& ui = app.ui;
+
+    // Typed position and turn: refused for a part that cannot move.
+    const auto refused = [&] {
+        if (c.follower) {
+            app.notes.Info(Tr("Деталь нарисована по другим деталям сборки и стоит на месте — двигайте те, по которым она построена"));
+            return true;
+        }
+        if (c.grounded) {
+            app.notes.Info(Tr("Компонент закреплён — сначала освободите его"));
+            return true;
+        }
+        return false;
+    };
+    const float third = (width - ui.S(8)) / 3;
+    const char* axes[] = {"X", "Y", "Z"};
+    // One of three fields in a row; true with the text committed in it.
+    const auto field = [&](const char* kind, int i, const std::string& shown) {
+        if (i > 0) ImGui::SameLine(0, ui.S(4));
+        ImGui::BeginGroup();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRect(p, {p.x + third, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
+        const std::string id = std::format("##c-{}{}", kind, i);
+        const bool done = ui::CommitInput(ui, id.c_str(), shown, app.shell.edit, third, true, axes[i]);
+        ImGui::EndGroup();
+        return done;
+    };
+
+    // Position: the part's origin in the assembly.
+    ui::FieldLabel(ui, Tr("Положение начала детали, мм"));
+    Vec3& origin = c.placement.translation;
+    double* const coordinates[] = {&origin.x, &origin.y, &origin.z};
+    for (int i = 0; i < 3; ++i) {
+        double& coordinate = *coordinates[i];
+        if (!field("pos", i, FormatNumber(coordinate, 3))) continue;
+        bool ok = false;
+        const double newCoordinate = ParseLength(app.shell.edit.text, ok);
+        if (!ok) {
+            app.notes.Error(Tr("Не число"));
+            continue;
+        }
+        if (refused()) continue;
+
+        st.Checkpoint(N_("Перемещение компонента"));
+        coordinate = newCoordinate;
+        st.assembly.Touch();
+    }
+    ImGui::Dummy({0, ui.S(10)});
+
+    // Turn: about the assembly's X, then Y, then Z, around the part's origin
+    // (the point above), as Inventor and KOMPAS show it.
+    ui::FieldLabel(ui, Tr("Поворот вокруг осей сборки, °"));
+    {
+        constexpr double Vec3::* axisAngles[] = {&Vec3::x, &Vec3::y, &Vec3::z};
+        const Vec3 radians = c.placement.rotation.AnglesXYZ();
+        UnitSystem units;
+        units.angle = AngleUnit::Degree;
+        for (int i = 0; i < 3; ++i) {
+            const auto axisAngle = axisAngles[i];
+            const double degrees = radians.*axisAngle * 180.0 / kPi;
+            if (!field("rot", i, FormatNumber(std::abs(degrees) < 5e-7 ? 0.0 : degrees, 3))) continue;
+
+            const Expected<double> enteredRadians = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
+            if (!enteredRadians) {
+                app.notes.Error(Tr("Не число"));
+                continue;
+            }
+            if (refused()) continue;
+
+            Vec3 nextRadians = radians;
+            nextRadians.*axisAngle = *enteredRadians;
+            st.Checkpoint(N_("Поворот компонента"));
+            c.placement.rotation = Rotation::FromAnglesXYZ(nextRadians);
+            st.assembly.Touch();
+        }
+    }
+    ImGui::Dummy({0, ui.S(6)});
+}
+
 void DrawComponentProperties(AppContext& app, Session& session, Component& c, float width) {
     ui::Ui& ui = app.ui;
     AssemblyState& st = *session.assembly;
@@ -187,81 +267,7 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
         ImGui::Dummy({0, ui.S(10)});
     }
 
-    // Typed position and turn: refused for a part that cannot move.
-    const auto refused = [&] {
-        if (c.follower) {
-            app.notes.Info(Tr("Деталь нарисована по другим деталям сборки и стоит на месте — двигайте те, по которым она построена"));
-            return true;
-        }
-        if (c.grounded) {
-            app.notes.Info(Tr("Компонент закреплён — сначала освободите его"));
-            return true;
-        }
-        return false;
-    };
-    const float third = (width - ui.S(8)) / 3;
-    const char* axes[] = {"X", "Y", "Z"};
-    // One of three fields in a row; true with the text committed in it.
-    const auto field = [&](const char* kind, int i, const std::string& shown) {
-        if (i > 0) ImGui::SameLine(0, ui.S(4));
-        ImGui::BeginGroup();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRect(p, {p.x + third, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
-        const std::string id = std::format("##c-{}{}", kind, i);
-        const bool done = ui::CommitInput(ui, id.c_str(), shown, app.shell.edit, third, true, axes[i]);
-        ImGui::EndGroup();
-        return done;
-    };
-
-    // Position: the part's origin in the assembly.
-    ui::FieldLabel(ui, Tr("Положение начала детали, мм"));
-    Vec3& origin = c.placement.translation;
-    double* const coordinates[] = {&origin.x, &origin.y, &origin.z};
-    for (int i = 0; i < 3; ++i) {
-        double& coordinate = *coordinates[i];
-        if (!field("pos", i, FormatNumber(coordinate, 3))) continue;
-        bool ok = false;
-        const double newCoordinate = ParseLength(app.shell.edit.text, ok);
-        if (!ok) {
-            app.notes.Error(Tr("Не число"));
-            continue;
-        }
-        if (refused()) continue;
-
-        st.Checkpoint(N_("Перемещение компонента"));
-        coordinate = newCoordinate;
-        st.assembly.Touch();
-    }
-    ImGui::Dummy({0, ui.S(10)});
-
-    // Turn: about the assembly's X, then Y, then Z, around the part's origin
-    // (the point above), as Inventor and KOMPAS show it.
-    ui::FieldLabel(ui, Tr("Поворот вокруг осей сборки, °"));
-    {
-        constexpr double Vec3::* axisAngles[] = {&Vec3::x, &Vec3::y, &Vec3::z};
-        const Vec3 radians = c.placement.rotation.AnglesXYZ();
-        UnitSystem units;
-        units.angle = AngleUnit::Degree;
-        for (int i = 0; i < 3; ++i) {
-            const auto axisAngle = axisAngles[i];
-            const double degrees = radians.*axisAngle * 180.0 / kPi;
-            if (!field("rot", i, FormatNumber(std::abs(degrees) < 5e-7 ? 0.0 : degrees, 3))) continue;
-
-            const Expected<double> enteredRadians = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
-            if (!enteredRadians) {
-                app.notes.Error(Tr("Не число"));
-                continue;
-            }
-            if (refused()) continue;
-
-            Vec3 nextRadians = radians;
-            nextRadians.*axisAngle = *enteredRadians;
-            st.Checkpoint(N_("Поворот компонента"));
-            c.placement.rotation = Rotation::FromAnglesXYZ(nextRadians);
-            st.assembly.Touch();
-        }
-    }
-    ImGui::Dummy({0, ui.S(6)});
+    DrawComponentPlacement(app, st, c, width);
     {
         const float bw = (width - ui.S(8)) / 3;
         const struct {

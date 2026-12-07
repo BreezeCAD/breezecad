@@ -1313,6 +1313,35 @@ SketchEditor::CircleBuild SketchEditor::AddCircleOrEllipse(doc::Document& d, ske
     return {circle};
 }
 
+std::optional<ObjectId> SketchEditor::AddArc(doc::Document& d, sketch::Sketch& sk, ArcMode mode,
+                                             std::span<const PointRef> clicks, double sweep) {
+    IdGenerator& ids = d.Ids();
+    Vec2 c;
+    PointRef startRef, endRef;
+    if (mode == ArcMode::ThreePoints) {
+        // Start, end, then a point the arc passes through.
+        const auto through = sketch::CircleThroughPoints(clicks[0].pos, clicks[1].pos, clicks[2].pos);
+        if (!through) return std::nullopt;
+        c = through->centre;
+        startRef = clicks[0];
+        endRef = clicks[1];
+        if (!ArcContains(c, startRef.pos, endRef.pos, clicks[2].pos)) std::swap(startRef, endRef);
+    } else {
+        c = clicks[0].pos;
+        const double r = (clicks[1].pos - c).Length();
+        startRef = clicks[1];
+        endRef = clicks[2];
+        if (!endRef.id) endRef.pos = c + (endRef.pos - c).Normalized() * r;
+        // Sketch arcs run counter-clockwise: an arc drawn the other
+        // way round (the cursor went clockwise) has its ends swapped.
+        if (sweep < 0) std::swap(startRef, endRef);
+    }
+    const ObjectId centre = mode == ArcMode::ThreePoints ? sk.AddPoint(ids, c) : Resolve(d, sk, clicks[0]);
+    const ObjectId s = Resolve(d, sk, startRef);
+    const ObjectId e = Resolve(d, sk, endRef);
+    return sk.AddArc(ids, centre, s, e);
+}
+
 void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Snap& snap) {
     doc::SketchFeature* f = Active(session);
     doc::Document& d = session.doc;
@@ -1474,33 +1503,11 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
             break;
         }
         case SketchTool::Arc: {
-            Vec2 c;
-            PointRef startRef, endRef;
-            if (myOptions.arc == ArcMode::ThreePoints) {
-                // Start, end, then a point the arc passes through.
-                const auto through = sketch::CircleThroughPoints(myClicks[0].pos, myClicks[1].pos, myClicks[2].pos);
-                if (!through) return refuse(Tr("Три точки на одной прямой — дуга через них не проходит"));
-                c = through->centre;
-                startRef = myClicks[0];
-                endRef = myClicks[1];
-                if (!ArcContains(c, startRef.pos, endRef.pos, myClicks[2].pos)) std::swap(startRef, endRef);
-            } else {
-                c = myClicks[0].pos;
-                const double r = (myClicks[1].pos - c).Length();
-                startRef = myClicks[1];
-                endRef = myClicks[2];
-                if (!endRef.id) endRef.pos = c + (endRef.pos - c).Normalized() * r;
-                // Sketch arcs run counter-clockwise: an arc drawn the other
-                // way round (the cursor went clockwise) has its ends swapped.
-                if (myArcSweep < 0) std::swap(startRef, endRef);
-            }
-            const ObjectId centre = myOptions.arc == ArcMode::ThreePoints ? sk.AddPoint(ids, c) : Resolve(d, sk, myClicks[0]);
-            const ObjectId s = Resolve(d, sk, startRef);
-            const ObjectId e = Resolve(d, sk, endRef);
-            const ObjectId arc = sk.AddArc(ids, centre, s, e);
+            const auto arc = AddArc(d, sk, myOptions.arc, myClicks, myArcSweep);
+            if (!arc) return refuse(Tr("Три точки на одной прямой — дуга через них не проходит"));
             if (myOptions.arc == ArcMode::CentreEnds) {
-                dims.push_back({Make(ConstraintType::Diameter, arc), myOptions.size, {}});
-                dims.push_back({Make(ConstraintType::ArcAngle, arc), myOptions.arcAngle, {}});
+                dims.push_back({Make(ConstraintType::Diameter, *arc), myOptions.size, {}});
+                dims.push_back({Make(ConstraintType::ArcAngle, *arc), myOptions.arcAngle, {}});
             }
             break;
         }

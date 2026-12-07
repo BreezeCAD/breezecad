@@ -188,10 +188,40 @@ void DrawComponentPlacement(AppContext& app, AssemblyState& st, Component& c, fl
     ImGui::Dummy({0, ui.S(6)});
 }
 
+void DrawComponentSpecification(AppContext& app, AssemblyState& st, Component& c, float width) {
+    ui::Ui& ui = app.ui;
+    const doc::Document* part = st.geometry.PartOf(c.id);
+
+    ComponentText(app, st, c, Tr("Позиция в спецификации"), "##c-position", &assembly::ComponentProperties::position,
+                  std::string{}, width);
+    ComponentText(app, st, c, Tr("Обозначение"), "##c-designation", &assembly::ComponentProperties::designation,
+                  part ? part->info.designation : std::string{}, width);
+    ComponentText(app, st, c, Tr("Наименование"), "##c-pname", &assembly::ComponentProperties::name,
+                  part ? part->info.name : std::string{}, width);
+    ComponentText(app, st, c, Tr("Материал"), "##c-material", &assembly::ComponentProperties::material,
+                  part ? part->info.material : std::string{}, width);
+    ComponentText(app, st, c, Tr("Примечание"), "##c-note", &assembly::ComponentProperties::note, std::string{}, width);
+    ui::FieldLabel(ui, Tr("Количество"));
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
+        if (ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true)) {
+            const int q = std::atoi(app.shell.edit.text.c_str());
+            if (q >= 1) {
+                st.Checkpoint(N_("Свойства компонента"));
+                c.properties.quantity = q;
+                st.assembly.Touch();
+            } else {
+                app.notes.Error(Tr("Количество — целое число от 1"));
+            }
+        }
+        ImGui::Dummy({0, ui.S(12)});
+    }
+}
+
 void DrawComponentProperties(AppContext& app, Session& session, Component& c, float width) {
     ui::Ui& ui = app.ui;
     AssemblyState& st = *session.assembly;
-    const doc::Document* part = st.geometry.PartOf(c.id);
 
     ui::FieldLabel(ui, Tr("Имя в дереве"));
     {
@@ -220,31 +250,7 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
         ImGui::Dummy({0, ui.S(8)});
     }
 
-    ComponentText(app, st, c, Tr("Позиция в спецификации"), "##c-position", &assembly::ComponentProperties::position,
-                  std::string{}, width);
-    ComponentText(app, st, c, Tr("Обозначение"), "##c-designation", &assembly::ComponentProperties::designation,
-                  part ? part->info.designation : std::string{}, width);
-    ComponentText(app, st, c, Tr("Наименование"), "##c-pname", &assembly::ComponentProperties::name,
-                  part ? part->info.name : std::string{}, width);
-    ComponentText(app, st, c, Tr("Материал"), "##c-material", &assembly::ComponentProperties::material,
-                  part ? part->info.material : std::string{}, width);
-    ComponentText(app, st, c, Tr("Примечание"), "##c-note", &assembly::ComponentProperties::note, std::string{}, width);
-    ui::FieldLabel(ui, Tr("Количество"));
-    {
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
-        if (ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true)) {
-            const int q = std::atoi(app.shell.edit.text.c_str());
-            if (q >= 1) {
-                st.Checkpoint(N_("Свойства компонента"));
-                c.properties.quantity = q;
-                st.assembly.Touch();
-            } else {
-                app.notes.Error(Tr("Количество — целое число от 1"));
-            }
-        }
-        ImGui::Dummy({0, ui.S(12)});
-    }
+    DrawComponentSpecification(app, st, c, width);
 
     // Grounded or free, before the position it decides about: a button
     // with a lock that shows which it is (a pale segmented switch was missed).

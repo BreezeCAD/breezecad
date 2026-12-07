@@ -554,6 +554,47 @@ void PlaceDragged(DrawingState& d, const ViewDrag& drag, Vec2 delta) {
         SetViewPosition(sheet, id, at + delta);
 }
 
+void BeginViewDrag(ViewDrag& drag, const std::vector<dw::View>& onSheet, ObjectId id, Vec2 at) {
+    const auto v = std::find_if(onSheet.begin(), onSheet.end(), [id](const dw::View& x) { return x.id == id; });
+    drag.view  = v->id;
+    drag.start = at;
+    // A view in projection moves along its link with the main one only (ГОСТ 2.305).
+    if (v->parent) {
+        drag.lockX = v->direction == dw::ViewDirection::Top || v->direction == dw::ViewDirection::Bottom;
+        drag.lockY = !drag.lockX;
+    }
+    for (const dw::View& x : onSheet)
+        if (x.id == v->id || (!v->parent && x.parent == v->id)) drag.from.push_back({x.id, x.at});
+}
+
+void PreviewViewDrag(DrawingState& d, ViewDrag& drag, Vec2 at) {
+    Vec2 delta = at - drag.start;
+    if (drag.lockX) delta.x = 0;
+    if (drag.lockY) delta.y = 0;
+    if (std::abs(delta.x) + std::abs(delta.y) > 0) drag.moved = true;
+    PlaceDragged(d, drag, delta);
+}
+
+void FinishViewDrag(DrawingState& d, ViewDrag& drag, const std::vector<dw::View>& onSheet) {
+    if (drag.moved) {
+        // onSheet holds the last preview. Restore the original positions before the undo snapshot.
+        std::vector<std::pair<ObjectId, Vec2>> to;
+        for (const auto& [id, at] : drag.from)
+            for (const dw::View& v : onSheet)
+                if (v.id == id) to.push_back({id, v.at});
+        PlaceDragged(d, drag, {0, 0});
+        const ObjectId sheetId = d.Sheet().id;
+        d.Change(Tr("Сдвинуть вид"), [&](dw::Drawing& dr) {
+            for (dw::Sheet& s : dr.sheets) {
+                if (s.id != sheetId) continue;
+                for (const auto& [id, at] : to)
+                    SetViewPosition(s, id, at);
+            }
+        });
+    }
+    drag = {};
+}
+
 // --- the tree -------------------------------------------------------------------
 
 bool TreeRow(ui::Ui& ui, const char* id, const char* icon, const std::string& text, float x, float y, float width, bool selected,
@@ -841,53 +882,23 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
 
     const std::vector<dw::View> onSheet = dw::ViewsOf(sheet);
     ViewDrag& drag = Drag();
-    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    const bool leftClicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (hovered && (leftClicked || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
         const Vec2 at = view.ToSheet(io.MousePos);
         d.selectedView = FindTopViewAt(app, d, onSheet, at);
         drag = {};
-        if (d.selectedView && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            const auto v = std::find_if(onSheet.begin(), onSheet.end(), [&](const dw::View& x) { return x.id == d.selectedView; });
-            drag.view  = v->id;
-            drag.start = at;
-            // A view in projection moves along its link with the main one only (ГОСТ 2.305).
-            if (v->parent) {
-                drag.lockX = v->direction == dw::ViewDirection::Top || v->direction == dw::ViewDirection::Bottom;
-                drag.lockY = !drag.lockX;
-            }
-            for (const dw::View& x : onSheet)
-                if (x.id == v->id || (!v->parent && x.parent == v->id)) drag.from.push_back({x.id, x.at});
-        }
+        if (d.selectedView && leftClicked)
+            BeginViewDrag(drag, onSheet, d.selectedView, at);
     }
-    if (drag.view && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        Vec2 delta = view.ToSheet(io.MousePos) - drag.start;
-        if (drag.lockX) delta.x = 0;
-        if (drag.lockY) delta.y = 0;
-        if (std::abs(delta.x) + std::abs(delta.y) > 0) drag.moved = true;
-        PlaceDragged(d, drag, delta);
-    } else if (ImGui::IsItemActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+    const bool canvasActive = ImGui::IsItemActive();
+    if (drag.view && canvasActive && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        PreviewViewDrag(d, drag, view.ToSheet(io.MousePos));
+    } else if (canvasActive && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
         d.center = d.center + Vec2{-io.MouseDelta.x / d.zoom, io.MouseDelta.y / d.zoom};
         view.center = d.center;
     }
-    if (drag.view && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (drag.moved) {
-            // On release, onSheet holds the last drag preview. Restore the original
-            // positions before Change takes the undo snapshot.
-            std::vector<std::pair<ObjectId, Vec2>> to;
-            for (const auto& [id, at] : drag.from)
-                for (const dw::View& v : onSheet)
-                    if (v.id == id) to.push_back({id, v.at});
-            PlaceDragged(d, drag, {0, 0});
-            const ObjectId sheetId = sheet.id;
-            d.Change(Tr("Сдвинуть вид"), [&](dw::Drawing& dr) {
-                for (dw::Sheet& s : dr.sheets) {
-                    if (s.id != sheetId) continue;
-                    for (const auto& [id, at] : to)
-                        SetViewPosition(s, id, at);
-                }
-            });
-        }
-        drag = {};
-    }
+    if (drag.view && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        FinishViewDrag(d, drag, onSheet);
     // Right click on a view (not a drag of the sheet): its menu.
     if (hovered && d.selectedView && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
         ImGui::GetMouseDragDelta(ImGuiMouseButton_Right).x == 0 && ImGui::GetMouseDragDelta(ImGuiMouseButton_Right).y == 0)

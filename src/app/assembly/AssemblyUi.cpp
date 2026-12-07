@@ -238,21 +238,27 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
     // (the point above), as Inventor and KOMPAS show it.
     ui::FieldLabel(ui, Tr("Поворот вокруг осей сборки, °"));
     {
-        const Vec3 angles = c.placement.rotation.AnglesXYZ();
+        constexpr double Vec3::* axisAngles[] = {&Vec3::x, &Vec3::y, &Vec3::z};
+        const Vec3 radians = c.placement.rotation.AnglesXYZ();
+        UnitSystem units;
+        units.angle = AngleUnit::Degree;
         for (int i = 0; i < 3; ++i) {
-            const double a = (i == 0 ? angles.x : i == 1 ? angles.y : angles.z) * 180.0 / kPi;
-            if (!field("rot", i, FormatNumber(std::abs(a) < 5e-7 ? 0.0 : a, 3))) continue;
-            UnitSystem units;
-            units.angle = AngleUnit::Degree;
-            const Expected<double> v = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
-            if (!v) app.notes.Error(Tr("Не число"));
-            else if (!refused()) {
-                Vec3 next = angles;
-                (i == 0 ? next.x : i == 1 ? next.y : next.z) = *v;
-                st.Checkpoint(N_("Поворот компонента"));
-                c.placement.rotation = Rotation::FromAnglesXYZ(next);
-                st.assembly.Touch();
+            const auto axisAngle = axisAngles[i];
+            const double degrees = radians.*axisAngle * 180.0 / kPi;
+            if (!field("rot", i, FormatNumber(std::abs(degrees) < 5e-7 ? 0.0 : degrees, 3))) continue;
+
+            const Expected<double> enteredRadians = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
+            if (!enteredRadians) {
+                app.notes.Error(Tr("Не число"));
+                continue;
             }
+            if (refused()) continue;
+
+            Vec3 nextRadians = radians;
+            nextRadians.*axisAngle = *enteredRadians;
+            st.Checkpoint(N_("Поворот компонента"));
+            c.placement.rotation = Rotation::FromAnglesXYZ(nextRadians);
+            st.assembly.Touch();
         }
     }
     ImGui::Dummy({0, ui.S(6)});

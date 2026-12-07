@@ -106,10 +106,19 @@ void InstallStandardPack(AppContext& app, std::optional<std::filesystem::path> f
     // Copied, but another pack has its kinds or standards: LoadStandardPacks said which.
 }
 
-void OpenDropped(AppContext& app, const std::filesystem::path& file) {
+namespace {
+
+std::u8string LowerExtension(const std::filesystem::path& file) {
     std::u8string ext = file.extension().u8string();
     for (char8_t& ch : ext)
         if (ch >= u8'A' && ch <= u8'Z') ch = static_cast<char8_t>(ch - u8'A' + u8'a');
+    return ext;
+}
+
+} // namespace
+
+void OpenDropped(AppContext& app, const std::filesystem::path& file) {
+    const std::u8string ext = LowerExtension(file);
     if (ext == u8".bzmod" || ext == u8".zip") InstallModule(app, file);
     else if (ext == u8".bzp") OpenProject(app, file);
     else if (ext == u8".bzlib") InstallStandardPack(app, file);
@@ -134,7 +143,7 @@ void OpenDocument(AppContext& app, std::optional<std::filesystem::path> file) {
                                         folder);
         if (!file) return;
     }
-    if (std::u8string ext = file->extension().u8string(); ext == u8".bzp" || ext == u8".BZP") {
+    if (LowerExtension(*file) == u8".bzp") {
         OpenProject(app, *file);
         return;
     }

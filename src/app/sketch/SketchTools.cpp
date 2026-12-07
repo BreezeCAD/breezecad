@@ -1033,7 +1033,8 @@ void SketchEditor::ApplyMotion(AppContext& app, Session& session, const sketch::
         app.notes.Info(Tr("Среди выбранного нет того, что можно сдвинуть (начало координат и проекции стоят на месте)"));
         return;
     }
-    const Vec2 expected = motion.Apply(f->sketch.PositionOf(moved.front()));
+    const ObjectId referencePoint = moved.front();
+    const Vec2 requestedPosition = motion.Apply(f->sketch.PositionOf(referencePoint));
     sketch::Sketch trial = f->sketch;
     const bool copying = myTool == SketchTool::Copy;
     if (copying) sketch::CopyEntities(trial, session.doc.Ids(), chosen, motion);
@@ -1042,10 +1043,14 @@ void SketchEditor::ApplyMotion(AppContext& app, Session& session, const sketch::
         app.notes.Error(copying ? Tr("Копия противоречит ограничениям эскиза") : Tr("Выбранное нельзя так сдвинуть: эскиз не решается"));
         return;
     }
-    const Box2 extents = f->sketch.Extents();
-    const double scale = extents.IsEmpty() ? 1.0 : std::max((extents.max - extents.min).Length(), 1.0);
-    if (!copying && (trial.PositionOf(moved.front()) - expected).Length() > 1e-4 * scale)
-        app.notes.Info(Tr("Положение выбранного задано размерами или связями — сдвиг ограничен ими"));
+    if (!copying) {
+        const Box2 originalExtents = f->sketch.Extents();
+        const double scale = originalExtents.IsEmpty() ? 1.0
+            : std::max((originalExtents.max - originalExtents.min).Length(), 1.0);
+        const Vec2 solvedPosition = trial.PositionOf(referencePoint);
+        if ((solvedPosition - requestedPosition).Length() > 1e-4 * scale)
+            app.notes.Info(Tr("Положение выбранного задано размерами или связями — сдвиг ограничен ими"));
+    }
     auto before = f->Clone();
     f->sketch = std::move(trial);
     session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));

@@ -474,6 +474,7 @@ struct Viewport::Impl {
     std::vector<ObjectId> hiddenBodies;   ///< left out of `shown` (SetHiddenBodies)
     /// Cosmetic threads and the like: drawn, never picked.
     std::vector<Handle(AIS_Shape)> decorations;
+    void SyncDecorations(const kernel::Model::Impl::Decorations& shapes);
 
     /// Measuring (see SetMeasuring).
     struct Measuring {
@@ -1021,6 +1022,32 @@ void Viewport::PrepareMeshes(const kernel::Model& model, int quality) {
     for (const kernel::Body& body : model.GetImpl().bodies) MeshForDisplay(body.shape, quality);
 }
 
+void Viewport::Impl::SyncDecorations(const kernel::Model::Impl::Decorations& shapes) {
+    // Decorations (cosmetic threads) that did not change keep theirs.
+    std::vector<Handle(AIS_Shape)> oldDecorations = std::move(decorations);
+    decorations.clear();
+    for (const auto& [id, shape] : shapes) {
+        const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
+                                       [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
+        if (kept != oldDecorations.end()) {
+            Quantity_Color colour;
+            (*kept)->Color(colour);
+            if (!colour.IsEqual(ToQuantity(colors.edges))) (*kept)->SetColor(ToQuantity(colors.edges));   // the theme changed
+            decorations.push_back(*kept);
+            kept->Nullify();
+            continue;
+        }
+        Handle(AIS_Shape) ais = new AIS_Shape(shape);
+        ais->SetColor(ToQuantity(colors.edges));
+        ais->SetWidth(1.4);
+        SetMeshPrecision(ais->Attributes(), quality);
+        context->Display(ais, AIS_WireFrame, -1, false);
+        decorations.push_back(ais);
+    }
+    for (const auto& d : oldDecorations)
+        if (!d.IsNull()) context->Remove(d, false);
+}
+
 void Viewport::Sync(const kernel::Model& model) {
     Impl& m = *myImpl;
     if (&model == m.syncedModel && model.Revision() == m.syncedRevision) return;
@@ -1073,29 +1100,7 @@ void Viewport::Sync(const kernel::Model& model) {
         m.context->Remove(m.spare.front().shape, false);
         m.spare.erase(m.spare.begin());
     }
-    // Decorations (cosmetic threads) that did not change keep theirs.
-    std::vector<Handle(AIS_Shape)> oldDecorations = std::move(m.decorations);
-    m.decorations.clear();
-    for (const auto& [id, shape] : model.GetImpl().DecorationsForDisplay()) {
-        const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
-                                       [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
-        if (kept != oldDecorations.end()) {
-            Quantity_Color colour;
-            (*kept)->Color(colour);
-            if (!colour.IsEqual(ToQuantity(m.colors.edges))) (*kept)->SetColor(ToQuantity(m.colors.edges));   // the theme changed
-            m.decorations.push_back(*kept);
-            kept->Nullify();
-            continue;
-        }
-        Handle(AIS_Shape) ais = new AIS_Shape(shape);
-        ais->SetColor(ToQuantity(m.colors.edges));
-        ais->SetWidth(1.4);
-        SetMeshPrecision(ais->Attributes(), m.quality);
-        m.context->Display(ais, AIS_WireFrame, -1, false);
-        m.decorations.push_back(ais);
-    }
-    for (const auto& d : oldDecorations)
-        if (!d.IsNull()) m.context->Remove(d, false);
+    m.SyncDecorations(model.GetImpl().DecorationsForDisplay());
     m.ActivateShown();
     // Picked entities belonged to the old shapes.
     if (!m.measuring.picked[0].IsNull() || !m.measuring.picked[1].IsNull()) ClearMeasure();

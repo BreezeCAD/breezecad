@@ -1231,44 +1231,44 @@ void CancelConstraint(Session& session) {
 bool TakeConstraintPick(AppContext& app, Session& session, const assembly::GeometryRef& g) {
     AssemblyState& st = *session.assembly;
     auto& creating = st.creating;
-    if (!creating.active || assembly::IsTransmission(creating.constraint.type)) return false;
-    const assembly::ConstraintType type = creating.constraint.type;
-    const assembly::GeometryRef* first = creating.picked >= 1 ? &creating.constraint.first : nullptr;
+    auto& constraint = creating.constraint;
+    const assembly::ConstraintType type = constraint.type;
+    if (!creating.active || assembly::IsTransmission(type)) return false;
+
+    const int required = PicksNeeded(type);
+    const assembly::GeometryRef* first = creating.picked >= 1 ? &constraint.first : nullptr;
     if (const char* why = Unfit(type, g, first, creating.picked)) {
         app.notes.Info(Tr(why));
         return true;
     }
-    // All picked already: a new pick replaces the last one (a better face for the same constraint).
-    if (creating.picked >= PicksNeeded(type)) {
+
+    // Once all supports are chosen, a click replaces the last one. Check it again
+    // for that slot, and restore the old preview if it does not fit there.
+    if (creating.picked >= required) {
         DropPreview(st);
-        creating.picked = PicksNeeded(type) - 1;
-        if (const char* why = Unfit(type, g, &creating.constraint.first, creating.picked)) {
+        creating.picked = required - 1;
+        if (const char* why = Unfit(type, g, &constraint.first, creating.picked)) {
             app.notes.Info(Tr(why));
             ShowPreview(app, st);
-            creating.picked = PicksNeeded(type);
+            creating.picked = required;
             return true;
         }
     }
-    if (creating.picked == 1 && first->component == g.component) {
+    if (creating.picked == 1 && constraint.first.component == g.component) {
         app.notes.Info(Tr("Вторую выберите на другом компоненте"));
         return true;
     }
+
     if (creating.picked == 0) {
-        creating.constraint.first = g;
-        creating.picked = 1;
-        return true;
-    }
-    if (creating.picked == 1) {
-        creating.constraint.second = g;
-        if (type == assembly::ConstraintType::Symmetry) {
-            creating.picked = 2;   // the plane of symmetry next
-            return true;
-        }
+        constraint.first = g;
+    } else if (creating.picked == 1) {
+        constraint.second = g;
     } else {
-        creating.constraint.third = g;
+        constraint.third = g;
     }
-    creating.picked = PicksNeeded(type);
-    ShowPreview(app, st);
+
+    ++creating.picked;
+    if (creating.picked == required) ShowPreview(app, st);
     return true;
 }
 

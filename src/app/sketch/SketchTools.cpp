@@ -461,7 +461,7 @@ bool SketchEditor::ApplyTypedSizes(const UnitSystem& units, Vec2& pos) const {
             return true;
         }
         case SketchTool::Rectangle: {
-            const auto w = length(myOptions.width), h = length(myOptions.height);
+            const auto width = length(myOptions.width), height = length(myOptions.height);
             if (myOptions.rectangle == RectangleMode::Polygon) {
                 const auto size = length(myOptions.size);
                 if (step != 1 || !size) return false;
@@ -469,23 +469,24 @@ bool SketchEditor::ApplyTypedSizes(const UnitSystem& units, Vec2& pos) const {
                 return true;
             }
             if (IsSlot(myOptions.rectangle) || myOptions.rectangle == RectangleMode::ThreePointsCentre) return false;
+            const std::size_t nextClick = step + 1;
             if (myOptions.rectangle == RectangleMode::ThreePoints) {
-                if (step == 1 && w) {
-                    pos = first + Direction(first, pos) * *w;
+                if (nextClick == 2 && width) {
+                    pos = first + Direction(first, pos) * *width;
                     return true;
                 }
-                if (step == 2 && h) {
+                if (nextClick == 3 && height) {
                     const Vec2 side = last - first;
                     const Vec2 normal = Vec2{-side.y, side.x}.Normalized();
-                    pos = last + normal * (*h * Sign((pos - last).Dot(normal)));
+                    pos = last + normal * (*height * Sign((pos - last).Dot(normal)));
                     return true;
                 }
                 return false;
             }
-            if (step != 1 || (!w && !h)) return false;
-            const double factor = myOptions.rectangle == RectangleMode::Centre ? 0.5 : 1.0;
-            if (w) pos.x = first.x + Sign(pos.x - first.x) * *w * factor;
-            if (h) pos.y = first.y + Sign(pos.y - first.y) * *h * factor;
+            if (nextClick != 2 || (!width && !height)) return false;
+            const double cornerScale = myOptions.rectangle == RectangleMode::Centre ? 0.5 : 1.0;
+            if (width) pos.x = first.x + Sign(pos.x - first.x) * *width * cornerScale;
+            if (height) pos.y = first.y + Sign(pos.y - first.y) * *height * cornerScale;
             return true;
         }
         case SketchTool::Circle:

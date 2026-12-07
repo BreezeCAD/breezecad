@@ -1114,16 +1114,8 @@ void DropPreview(AssemblyState& st) {
     st.creating.preview = {};
 }
 
-/// All picked: the constraint goes into the assembly at once, so the parts
-/// move and the direction and gap can be judged and tuned before it is kept.
-/// Called again after each change of the options: the same trial, updated.
-void ShowPreview(AppContext& app, AssemblyState& st) {
+void ShowExistingPreview(AssemblyState& st, assembly::Constraint& made) {
     auto& creating = st.creating;
-    creating.conflict.clear();   // changed: to be judged again
-    creating.force = false;
-    assembly::Constraint made = creating.constraint;
-    if (assembly::IsJoint(made.type)) assembly::FitJoint(st.assembly, made);
-    if (assembly::IsTransmission(made.type)) assembly::FitTransmission(st.assembly, made);
     if (creating.preview) {
         if (assembly::Constraint* shown = st.assembly.FindConstraint(creating.preview)) {
             made.id = shown->id;
@@ -1134,31 +1126,44 @@ void ShowPreview(AppContext& app, AssemblyState& st) {
         }
         return;
     }
-    if (creating.redefine) {
-        if (assembly::Constraint* old = st.assembly.FindConstraint(creating.redefine)) {
-            st.Checkpoint(N_("Переопределение зависимости"));
-            const ObjectId id = old->id;
-            const std::string name = old->type == made.type ? old->name : std::string{};
-            made.id = id;
-            made.name = !name.empty() ? name : old->name;
-            made.suppressed = old->suppressed;
-            *old = made;
-            if (name.empty()) {
-                // A new type: a name like the others of it ("Симметрия:2").
-                const std::string base = std::string(assembly::ConstraintTitle(made.type));
-                for (int n = 1;; ++n) {
-                    const std::string candidate = std::format("{}:{}", base, n);
-                    if (std::none_of(st.assembly.constraints.begin(), st.assembly.constraints.end(),
-                                     [&](const assembly::Constraint& o) { return o.name == candidate; })) {
-                        old->name = candidate;
-                        break;
-                    }
+    if (assembly::Constraint* old = st.assembly.FindConstraint(creating.redefine)) {
+        st.Checkpoint(N_("Переопределение зависимости"));
+        const ObjectId id = old->id;
+        const std::string name = old->type == made.type ? old->name : std::string{};
+        made.id = id;
+        made.name = !name.empty() ? name : old->name;
+        made.suppressed = old->suppressed;
+        *old = made;
+        if (name.empty()) {
+            // A new type: a name like the others of it ("Симметрия:2").
+            const std::string base = std::string(assembly::ConstraintTitle(made.type));
+            for (int n = 1;; ++n) {
+                const std::string candidate = std::format("{}:{}", base, n);
+                if (std::none_of(st.assembly.constraints.begin(), st.assembly.constraints.end(),
+                                 [&](const assembly::Constraint& o) { return o.name == candidate; })) {
+                    old->name = candidate;
+                    break;
                 }
             }
-            st.assembly.Touch();
-            st.selected = id;
-            creating.preview = id;
         }
+        st.assembly.Touch();
+        st.selected = id;
+        creating.preview = id;
+    }
+}
+
+/// All picked: the constraint goes into the assembly at once, so the parts
+/// move and the direction and gap can be judged and tuned before it is kept.
+/// Called again after each change of the options: the same trial, updated.
+void ShowPreview(AppContext& app, AssemblyState& st) {
+    auto& creating = st.creating;
+    creating.conflict.clear();   // changed: to be judged again
+    creating.force = false;
+    assembly::Constraint made = creating.constraint;
+    if (assembly::IsJoint(made.type)) assembly::FitJoint(st.assembly, made);
+    if (assembly::IsTransmission(made.type)) assembly::FitTransmission(st.assembly, made);
+    if (creating.preview || creating.redefine) {
+        ShowExistingPreview(st, made);
         return;
     }
     const auto fixed = [&](ObjectId c) { return st.assembly.IsFixed(c); };

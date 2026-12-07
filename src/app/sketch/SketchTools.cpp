@@ -452,12 +452,13 @@ bool SketchEditor::ApplyTypedSizes(const UnitSystem& units, Vec2& pos) const {
 
     switch (myTool) {
         case SketchTool::Line: {
-            const auto l = length(myOptions.length);
-            const auto a = TypedValue(myOptions.angle, Quantity::Angle, units);
-            if (!l && !a) return false;
-            const Vec2 d = pos - last;
-            const Vec2 dir = a ? Vec2{std::cos(*a), std::sin(*a)} : Direction(last, pos);
-            pos = last + dir * (l ? *l : d.Dot(dir));
+            const auto typedLength = length(myOptions.length);
+            const auto typedAngle = TypedValue(myOptions.angle, Quantity::Angle, units);
+            if (!typedLength && !typedAngle) return false;
+            const Vec2 cursorOffset = pos - last;
+            const Vec2 direction = typedAngle ? Vec2{std::cos(*typedAngle), std::sin(*typedAngle)} : Direction(last, pos);
+            const double signedDistance = typedLength ? *typedLength : cursorOffset.Dot(direction);
+            pos = last + direction * signedDistance;
             return true;
         }
         case SketchTool::Rectangle: {

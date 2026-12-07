@@ -459,6 +459,27 @@ void DeleteView(DrawingState& d, ObjectId id) {
     if (d.selectedView == id) d.selectedView = {};
 }
 
+void ChangeViewScale(DrawingState& d, const dw::View& selected, dw::Scale scale) {
+    const ObjectId main = selected.parent ? selected.parent : selected.id;
+    const ObjectId sheet = d.Sheet().id;
+    d.Change(Tr("Масштаб вида"), [&](dw::Drawing& dr) {
+        for (dw::Sheet& s : dr.sheets) {
+            if (s.id != sheet) continue;
+            std::optional<dw::View> mainView;
+            if (const dw::Item* item = dw::FindViewItem(s, main)) mainView = dw::ReadView(*item);
+            for (dw::Item& item : s.views) {
+                auto view = dw::ReadView(item);
+                if (!view || (view->id != main && view->parent != main)) continue;
+                // Scale projection offsets around the fixed main view.
+                if (mainView && view->id != main)
+                    view->at = mainView->at + (view->at - mainView->at) * (scale.Value() / view->scale.Value());
+                view->scale = scale;
+                dw::WriteView(item, *view);
+            }
+        }
+    });
+}
+
 /// The menu of a view (right click on it or on its row in the tree).
 void ViewMenu(DrawingState& d) {
     if (!ImGui::BeginPopup("##view-menu")) return;
@@ -476,28 +497,10 @@ void ViewMenu(DrawingState& d) {
         ChangeView(d, v.id, Tr("Невидимые линии"), [](dw::View& x) { x.hidden = !x.hidden; });
     if (ImGui::MenuItem(Tr("Осевые линии"), nullptr, v.axes))
         ChangeView(d, v.id, Tr("Осевые линии"), [](dw::View& x) { x.axes = !x.axes; });
-    // The scale goes to the whole group in projection: the main view and the ones with it.
-    const ObjectId main = v.parent ? v.parent : v.id;
     if (ImGui::BeginMenu(Tr("Масштаб"))) {
         for (const dw::Scale& sc : dw::StandardScales()) {
             if (sc.Value() > 20 || sc.Value() < 0.01) continue;   // the usual ones in the menu
-            if (!ImGui::MenuItem(dw::ScaleText(sc).c_str(), nullptr, sc == v.scale)) continue;
-            const ObjectId sheet = d.Sheet().id;
-            d.Change(Tr("Масштаб вида"), [&](dw::Drawing& dr) {
-                for (dw::Sheet& s : dr.sheets) {
-                    if (s.id != sheet) continue;
-                    std::optional<dw::View> head;
-                    if (dw::Item* item = dw::FindViewItem(s, main)) head = dw::ReadView(*item);
-                    for (dw::Item& item : s.views) {
-                        auto x = dw::ReadView(item);
-                        if (!x || (x->id != main && x->parent != main)) continue;
-                        // The ones in projection keep their place from the main view, scaled.
-                        if (head && x->id != main) x->at = head->at + (x->at - head->at) * (sc.Value() / x->scale.Value());
-                        x->scale = sc;
-                        dw::WriteView(item, *x);
-                    }
-                }
-            });
+            if (ImGui::MenuItem(dw::ScaleText(sc).c_str(), nullptr, sc == v.scale)) ChangeViewScale(d, v, sc);
         }
         ImGui::EndMenu();
     }

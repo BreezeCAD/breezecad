@@ -232,6 +232,19 @@ Box2 BoxOfView(AppContext& app, DrawingState& d, const dw::View& v) {
     return b;
 }
 
+// Visiting in draw order keeps projection requests in order; the last hit is on top.
+ObjectId FindTopViewAt(AppContext& app, DrawingState& d,
+                       const std::vector<dw::View>& viewsInDrawOrder, Vec2 sheetPoint) {
+    ObjectId hit{};
+    for (const dw::View& view : viewsInDrawOrder) {
+        const Box2 b = BoxOfView(app, d, view);
+        if (sheetPoint.x >= b.min.x - 2 && sheetPoint.x <= b.max.x + 2 &&
+            sheetPoint.y >= b.min.y - 2 && sheetPoint.y <= b.max.y + 2)
+            hit = view.id;
+    }
+    return hit;
+}
+
 /// A path of a model as the drawing keeps it: relative to a saved drawing, else full.
 std::string ModelPath(const DrawingState& d, const std::filesystem::path& file) {
     if (d.savedAt.empty()) return DrawingState::StoredPath(file);
@@ -826,21 +839,11 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
         view.center = d.center;
     }
 
-    // The view under the cursor: the last drawn on top.
-    std::vector<dw::View> onSheet = dw::ViewsOf(sheet);
-    std::vector<Box2> boxes;
-    for (const dw::View& v : onSheet) boxes.push_back(BoxOfView(app, d, v));
-    const auto viewAt = [&](Vec2 p) -> ObjectId {
-        for (std::size_t i = onSheet.size(); i-- > 0;) {
-            const Box2& b = boxes[i];
-            if (p.x >= b.min.x - 2 && p.x <= b.max.x + 2 && p.y >= b.min.y - 2 && p.y <= b.max.y + 2) return onSheet[i].id;
-        }
-        return {};
-    };
+    const std::vector<dw::View> onSheet = dw::ViewsOf(sheet);
     ViewDrag& drag = Drag();
     if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
         const Vec2 at = view.ToSheet(io.MousePos);
-        d.selectedView = viewAt(at);
+        d.selectedView = FindTopViewAt(app, d, onSheet, at);
         drag = {};
         if (d.selectedView && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             const auto v = std::find_if(onSheet.begin(), onSheet.end(), [&](const dw::View& x) { return x.id == d.selectedView; });

@@ -280,7 +280,13 @@ private:
         ObjectId onCurve2;   ///< a second curve (a point where two curves cross)
     };
     PointRef RefFromSnap(const Snap& snap) const;
-    ObjectId Resolve(doc::Document& doc, sketch::Sketch& sk, const PointRef& ref);
+    static ObjectId Resolve(doc::Document& doc, sketch::Sketch& sk, const PointRef& ref);
+    struct CircleBuild {
+        ObjectId id;
+        const char* error = nullptr;
+    };
+    static CircleBuild AddCircleOrEllipse(doc::Document& doc, sketch::Sketch& sk, CircleMode mode,
+                                         std::span<const PointRef> clicks);
     void FinishDrawingStep(AppContext& app, Session& session, const Snap& snap);
     /// Whether the typed sizes alone make the whole shape (no second click needed).
     bool TypedShapeComplete(const UnitSystem& units) const;

@@ -1283,6 +1283,36 @@ void SketchEditor::HandleMirror(AppContext& app, Session& session, const SketchV
     myMirrorAxisStep = false;
 }
 
+SketchEditor::CircleBuild SketchEditor::AddCircleOrEllipse(doc::Document& d, sketch::Sketch& sk, CircleMode mode,
+                                                          std::span<const PointRef> clicks) {
+    IdGenerator& ids = d.Ids();
+    if (mode == CircleMode::Ellipse) {
+        // Centre, the end of one axis, then how wide the other is.
+        const Vec2 c = clicks[0].pos, m = clicks[1].pos;
+        const Vec2 axis = m - c;
+        if (axis.Length() < 1e-9) return {{}, N_("Ось эллипса нулевой длины")};
+        const Vec2 across = Vec2{-axis.y, axis.x}.Normalized();
+        const double half = std::abs((clicks[2].pos - c).Dot(across));
+        if (half < 1e-9) return {{}, N_("Вторая ось эллипса нулевой длины")};
+        const ObjectId centre = Resolve(d, sk, clicks[0]);
+        const ObjectId major = Resolve(d, sk, clicks[1]);
+        return {sk.AddEllipse(ids, centre, major, sk.AddPoint(ids, c + across * half))};
+    }
+    if (mode == CircleMode::ThreePoints) {
+        const auto through = sketch::CircleThroughPoints(clicks[0].pos, clicks[1].pos, clicks[2].pos);
+        if (!through) return {{}, N_("Три точки на одной прямой — окружность через них не проходит")};
+        const ObjectId circle = sk.AddCircle(ids, sk.AddPoint(ids, through->centre), through->radius);
+        for (const PointRef& click : clicks)
+            if (click.id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, click.id, circle));
+        return {circle};
+    }
+    const ObjectId centre = Resolve(d, sk, clicks[0]);
+    const double r = (clicks[1].pos - clicks[0].pos).Length();
+    const ObjectId circle = sk.AddCircle(ids, centre, r);
+    if (clicks[1].id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, clicks[1].id, circle));
+    return {circle};
+}
+
 void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Snap& snap) {
     doc::SketchFeature* f = Active(session);
     doc::Document& d = session.doc;
@@ -1437,32 +1467,10 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
                 for (std::size_t i = 0; i < 3; ++i) sk.AddConstraint(ids, Make(ConstraintType::Tangent, myClicks[i].onCurve, circle));
                 break;
             }
-            if (myOptions.circle == CircleMode::Ellipse) {
-                // Centre, the end of one axis, then how wide the other is.
-                const Vec2 c = myClicks[0].pos, m = myClicks[1].pos;
-                const Vec2 axis = m - c;
-                if (axis.Length() < 1e-9) return refuse(Tr("Ось эллипса нулевой длины"));
-                const Vec2 across = Vec2{-axis.y, axis.x}.Normalized();
-                const double half = std::abs((myClicks[2].pos - c).Dot(across));
-                if (half < 1e-9) return refuse(Tr("Вторая ось эллипса нулевой длины"));
-                const ObjectId centre = Resolve(d, sk, myClicks[0]);
-                const ObjectId major = Resolve(d, sk, myClicks[1]);
-                sk.AddEllipse(ids, centre, major, sk.AddPoint(ids, c + across * half));
-                break;
-            }
-            if (myOptions.circle == CircleMode::ThreePoints) {
-                const auto through = sketch::CircleThroughPoints(myClicks[0].pos, myClicks[1].pos, myClicks[2].pos);
-                if (!through) return refuse(Tr("Три точки на одной прямой — окружность через них не проходит"));
-                const ObjectId circle = sk.AddCircle(ids, sk.AddPoint(ids, through->centre), through->radius);
-                for (const PointRef& click : myClicks)
-                    if (click.id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, click.id, circle));
-                break;
-            }
-            const ObjectId centre = Resolve(d, sk, myClicks[0]);
-            const double r = (myClicks[1].pos - myClicks[0].pos).Length();
-            const ObjectId circle = sk.AddCircle(ids, centre, r);
-            if (myClicks[1].id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, myClicks[1].id, circle));
-            dims.push_back({Make(ConstraintType::Diameter, circle), myOptions.size, {}});
+            const auto shape = AddCircleOrEllipse(d, sk, myOptions.circle, myClicks);
+            if (shape.error) return refuse(Tr(shape.error));
+            if (myOptions.circle == CircleMode::CentreRadius)
+                dims.push_back({Make(ConstraintType::Diameter, shape.id), myOptions.size, {}});
             break;
         }
         case SketchTool::Arc: {

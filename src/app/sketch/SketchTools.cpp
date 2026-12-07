@@ -342,6 +342,9 @@ void SketchEditor::HandleDrawing(AppContext& app, Session& session, const Sketch
     myMmPerPixel = view.MmPerPixel();
 
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.vf.hovered) {
+        if (!typed && myTool == SketchTool::Arc && myOptions.arc == ArcMode::CentreEnds &&
+            myClicks.size() == 2 && !myOptions.arcAngle.empty())
+            return;
         // «Автопроецирование рёбер при рисовании»: nothing of the sketch under
         // the click, but a model vertex or edge — it is projected (its own undo
         // step) and the click snaps to it.

@@ -374,10 +374,13 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
                                    session.assembly && session.assembly->drag.moving && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool hoverMatters =
         projecting || autoProjecting || (session.mode != EditMode::Sketch && (!operation || pickingOriginal || operation->PicksFaces()));
+    std::optional<ObjectId> freshHoverBody;
     {
         const double start = platform::Window::Time();
         const bool hoverFace = vf.hovered && hoverMatters && !draggingComponent;
-        app.viewport.Hover(hoverFace ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt);
+        const bool assemblyHover = session.mode == EditMode::Model && session.assembly && !operation && !measuring;
+        freshHoverBody = app.viewport.Hover(hoverFace ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt,
+                                            assemblyHover);
         app.stats.hoverMs = app.stats.hoverMs * 0.9 + (platform::Window::Time() - start) * 100.0;   // ms, smoothed
     }
     // Faces chosen with the left button (a click, Shift/Ctrl, a frame).
@@ -395,7 +398,7 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
             if (session.assembly) {
                 // An operation open on an assembly (Внешний вид) takes the clicks.
                 if (operation) operation->DrawInViewport(app, session, vf);
-                else DrawAssemblyViewport(app, session, vf);
+                else DrawAssemblyViewport(app, session, vf, freshHoverBody);
                 break;
             }
             // Origin planes only when pointed at in the tree (or in an empty

@@ -107,7 +107,9 @@ public:
     /// the triangles ready.
     static void PrepareMeshes(const kernel::Model& model, int quality);
     /// Pre-highlights the face under the cursor (nullopt: nothing).
-    void Hover(std::optional<Vec2> pixel);
+    /// On a fresh point pick, optionally return the unambiguous body for this frame.
+    /// An engaged empty ObjectId means the selector picked nothing.
+    std::optional<ObjectId> Hover(std::optional<Vec2> pixel, bool readBody);
     void SetColors(const ViewportColors& colors);
     /// A static picture behind the model (stretched to the view); 0x0 removes it.
     void SetBackgroundPicture(int width, int height, std::span<const std::uint8_t> rgba);

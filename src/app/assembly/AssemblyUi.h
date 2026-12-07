@@ -37,7 +37,8 @@ bool InAssembly(AppContext& app);
 void DrawAssemblyTree(AppContext& app, Session& session, float width);
 void DrawAssemblyProperties(AppContext& app, Session& session, float width);
 /// Picking and dragging in the 3D view; overlays.
-void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf);
+void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf,
+                          std::optional<ObjectId> freshHoverBody);
 
 /// Esc / Delete in an assembly. True when handled.
 bool AssemblyEscape(AppContext& app, Session& session);

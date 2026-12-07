@@ -1749,7 +1749,8 @@ void ContinueComponentDrag(AssemblyState& st, const ViewProjection& view, Vec2 p
 
 } // namespace
 
-void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf) {
+void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf,
+                          std::optional<ObjectId> freshHoverBody) {
     AssemblyState& st = *session.assembly;
     ui::Ui& ui = app.ui;
     AssemblyState::Drag& drag = st.drag;
@@ -1758,8 +1759,12 @@ void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame
 
     // What is under the cursor: a component (its body).
     std::optional<render::PickResult> hit;
-    if (vf.hovered && !drag.moving) hit = app.viewport.Pick(pixel);
-    const ObjectId hovered = hit ? hit->body : ObjectId{};
+    const bool pointerAction = ImGui::IsAnyMouseDown() || ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+                               ImGui::IsMouseReleased(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Middle);
+    const bool useHoverBody = freshHoverBody && !pointerAction && !drag.armed &&
+                              !st.newPart.active && !st.pickingAxis && !st.dropping.active && !st.creating.active;
+    if (vf.hovered && !drag.moving && !useHoverBody) hit = app.viewport.Pick(pixel);
+    const ObjectId hovered = useHoverBody ? *freshHoverBody : hit ? hit->body : ObjectId{};
     app.viewport.SetHoveredBody(drag.moving ? drag.component : hovered ? hovered : st.selected);
     DrawOffer(app, session, vf);
 

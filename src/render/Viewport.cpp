@@ -1139,17 +1139,17 @@ void Viewport::ForgetSynced() {
     m.dirty = true;
 }
 
-void Viewport::Hover(std::optional<Vec2> pixel) {
+std::optional<ObjectId> Viewport::Hover(std::optional<Vec2> pixel, bool readBody) {
     prof::Scope profile("hover");
     Impl& m = *myImpl;
-    if (pixel == m.hoverPixel) return;
+    if (pixel == m.hoverPixel) return std::nullopt;
     m.hoverPixel = pixel;
     if (!pixel) {
         if (m.context->HasDetected()) {
             m.context->ClearDetected(false);
             m.dirty = true;
         }
-        return;
+        return std::nullopt;
     }
     const auto px = static_cast<int>(std::lround(pixel->x * m.pixelScale));
     const auto py = static_cast<int>(std::lround(pixel->y * m.pixelScale));
@@ -1159,6 +1159,21 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
     m.context->MoveTo(px, py, m.view, false);
     const Handle(SelectMgr_EntityOwner) after = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
     if (before != after) m.dirty = true;
+
+    // A pending face-selection clear can update the context before assembly picking.
+    if (!readBody || !m.selectedFaces.empty() || m.shown.empty()) return std::nullopt;
+    const auto& selector = m.context->MainSelector();
+    if (selector->NbPicked() == 0) return ObjectId{};
+
+    // Match Pick's raw rank 1, falling back if the hits name different bodies.
+    const auto first = selector->Picked(1);
+    const ObjectId body = first.IsNull() ? ObjectId{} : m.BodyOf(first->Selectable());
+    if (!body) return std::nullopt;
+    for (int rank = 2; rank <= selector->NbPicked(); ++rank) {
+        const auto owner = selector->Picked(rank);
+        if (owner.IsNull() || m.BodyOf(owner->Selectable()) != body) return std::nullopt;
+    }
+    return body;
 }
 
 void Viewport::SetColors(const ViewportColors& colors) {

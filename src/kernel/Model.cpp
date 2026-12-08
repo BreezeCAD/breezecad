@@ -1608,6 +1608,33 @@ void ApplyHole(doc::HoleFeature& hole, Model::Impl& impl, std::vector<Body>& bod
                 });
 }
 
+void ApplyShell(doc::ShellFeature& shell, std::vector<Body>& bodies) {
+    if (shell.thickness.HasError()) {
+        shell.status = {FeatureState::Error, shell.thickness.error};
+    } else {
+        std::size_t lost = 0;
+        const auto openFaceMiss = [&](const TopoDS_Shape& body) {
+            double miss = 0;   // a closed shell (no faces): the most recent body
+            for (const doc::FaceReference& r : shell.faces) miss += std::min(FaceMiss(body, r), 1e6);
+            return miss;
+        };
+        ApplyToBody(bodies, shell.status, "Нет тела, из которого делать оболочку", openFaceMiss,
+                        [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
+                            std::vector<TopoDS_Face> open;
+                            for (const doc::FaceReference& r : shell.faces) {
+                                const auto face = r.curved ? occt::ResolveAnyFace(body, r) : occt::ResolveFace(body, r);
+                                if (face) open.push_back(*face);
+                                else ++lost;
+                            }
+                            if (open.empty() && !shell.faces.empty())
+                                return Error{"Грани оболочки не найдены: модель изменилась слишком сильно"};
+                            return occt::MakeShell(body, open, shell.thickness.value, shell.outward);
+                        });
+        if (lost > 0 && shell.status.state == FeatureState::Ok)
+            shell.status = {FeatureState::Warning, std::format("Не найдено граней: {}", lost)};
+    }
+}
+
 void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
                   const doc::Document& doc, std::size_t i) {
     if (auto* sk = dynamic_cast<doc::SketchFeature*>(&f)) {
@@ -1654,30 +1681,7 @@ void ApplyFeature(doc::Feature& f, Model::Impl& impl, std::vector<Body>& bodies,
     } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
         ApplyHole(*hole, impl, bodies, doc);
     } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
-        if (shell->thickness.HasError()) {
-            shell->status = {FeatureState::Error, shell->thickness.error};
-        } else {
-            std::size_t lost = 0;
-            const auto openFaceMiss = [&](const TopoDS_Shape& body) {
-                double miss = 0;   // a closed shell (no faces): the most recent body
-                for (const doc::FaceReference& r : shell->faces) miss += std::min(FaceMiss(body, r), 1e6);
-                return miss;
-            };
-            ApplyToBody(bodies, shell->status, "Нет тела, из которого делать оболочку", openFaceMiss,
-                            [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                                std::vector<TopoDS_Face> open;
-                                for (const doc::FaceReference& r : shell->faces) {
-                                    const auto face = r.curved ? occt::ResolveAnyFace(body, r) : occt::ResolveFace(body, r);
-                                    if (face) open.push_back(*face);
-                                    else ++lost;
-                                }
-                                if (open.empty() && !shell->faces.empty())
-                                    return Error{"Грани оболочки не найдены: модель изменилась слишком сильно"};
-                                return occt::MakeShell(body, open, shell->thickness.value, shell->outward);
-                            });
-            if (lost > 0 && shell->status.state == FeatureState::Ok)
-                shell->status = {FeatureState::Warning, std::format("Не найдено граней: {}", lost)};
-        }
+        ApplyShell(*shell, bodies);
     } else if (auto* thread = dynamic_cast<doc::ThreadFeature*>(&f)) {
         ApplyThread(*thread, impl, bodies);
     } else if (auto* pattern = dynamic_cast<doc::PatternFeature*>(&f)) {

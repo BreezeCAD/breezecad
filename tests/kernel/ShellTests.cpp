@@ -77,6 +77,28 @@ TEST_CASE("too thick a shell is an error, not a crash") {
     CHECK(c.shell->status.state == FeatureState::Error);
 }
 
+TEST_CASE("a failed shell preserves the prefix and rebuilding continues") {
+    Cube c("15", true);
+    const std::size_t shellIndex = c.d.FeatureCount() - 1;
+    auto& nextSketch = AddSketch(c.d);
+    AddRect(c.d, nextSketch, {40, 0}, {42, 2});
+    auto& nextExtrude = AddExtrude(c.d, nextSketch.id, "2");
+
+    kernel::Model model;
+    REQUIRE(model.RebuildSlice(c.d, shellIndex, kernel::Model::Stopped::ShowAtStop, -1.0));
+    REQUIRE(c.shell->status.state == FeatureState::Error);
+    CHECK_FALSE(c.shell->status.message.empty());
+    REQUIRE(model.Bodies().size() == 1);
+    CHECK(model.Volume() == doctest::Approx(8000.0).epsilon(1e-6));
+    CHECK(model.FirstToRebuild(c.d) == shellIndex + 1);
+
+    REQUIRE(model.RebuildSlice(c.d, c.d.FeatureCount() - 1, kernel::Model::Stopped::ShowAtStop, -1.0));
+    CHECK(c.shell->status.state == FeatureState::Error);
+    REQUIRE(nextExtrude.status.state == FeatureState::Ok);
+    REQUIRE(model.Bodies().size() == 2);
+    CHECK(model.Volume() == doctest::Approx(8008.0).epsilon(1e-6));
+}
+
 // The slot ends 2 mm from the outer wall, so with a 2 mm shell its tube
 // touches the wall: the OCCT offset fails there and the shell is made of
 // booleans (ShellBySlabs).

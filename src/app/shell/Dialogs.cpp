@@ -530,21 +530,11 @@ void DrawLibraryPart(AppContext& app, const parts::StandardInfo& standard, float
     }
 }
 
-/// "Выбор стандартного изделия": recent parts, the standards filter, the
-/// folders on the left, the chosen part on the right; makes a new part.
-void DrawLibrary(AppContext& app) {
-    if (app.shell.mobile.phone) {   // full screen (mockup 6a)
-        if (app.shell.showLibrary) DrawPhoneLibrary(app);
-        return;
-    }
+/// Draws the catalog and updates the selected product and its parameters.
+void DrawLibrarySelection(AppContext& app) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    if (!BeginDialog(ui, "##library", app.shell.showLibrary, ui.S(1000))) return;
     auto& lib = app.shell.library;
-    const auto close = [&] {
-        app.shell.showLibrary = false;
-        ImGui::CloseCurrentPopup();
-    };
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Tr("Выбор стандартного изделия"));
@@ -641,17 +631,36 @@ void DrawLibrary(AppContext& app) {
     const parts::StandardInfo* standard = parts::FindStandard(lib.chosen.standard);
     ImGui::SameLine(0, gap);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (height - ui.S(40)) - ImGui::GetStyle().ItemSpacing.y);
-    // ImGui closes a dropped list on Esc before this frame's widgets run: what
-    // was open last frame counts too, so that Esc does not close the window.
-    const bool listWasOpen = lib.sizeListOpen;
     lib.sizeListOpen = false;   // DrawLibraryPart says if it is
     ImGui::BeginChild("##library-part", {0, height}, ImGuiChildFlags_None);
     if (standard) DrawLibraryPart(app, *standard, ImGui::GetContentRegionAvail().x - ui.S(8));
     ImGui::EndChild();
+}
+
+/// "Выбор стандартного изделия": recent parts, the standards filter, the
+/// folders on the left, the chosen part on the right and the actions below.
+void DrawLibrary(AppContext& app) {
+    if (app.shell.mobile.phone) {   // full screen (mockup 6a)
+        if (app.shell.showLibrary) DrawPhoneLibrary(app);
+        return;
+    }
+    ui::Ui& ui = app.ui;
+    const ui::ThemeColors& c = ui.C();
+    if (!BeginDialog(ui, "##library", app.shell.showLibrary, ui.S(1000))) return;
+    auto& lib = app.shell.library;
+    const auto close = [&] {
+        app.shell.showLibrary = false;
+        ImGui::CloseCurrentPopup();
+    };
+    // ImGui closes a dropped list on Esc before this frame's widgets run: what
+    // was open last frame counts too, so that Esc does not close the window.
+    const bool listWasOpen = lib.sizeListOpen;
+    DrawLibrarySelection(app);
 
     // Footer.
     ui::Divider(ui, c.dividerSoft);
-    standard = parts::FindStandard(lib.chosen.standard);
+    // The selection can delete a user standard and reload the catalog.
+    const parts::StandardInfo* standard = parts::FindStandard(lib.chosen.standard);
     const parts::Request request{lib.chosen.standard, lib.chosen.size, lib.chosen.length, lib.realThread, lib.appearance,
                                  lib.chosen.inputs};
     if (standard) ValueRow(ui, Tr("Обозначение"), parts::Designation(request));
@@ -692,11 +701,11 @@ void DrawLibrary(AppContext& app) {
         close();
     ImGui::SameLine(0, ui.S(8));
     // In an assembly the part goes into it (its file next to the assembly).
-    if ((ui::PrimaryButton(ui, "##library-create", intoAssembly ? Tr("Вставить в сборку") : Tr("Создать деталь"), "Enter",
-                           {bw, ui.S(36)}, standard != nullptr) ||
-         (standard && ui::EnterPressed() && !lib.sizeListOpen && !listWasOpen)) &&
-        standard && (intoAssembly ? PlaceStandardPart(app, request) : CreateStandardPart(app, request)))
-        close();
+    const bool clicked = ui::PrimaryButton(ui, "##library-create", intoAssembly ? Tr("Вставить в сборку") : Tr("Создать деталь"), "Enter",
+                                           {bw, ui.S(36)}, standard != nullptr);
+    if (standard && (clicked || (ui::EnterPressed() && !lib.sizeListOpen && !listWasOpen))) {
+        if (intoAssembly ? PlaceStandardPart(app, request) : CreateStandardPart(app, request)) close();
+    }
     ImGui::EndPopup();
 }
 

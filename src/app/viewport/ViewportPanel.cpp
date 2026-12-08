@@ -451,7 +451,7 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     const bool modelMode = session.mode == EditMode::Model;
     const bool sectionMode = SectionApplies(session.mode);
     app.viewport.SetSection(sectionMode ? SectionFrame(session, app.shell.section) : std::nullopt);
-    app.viewport.ShowInterferences(modelMode && app.shell.interference ? &session.model : nullptr);
+    app.viewport.ShowInterferences(modelMode && app.shell.interference ? &session.model : nullptr, session.autosaveKey);
     // A pattern or mirror being edited: its sources and copies outlined.
     {
         const OperationEditor* op = app.ops.Active();

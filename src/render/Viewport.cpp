@@ -552,7 +552,8 @@ struct Viewport::Impl {
     std::vector<PlaneQuad>         planes;        ///< as last set
     std::vector<Handle(AIS_Shape)> planeShapes;   ///< their presentations
     std::vector<Handle(AIS_Shape)> overlapShapes;           ///< interferences shown
-    std::uint64_t                  overlapRevision = 0;     ///< of the model they were taken from
+    std::string                    overlapSession;         ///< key of the displayed session
+    std::uint64_t                  overlapRevision = 0;     ///< revision of its model
     /// The faded surroundings (Viewport::SetContext).
     struct Context {
         const kernel::Model*           model = nullptr;
@@ -1151,6 +1152,17 @@ void Viewport::ForgetSynced() {
     m.syncedRevision = static_cast<std::uint64_t>(-1);
     m.surroundings.model = nullptr;
     m.surroundings.revision = 0;
+    for (const auto& s : m.overlapShapes) {
+        guard::RunGuarded([&] {
+            try {
+                m.context->Remove(s, false);
+            } catch (...) {
+            }
+        });
+    }
+    m.overlapShapes.clear();
+    m.overlapSession.clear();
+    m.overlapRevision = 0;
     m.dirty = true;
 }
 
@@ -1745,10 +1757,12 @@ const Viewport::Measured& Viewport::Measurement() const { return myImpl->measuri
 
 // --- section --------------------------------------------------------------------
 
-void Viewport::ShowInterferences(const kernel::Model* model) {
+void Viewport::ShowInterferences(const kernel::Model* model, std::string_view sessionKey) {
     Impl& m = *myImpl;
     const std::uint64_t revision = model ? model->Revision() + 1 : 0;   // 0: hidden
-    if (revision == m.overlapRevision) return;
+    if (!model) sessionKey = {};
+    if (sessionKey == m.overlapSession && revision == m.overlapRevision) return;
+    m.overlapSession = sessionKey;
     m.overlapRevision = revision;
     for (const auto& s : m.overlapShapes) m.context->Remove(s, false);
     m.overlapShapes.clear();

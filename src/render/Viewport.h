@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bz::doc { struct Projection; }
@@ -198,8 +199,9 @@ public:
     std::vector<SelectedFace> FacesInRect(Vec2 a, Vec2 b, bool crossing);
 
     /// Shows where the bodies of `model` overlap (Model::Interferences),
-    /// over everything else; nullptr hides it. Cheap when unchanged.
-    void ShowInterferences(const kernel::Model* model);
+    /// over everything else. sessionKey identifies the open session across frames.
+    /// nullptr hides it. Cheap when the session and revision are unchanged.
+    void ShowInterferences(const kernel::Model* model, std::string_view sessionKey);
 
     /// Bodies shown faded around the model and never hovered or picked —
     /// the rest of the assembly while one of its parts is edited in place —

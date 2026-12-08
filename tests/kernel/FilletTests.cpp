@@ -1,4 +1,5 @@
 #include "../Fixtures.h"
+#include "core/I18n.h"
 #include "document/BzcFile.h"
 #include "document/EdgeFeature.h"
 #include "kernel/Model.h"
@@ -173,13 +174,14 @@ TEST_CASE("partial fillet keeps the viable selected edge and warns") {
     }
 }
 
-TEST_CASE("partial fillet accounts for a lost edge after document reload") {
+TEST_CASE("partial fillet distinguishes missing and conflicting references after document reload") {
     Box b;
     auto& fillet = b.Add<doc::FilletFeature>("35");
     fillet.edges.push_back(RearRightEdge());
     EdgeReference missing = TopFrontEdge();
     missing.faces = {{{SurfaceKind::Cylinder, {0, 0, 1}}, {SurfaceKind::Torus, {}}}};
     fillet.edges.push_back(missing);
+    fillet.edges.push_back(TopFrontEdge(-41));   // also resolves to the top front edge, but is farther away
 
     auto reopened = doc::DocumentFromJson(doc::DocumentToJson(b.d));
     REQUIRE(reopened);
@@ -188,9 +190,67 @@ TEST_CASE("partial fillet accounts for a lost edge after document reload") {
     const auto* op = reopened->FindAs<doc::FilletFeature>(fillet.id);
     REQUIRE(op);
     CHECK(op->status.state == FeatureState::Warning);
-    CHECK(op->status.message.find("Построено рёбер: 1 из 3") != std::string::npos);
-    CHECK(op->status.message.find("Не найдено рёбер: 1") != std::string::npos);
+    CHECK(op->status.message == "Построено рёбер: 1 из 4. Уменьшите радиус или измените выбор."
+                                " Ссылок исключено из-за совпадения рёбер: 1. Не найдено рёбер: 1.");
     CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * 35 * 35 * 30).epsilon(1e-6));
+}
+
+TEST_CASE("fillet rebuild translates the complete status through the shipped catalogs") {
+    const struct RestoreLanguage {
+        ~RestoreLanguage() { (void)i18n::Use({"ru", "Русский", {}, true}); }
+    } restore;
+
+    Box b;
+    auto& fillet = b.Add<doc::FilletFeature>("2");
+    auto missing = TopFrontEdge();
+    missing.faces = {{{SurfaceKind::Cylinder, {0, 0, 1}}, {SurfaceKind::Torus, {}}}};
+    const auto conflict = TopFrontEdge(-41);
+    kernel::Model model;
+    const auto rebuild = [&](std::vector<EdgeReference> refs, const char* radius = "2") {
+        fillet.edges = std::move(refs);
+        fillet.radius.expression = radius;
+        b.d.MarkChanged(2);
+        model.Rebuild(b.d);
+        CHECK(fillet.status.state == FeatureState::Warning);
+        return Tr(fillet.status.message);
+    };
+    SUBCASE("English") {
+        REQUIRE(i18n::Use({"en", "English", BZ_SOURCE_DIR "/assets/lang/en.json", true}));
+        CHECK(rebuild({TopFrontEdge(), conflict}) ==
+              "Edge references discarded because they matched the same edge: 1. Edges not found: 0.");
+        CHECK(rebuild({TopFrontEdge(), conflict, missing}) ==
+              "Edge references discarded because they matched the same edge: 1. Edges not found: 1.");
+        CHECK(rebuild({TopFrontEdge(), RearRightEdge(), conflict, missing}, "35") ==
+              "Edges built: 1 of 4. Reduce the radius or change the selection. "
+              "Edge references discarded because they matched the same edge: 1. Edges not found: 1.");
+        CHECK(rebuild({TopFrontEdge(), missing}) == "Edges not found: 1");
+        CHECK(rebuild({TopFrontEdge(), RearRightEdge()}, "35") ==
+              "Edges built: 1 of 2. Reduce the radius or change the selection.");
+        CHECK(rebuild({TopFrontEdge(), RearRightEdge(), missing}, "35") ==
+              "Edges built: 1 of 3. Reduce the radius or change the selection. Edges not found: 1.");
+    }
+    SUBCASE("German") {
+        REQUIRE(i18n::Use({"de", "Deutsch", BZ_SOURCE_DIR "/translations/de.json", false}));
+        CHECK(rebuild({TopFrontEdge(), conflict}) ==
+              "Kantenreferenzen verworfen, weil sie auf dieselbe Kante verweisen: 1. Kanten nicht gefunden: 0.");
+        CHECK(rebuild({TopFrontEdge(), conflict, missing}) ==
+              "Kantenreferenzen verworfen, weil sie auf dieselbe Kante verweisen: 1. Kanten nicht gefunden: 1.");
+        CHECK(rebuild({TopFrontEdge(), RearRightEdge(), conflict, missing}, "35") ==
+              "Kanten bearbeitet: 1 von 4. Radius verkleinern oder Auswahl ändern. "
+              "Kantenreferenzen verworfen, weil sie auf dieselbe Kante verweisen: 1. Kanten nicht gefunden: 1.");
+        CHECK(rebuild({TopFrontEdge(), missing}) == "Kanten nicht gefunden: 1");
+    }
+    SUBCASE("Ukrainian") {
+        REQUIRE(i18n::Use({"uk", "Українська", BZ_SOURCE_DIR "/translations/uk.json", false}));
+        CHECK(rebuild({TopFrontEdge(), conflict}) ==
+              "Відкинуто посилань, що вказують на те саме ребро: 1. Не знайдено ребер: 0.");
+        CHECK(rebuild({TopFrontEdge(), conflict, missing}) ==
+              "Відкинуто посилань, що вказують на те саме ребро: 1. Не знайдено ребер: 1.");
+        CHECK(rebuild({TopFrontEdge(), RearRightEdge(), conflict, missing}, "35") ==
+              "Побудовано ребер: 1 із 4. Зменште радіус або змініть вибір. "
+              "Відкинуто посилань, що вказують на те саме ребро: 1. Не знайдено ребер: 1.");
+        CHECK(rebuild({TopFrontEdge(), missing}) == "Не знайдено ребер: 1");
+    }
 }
 
 TEST_CASE("fillet helper without warning consumer does not return a partial shape") {
@@ -224,6 +284,8 @@ TEST_CASE("an edge that no longer exists is reported") {
     kernel::Model model;
     model.Rebuild(b.d);
     CHECK(fillet.status.state == FeatureState::Error);
+    CHECK(fillet.status.message == "Рёбра операции не найдены: модель изменилась слишком сильно");
+    CHECK(model.Volume() == doctest::Approx(kBoxVolume));
 }
 
 TEST_CASE("fillet and chamfer survive a json round trip") {
@@ -406,14 +468,14 @@ TEST_CASE("fillet and chamfer report two selected edges collapsing to one") {
         d.MarkChanged(0);
         model.Rebuild(d);
         CHECK(feature.status.state == FeatureState::Warning);
-        CHECK(feature.status.message == "Не найдено рёбер: 1");
+        CHECK(feature.status.message == "Ссылок исключено из-за совпадения рёбер: 1. Не найдено рёбер: 0.");
         CHECK(volumeOf(original.id) == doctest::Approx(kBoxVolume - cutArea * 120).epsilon(1e-6));
         CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
 
         if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&feature)) {
             chamfer->mode = doc::ChamferMode::TwoDistances;
             chamfer->distance2.expression = "5";
-            chamfer->FlipAt(0);   // flipped choice belongs to the lost edge
+            chamfer->FlipAt(0);   // flipped choice belongs to the discarded reference
             d.MarkChanged(static_cast<std::size_t>(d.IndexOf(feature.id)));
             model.Rebuild(d);
             REQUIRE(feature.status.state == FeatureState::Warning);
@@ -438,6 +500,7 @@ TEST_CASE("fillet and chamfer report two selected edges collapsing to one") {
         d.MarkChanged(static_cast<std::size_t>(d.IndexOf(feature.id)));
         model.Rebuild(d);
         CHECK(feature.status.state == FeatureState::Error);
+        CHECK(feature.status.message == "Ссылок исключено из-за совпадения рёбер: 2. Не найдено рёбер: 0.");
         CHECK(volumeOf(original.id) == doctest::Approx(kBoxVolume));
         CHECK(volumeOf(decoy) == doctest::Approx(kBoxVolume));
     }

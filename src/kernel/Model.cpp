@@ -408,8 +408,7 @@ std::vector<EdgeFit> DistinctEdgeFits(const std::vector<EdgeFit>& candidates) {
 }
 
 /// Fillet and chamfer: find the referenced edges on the body that has them
-/// and modify it. Edges that no longer exist are reported, not fatal while
-/// at least one is still there.
+/// and modify it. Report missing and conflicting references separately.
 template <class MakeShape>
 void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc::FeatureStatus& status, MakeShape make) {
     Body* target = LastSolid(bodies);
@@ -452,9 +451,14 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
         edges.push_back(fit.edge);
         kept.push_back(fit.source);   // chamfer keeps this reference's individual flip
     }
-    const std::size_t lost = f.edges.size() - edges.size();
+    const std::size_t lost = f.edges.size() - best.size();
+    const std::size_t conflicting = best.size() - edges.size();
+    // Tr receives the whole status message, so use complete format strings.
+    const std::string conflictMessage = conflicting == 0 ? std::string{}
+        : std::format("Ссылок исключено из-за совпадения рёбер: {}. Не найдено рёбер: {}.", conflicting, lost);
     if (edges.empty() && !f.edges.empty()) {
-        status = {FeatureState::Error, "Рёбра операции не найдены: модель изменилась слишком сильно"};
+        status = {FeatureState::Error, conflictMessage.empty()
+            ? "Рёбра операции не найдены: модель изменилась слишком сильно" : conflictMessage};
         return;
     }
     std::size_t unbuilt = 0;
@@ -465,12 +469,26 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
     }
     target->shape = *result;
     if (unbuilt > 0) {
-        status = {FeatureState::Warning, std::format("Построено рёбер: {} из {}. Уменьшите радиус или измените выбор.",
-                                                    edges.size() - unbuilt, f.edges.size())};
-        if (lost > 0) status.message += std::format(" Не найдено рёбер: {}.", lost);
+        const std::size_t built = edges.size() - unbuilt;
+        if (conflicting > 0) {
+            status = {FeatureState::Warning, std::format(
+                "Построено рёбер: {} из {}. Уменьшите радиус или измените выбор. "
+                "Ссылок исключено из-за совпадения рёбер: {}. Не найдено рёбер: {}.",
+                built, f.edges.size(), conflicting, lost)};
+        } else if (lost > 0) {
+            status = {FeatureState::Warning, std::format(
+                "Построено рёбер: {} из {}. Уменьшите радиус или измените выбор. Не найдено рёбер: {}.",
+                built, f.edges.size(), lost)};
+        } else {
+            status = {FeatureState::Warning, std::format(
+                "Построено рёбер: {} из {}. Уменьшите радиус или измените выбор.", built, f.edges.size())};
+        }
+    } else if (conflicting > 0) {
+        status = {FeatureState::Warning, conflictMessage};
+    } else if (lost > 0) {
+        status = {FeatureState::Warning, std::format("Не найдено рёбер: {}", lost)};
     } else {
-        status = lost == 0 ? doc::FeatureStatus{FeatureState::Ok, {}}
-                           : doc::FeatureStatus{FeatureState::Warning, std::format("Не найдено рёбер: {}", lost)};
+        status = {FeatureState::Ok, {}};
     }
 }
 

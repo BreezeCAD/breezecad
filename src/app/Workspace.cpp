@@ -276,6 +276,10 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
     std::filesystem::path target = platform::SettledDocument(requested);
     if (session.drawing) target = DrawingState::AbsoluteFilePath(target);
     if (target != requested && isOpenElsewhere(target)) return false;
+    if (!PartFreeToOpen(*this, notes, target)) {
+        if (error) *error = Tr("деталь правится в открытой сборке: сохраните сборку или закончите правку");
+        return false;
+    }
 #if defined(BZ_MOBILE)
     // The local copy of a document lives in the app's cache, which the system
     // may clear while the app is away: its folder made again.

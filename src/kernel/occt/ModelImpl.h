@@ -8,11 +8,14 @@
 #include <TopoDS_Shape.hxx>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace bz::kernel {
+
+namespace occt { struct BoundCapEdge; }
 
 struct Body {
     ObjectId     id;
@@ -21,6 +24,7 @@ struct Body {
     /// A mesh (STL, occt/Import.h): shown, measured and projected, but left
     /// out of booleans, fillets and every other operation on solids.
     bool         mesh = false;
+    std::shared_ptr<const std::vector<occt::BoundCapEdge>> extrusionCaps{};
 };
 
 /// What an operation added to or cut from the body, kept so patterns and
@@ -41,14 +45,28 @@ struct Model::Impl {
     /// Tools of the operations that can be copied, by feature id.
     std::unordered_map<ObjectId, Tool> tools;
 
-    /// What is drawn but not part of a body (cosmetic threads), by feature id.
-    std::unordered_map<ObjectId, TopoDS_Shape> decorations;
+    using Decorations = std::unordered_map<ObjectId, TopoDS_Shape>;
+    /// Computed cosmetic geometry by feature id, including the cached suffix.
+    /// The assembly producer writes its directly placed decorations here.
+    Decorations decorations;
+    struct PartDecorationView {
+        std::size_t featureCount;
+        Decorations shapes;
+    };
+    // Empty optional means no part view was published, not a view with no decorations.
+    std::optional<PartDecorationView> partDecorationView;
 
     /// How long each operation took last time it was built, ms.
     std::unordered_map<ObjectId, double> costMs;
 
     std::vector<Body>     bodies;   ///< final result (at the end-of-part marker)
     bool                  bodiesSet = false;   ///< `bodies` was set by a rebuild (a Fork starts without)
+    const Decorations& DecorationsForDisplay() const {
+        if (partDecorationView) return partDecorationView->shapes;
+        if (bodiesSet) return decorations;   // already placed and published by the assembly
+        static const Decorations empty;
+        return empty;
+    }
 
     /// A rebuild done in slices (Model::RebuildSlice): where it began and how far it is.
     bool        slicing = false;

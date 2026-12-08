@@ -8,12 +8,14 @@
 
 namespace bz::doc {
 
+class Document;
+
 /// How far an extrusion goes.
 enum class ExtentType : unsigned char {
     Distance,     ///< `distance` along the direction
     Symmetric,    ///< `distance` in total, half to each side of the sketch
     ThroughAll,   ///< through the whole body (cuts)
-    ToPlane,      ///< up to a plane: an origin or work plane (`toPlane`) or a flat face (`toFace`)
+    ToPlane,      ///< up to a plane: an origin or work plane (`toPlane`) or a face (`toFace`)
     Asymmetric,   ///< `distance` along the direction and `distance2` the other way (Inventor's "Asymmetric")
 };
 
@@ -42,13 +44,22 @@ public:
     /// Asymmetric: the distance on the other side of the sketch.
     Parameter  distance2{.name = "", .expression = "5", .quantity = Quantity::Length, .value = 5.0, .error = {}};
     ObjectId      toPlane;   ///< ToPlane: an origin plane or a work plane
-    FaceReference toFace;    ///< ToPlane: a flat face of the body (when `toPlane` is not set)
+    FaceReference toFace;    ///< ToPlane: a face of a body in this part
+    ObjectId      toFaceBody; ///< operation that created that body; absent in legacy files
     std::optional<ContextPlane> toContext;   ///< ToPlane: a face of another part of an assembly (first when set)
+    std::vector<Parameter> depthReferences;   ///< measured depths retained when switching to an expression
+
+    bool HasMeasuredExtent() const { return extent == ExtentType::ToPlane || extent == ExtentType::ThroughAll; }
+    /// On a manual edit, keep the old name for a successfully measured depth
+    /// and give the driving expression its own name (so it can refer to the measurement).
+    void SetManualDistance(const Document& doc, std::string expression, std::optional<double> depth);
 
     std::string_view Type() const override { return kType; }
     std::vector<ObjectId> Dependencies() const override {
         std::vector<ObjectId> out{sketch};
-        if (extent == ExtentType::ToPlane && toPlane) out.push_back(toPlane);
+        if (extent != ExtentType::ToPlane || toContext) return out;
+        if (toPlane) out.push_back(toPlane);
+        else if (toFace.IsSet() && toFaceBody) out.push_back(toFaceBody);
         return out;
     }
     void CollectParameters(std::vector<Parameter*>& out) override;

@@ -108,84 +108,8 @@ void ComponentText(AppContext& app, AssemblyState& st, Component& c, const char*
     ImGui::Dummy({0, ui.S(8)});
 }
 
-void DrawComponentProperties(AppContext& app, Session& session, Component& c, float width) {
+void DrawComponentPlacement(AppContext& app, AssemblyState& st, Component& c, float width) {
     ui::Ui& ui = app.ui;
-    AssemblyState& st = *session.assembly;
-    const doc::Document* part = st.geometry.PartOf(c.id);
-
-    ui::FieldLabel(ui, Tr("Имя в дереве"));
-    {
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
-        if (ui::CommitInput(ui, "##c-name", c.name, app.shell.edit, width, false) && !app.shell.edit.text.empty()) {
-            st.Checkpoint(N_("Переименование"));
-            c.name = app.shell.edit.text;
-            st.assembly.Touch();
-        }
-        ImGui::Dummy({0, ui.S(8)});
-    }
-    LabelText(ui, Trf("Файл: {}", c.path), ui.C().textSecondary);
-    if (const std::string problem = st.geometry.ProblemOf(c.id); !problem.empty()) LabelText(ui, Tr(problem), ui.C().danger);
-    ImGui::Dummy({0, ui.S(8)});
-
-    // Open the part on its own, or find its file.
-    {
-        const std::filesystem::path file = assembly::ResolvePartPath(session.path, c.path);
-        const float half = (width - ui.S(6)) / 2;
-        if (ui::SecondaryButton(ui, "##c-open-tab", Tr("Открыть во вкладке"), nullptr, {half, ui.S(30)}))
-            app.Later([&app, file] { OpenDocument(app, file); });
-        ImGui::SameLine(0, ui.S(6));
-        if (ui::SecondaryButton(ui, "##c-show-file", Tr("Показать в папке"), nullptr, {half, ui.S(30)}) && !platform::ShowInFolder(file))
-            app.notes.Error(Tr("Не удалось открыть папку"));
-        ImGui::Dummy({0, ui.S(8)});
-    }
-
-    ComponentText(app, st, c, Tr("Позиция в спецификации"), "##c-position", &assembly::ComponentProperties::position,
-                  std::string{}, width);
-    ComponentText(app, st, c, Tr("Обозначение"), "##c-designation", &assembly::ComponentProperties::designation,
-                  part ? part->info.designation : std::string{}, width);
-    ComponentText(app, st, c, Tr("Наименование"), "##c-pname", &assembly::ComponentProperties::name,
-                  part ? part->info.name : std::string{}, width);
-    ComponentText(app, st, c, Tr("Материал"), "##c-material", &assembly::ComponentProperties::material,
-                  part ? part->info.material : std::string{}, width);
-    ComponentText(app, st, c, Tr("Примечание"), "##c-note", &assembly::ComponentProperties::note, std::string{}, width);
-    ui::FieldLabel(ui, Tr("Количество"));
-    {
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
-        if (ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true)) {
-            const int q = std::atoi(app.shell.edit.text.c_str());
-            if (q >= 1) {
-                st.Checkpoint(N_("Свойства компонента"));
-                c.properties.quantity = q;
-                st.assembly.Touch();
-            } else {
-                app.notes.Error(Tr("Количество — целое число от 1"));
-            }
-        }
-        ImGui::Dummy({0, ui.S(12)});
-    }
-
-    // Grounded or free, before the position it decides about: a button
-    // with a lock that shows which it is (a pale segmented switch was missed).
-    {
-        const char* label = c.grounded ? Tr("Закреплён — освободить") : Tr("Закрепить на месте");
-        const ImVec2 size{width, ui.S(32)};
-        const bool clicked = c.grounded ? ui::PrimaryButton(ui, "##c-ground", label, nullptr, size)
-                                        : ui::SecondaryButton(ui, "##c-ground", label, nullptr, size);
-        const ImVec2 at = ImGui::GetItemRectMin();
-        const float is = ui.S(16);
-        ui.icons.Draw(ImGui::GetWindowDrawList(), "ui-lock", {at.x + ui.S(10), at.y + (size.y - is) / 2}, is,
-                      c.grounded ? ui.C().textOnAccent : ui.C().textSecondary);
-        ui::ItemTooltip(ui, c.grounded ? Tr("Зависимости и перетаскивание его не двигают. Щёлкните, чтобы освободить")
-                                       : Tr("Компонент останется на месте: зависимости и перетаскивание его не сдвинут"));
-        if (clicked) {
-            st.Checkpoint(c.grounded ? N_("Освободить") : N_("Закрепить"));
-            c.grounded = !c.grounded;
-            st.assembly.Touch();
-        }
-        ImGui::Dummy({0, ui.S(10)});
-    }
 
     // Typed position and turn: refused for a part that cannot move.
     const auto refused = [&] {
@@ -215,17 +139,22 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
 
     // Position: the part's origin in the assembly.
     ui::FieldLabel(ui, Tr("Положение начала детали, мм"));
+    Vec3& origin = c.placement.translation;
+    double* const coordinates[] = {&origin.x, &origin.y, &origin.z};
     for (int i = 0; i < 3; ++i) {
-        double& value = i == 0 ? c.placement.translation.x : i == 1 ? c.placement.translation.y : c.placement.translation.z;
-        if (!field("pos", i, FormatNumber(value, 3))) continue;
+        double& coordinate = *coordinates[i];
+        if (!field("pos", i, FormatNumber(coordinate, 3))) continue;
         bool ok = false;
-        const double v = ParseLength(app.shell.edit.text, ok);
-        if (!ok) app.notes.Error(Tr("Не число"));
-        else if (!refused()) {
-            st.Checkpoint(N_("Перемещение компонента"));
-            value = v;
-            st.assembly.Touch();
+        const double newCoordinate = ParseLength(app.shell.edit.text, ok);
+        if (!ok) {
+            app.notes.Error(Tr("Не число"));
+            continue;
         }
+        if (refused()) continue;
+
+        st.Checkpoint(N_("Перемещение компонента"));
+        coordinate = newCoordinate;
+        st.assembly.Touch();
     }
     ImGui::Dummy({0, ui.S(10)});
 
@@ -233,24 +162,118 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
     // (the point above), as Inventor and KOMPAS show it.
     ui::FieldLabel(ui, Tr("Поворот вокруг осей сборки, °"));
     {
-        const Vec3 angles = c.placement.rotation.AnglesXYZ();
+        constexpr double Vec3::* axisAngles[] = {&Vec3::x, &Vec3::y, &Vec3::z};
+        const Vec3 radians = c.placement.rotation.AnglesXYZ();
+        UnitSystem units;
+        units.angle = AngleUnit::Degree;
         for (int i = 0; i < 3; ++i) {
-            const double a = (i == 0 ? angles.x : i == 1 ? angles.y : angles.z) * 180.0 / kPi;
-            if (!field("rot", i, FormatNumber(std::abs(a) < 5e-7 ? 0.0 : a, 3))) continue;
-            UnitSystem units;
-            units.angle = AngleUnit::Degree;
-            const Expected<double> v = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
-            if (!v) app.notes.Error(Tr("Не число"));
-            else if (!refused()) {
-                Vec3 next = angles;
-                (i == 0 ? next.x : i == 1 ? next.y : next.z) = *v;
-                st.Checkpoint(N_("Поворот компонента"));
-                c.placement.rotation = Rotation::FromAnglesXYZ(next);
-                st.assembly.Touch();
+            const auto axisAngle = axisAngles[i];
+            const double degrees = radians.*axisAngle * 180.0 / kPi;
+            if (!field("rot", i, FormatNumber(std::abs(degrees) < 5e-7 ? 0.0 : degrees, 3))) continue;
+
+            const Expected<double> enteredRadians = EvaluateExpression(app.shell.edit.text, Quantity::Angle, units, {});
+            if (!enteredRadians) {
+                app.notes.Error(Tr("Не число"));
+                continue;
             }
+            if (refused()) continue;
+
+            Vec3 nextRadians = radians;
+            nextRadians.*axisAngle = *enteredRadians;
+            st.Checkpoint(N_("Поворот компонента"));
+            c.placement.rotation = Rotation::FromAnglesXYZ(nextRadians);
+            st.assembly.Touch();
         }
     }
     ImGui::Dummy({0, ui.S(6)});
+}
+
+void DrawComponentSpecification(AppContext& app, AssemblyState& st, Component& c, float width) {
+    ui::Ui& ui = app.ui;
+    const doc::Document* part = st.geometry.PartOf(c.id);
+
+    ComponentText(app, st, c, Tr("Позиция в спецификации"), "##c-position", &assembly::ComponentProperties::position,
+                  std::string{}, width);
+    ComponentText(app, st, c, Tr("Обозначение"), "##c-designation", &assembly::ComponentProperties::designation,
+                  part ? part->info.designation : std::string{}, width);
+    ComponentText(app, st, c, Tr("Наименование"), "##c-pname", &assembly::ComponentProperties::name,
+                  part ? part->info.name : std::string{}, width);
+    ComponentText(app, st, c, Tr("Материал"), "##c-material", &assembly::ComponentProperties::material,
+                  part ? part->info.material : std::string{}, width);
+    ComponentText(app, st, c, Tr("Примечание"), "##c-note", &assembly::ComponentProperties::note, std::string{}, width);
+    ui::FieldLabel(ui, Tr("Количество"));
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
+        if (ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true)) {
+            const int q = std::atoi(app.shell.edit.text.c_str());
+            if (q >= 1) {
+                st.Checkpoint(N_("Свойства компонента"));
+                c.properties.quantity = q;
+                st.assembly.Touch();
+            } else {
+                app.notes.Error(Tr("Количество — целое число от 1"));
+            }
+        }
+        ImGui::Dummy({0, ui.S(12)});
+    }
+}
+
+void DrawComponentProperties(AppContext& app, Session& session, Component& c, float width) {
+    ui::Ui& ui = app.ui;
+    AssemblyState& st = *session.assembly;
+
+    ui::FieldLabel(ui, Tr("Имя в дереве"));
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
+        if (ui::CommitInput(ui, "##c-name", c.name, app.shell.edit, width, false) && !app.shell.edit.text.empty()) {
+            st.Checkpoint(N_("Переименование"));
+            c.name = app.shell.edit.text;
+            st.assembly.Touch();
+        }
+        ImGui::Dummy({0, ui.S(8)});
+    }
+    LabelText(ui, Trf("Файл: {}", c.path), ui.C().textSecondary);
+    if (const std::string problem = st.geometry.ProblemOf(c.id); !problem.empty()) LabelText(ui, Tr(problem), ui.C().danger);
+    ImGui::Dummy({0, ui.S(8)});
+
+    // Open the part on its own, or find its file.
+    {
+        const std::filesystem::path file = assembly::ResolvePartPath(session.path, c.path);
+        const float half = (width - ui.S(6)) / 2;
+        if (ui::SecondaryButton(ui, "##c-open-tab", Tr("Открыть во вкладке"), nullptr, {half, ui.S(30)}))
+            app.Later([&app, file] { OpenDocument(app, file); });
+        ImGui::SameLine(0, ui.S(6));
+        if (ui::SecondaryButton(ui, "##c-show-file", Tr("Показать в папке"), nullptr, {half, ui.S(30)}) && !platform::ShowInFolder(file))
+            app.notes.Error(Tr("Не удалось открыть папку"));
+        ImGui::Dummy({0, ui.S(8)});
+    }
+
+    DrawComponentSpecification(app, st, c, width);
+
+    // Grounded or free, before the position it decides about: a button
+    // with a lock that shows which it is (a pale segmented switch was missed).
+    {
+        const char* label = c.grounded ? Tr("Закреплён — освободить") : Tr("Закрепить на месте");
+        const ImVec2 size{width, ui.S(32)};
+        const bool clicked = c.grounded ? ui::PrimaryButton(ui, "##c-ground", label, nullptr, size)
+                                        : ui::SecondaryButton(ui, "##c-ground", label, nullptr, size);
+        const ImVec2 at = ImGui::GetItemRectMin();
+        const float is = ui.S(16);
+        ui.icons.Draw(ImGui::GetWindowDrawList(), "ui-lock", {at.x + ui.S(10), at.y + (size.y - is) / 2}, is,
+                      c.grounded ? ui.C().textOnAccent : ui.C().textSecondary);
+        ui::ItemTooltip(ui, c.grounded ? Tr("Зависимости и перетаскивание его не двигают. Щёлкните, чтобы освободить")
+                                       : Tr("Компонент останется на месте: зависимости и перетаскивание его не сдвинут"));
+        if (clicked) {
+            st.Checkpoint(c.grounded ? N_("Освободить") : N_("Закрепить"));
+            c.grounded = !c.grounded;
+            st.assembly.Touch();
+        }
+        ImGui::Dummy({0, ui.S(10)});
+    }
+
+    DrawComponentPlacement(app, st, c, width);
     {
         const float bw = (width - ui.S(8)) / 3;
         const struct {
@@ -1091,16 +1114,8 @@ void DropPreview(AssemblyState& st) {
     st.creating.preview = {};
 }
 
-/// All picked: the constraint goes into the assembly at once, so the parts
-/// move and the direction and gap can be judged and tuned before it is kept.
-/// Called again after each change of the options: the same trial, updated.
-void ShowPreview(AppContext& app, AssemblyState& st) {
+void ShowExistingPreview(AssemblyState& st, assembly::Constraint& made) {
     auto& creating = st.creating;
-    creating.conflict.clear();   // changed: to be judged again
-    creating.force = false;
-    assembly::Constraint made = creating.constraint;
-    if (assembly::IsJoint(made.type)) assembly::FitJoint(st.assembly, made);
-    if (assembly::IsTransmission(made.type)) assembly::FitTransmission(st.assembly, made);
     if (creating.preview) {
         if (assembly::Constraint* shown = st.assembly.FindConstraint(creating.preview)) {
             made.id = shown->id;
@@ -1111,31 +1126,44 @@ void ShowPreview(AppContext& app, AssemblyState& st) {
         }
         return;
     }
-    if (creating.redefine) {
-        if (assembly::Constraint* old = st.assembly.FindConstraint(creating.redefine)) {
-            st.Checkpoint(N_("Переопределение зависимости"));
-            const ObjectId id = old->id;
-            const std::string name = old->type == made.type ? old->name : std::string{};
-            made.id = id;
-            made.name = !name.empty() ? name : old->name;
-            made.suppressed = old->suppressed;
-            *old = made;
-            if (name.empty()) {
-                // A new type: a name like the others of it ("Симметрия:2").
-                const std::string base = std::string(assembly::ConstraintTitle(made.type));
-                for (int n = 1;; ++n) {
-                    const std::string candidate = std::format("{}:{}", base, n);
-                    if (std::none_of(st.assembly.constraints.begin(), st.assembly.constraints.end(),
-                                     [&](const assembly::Constraint& o) { return o.name == candidate; })) {
-                        old->name = candidate;
-                        break;
-                    }
+    if (assembly::Constraint* old = st.assembly.FindConstraint(creating.redefine)) {
+        st.Checkpoint(N_("Переопределение зависимости"));
+        const ObjectId id = old->id;
+        const std::string name = old->type == made.type ? old->name : std::string{};
+        made.id = id;
+        made.name = !name.empty() ? name : old->name;
+        made.suppressed = old->suppressed;
+        *old = made;
+        if (name.empty()) {
+            // A new type: a name like the others of it ("Симметрия:2").
+            const std::string base = std::string(assembly::ConstraintTitle(made.type));
+            for (int n = 1;; ++n) {
+                const std::string candidate = std::format("{}:{}", base, n);
+                if (std::none_of(st.assembly.constraints.begin(), st.assembly.constraints.end(),
+                                 [&](const assembly::Constraint& o) { return o.name == candidate; })) {
+                    old->name = candidate;
+                    break;
                 }
             }
-            st.assembly.Touch();
-            st.selected = id;
-            creating.preview = id;
         }
+        st.assembly.Touch();
+        st.selected = id;
+        creating.preview = id;
+    }
+}
+
+/// All picked: the constraint goes into the assembly at once, so the parts
+/// move and the direction and gap can be judged and tuned before it is kept.
+/// Called again after each change of the options: the same trial, updated.
+void ShowPreview(AppContext& app, AssemblyState& st) {
+    auto& creating = st.creating;
+    creating.conflict.clear();   // changed: to be judged again
+    creating.force = false;
+    assembly::Constraint made = creating.constraint;
+    if (assembly::IsJoint(made.type)) assembly::FitJoint(st.assembly, made);
+    if (assembly::IsTransmission(made.type)) assembly::FitTransmission(st.assembly, made);
+    if (creating.preview || creating.redefine) {
+        ShowExistingPreview(st, made);
         return;
     }
     const auto fixed = [&](ObjectId c) { return st.assembly.IsFixed(c); };
@@ -1147,6 +1175,31 @@ void ShowPreview(AppContext& app, AssemblyState& st) {
     creating.preview = id;
 }
 
+// As Inventor: a constraint that contradicts those already there (or
+// repeats them) is not taken silently — its failure would spread to the
+// others of the same parts. The panel says so; «Всё равно применить» keeps it.
+bool ExplainConstraintConflict(AssemblyState& st) {
+    auto& creating = st.creating;
+    const assembly::Constraint* c = st.assembly.FindConstraint(creating.preview);
+    if (!c) return false;
+    const bool failed = c->state == assembly::ConstraintState::Failed;
+    if (!failed && c->state != assembly::ConstraintState::Redundant) return false;
+
+    std::string others;
+    int count = 0;
+    for (const assembly::Constraint& o : st.assembly.constraints) {
+        if (o.id == c->id || o.Inactive() || assembly::IsTransmission(o.type)) continue;
+        const auto on = [&o](ObjectId k) { return o.first.component == k || o.second.component == k; };
+        if (!(on(c->first.component) || on(c->second.component))) continue;
+        if (count++ < 3) others += (others.empty() ? "" : ", ") + o.name;
+    }
+    if (count > 3) others += ", …";
+    creating.conflict = failed ? (others.empty() ? Tr("Зависимость не выполняется: детали нельзя поставить так, как она требует")
+                                                 : Trf("Зависимость противоречит уже наложенным: {}", others))
+                               : Tr("Зависимость лишняя: повторяет то, что уже задают другие");
+    return true;
+}
+
 } // namespace
 
 bool ApplyConstraint(AppContext& app, Session& session, bool close) {
@@ -1154,28 +1207,7 @@ bool ApplyConstraint(AppContext& app, Session& session, bool close) {
     AssemblyState& st = *session.assembly;
     auto& creating = st.creating;
     if (!creating.active || !creating.preview) return false;
-    // As Inventor: a constraint that contradicts those already there (or
-    // repeats them) is not taken silently — its failure would spread to the
-    // others of the same parts. The panel says so; «Всё равно применить» keeps it.
-    if (!creating.force)
-        if (const assembly::Constraint* c = st.assembly.FindConstraint(creating.preview)) {
-            const bool failed = c->state == assembly::ConstraintState::Failed;
-            if (failed || c->state == assembly::ConstraintState::Redundant) {
-                std::string others;
-                int count = 0;
-                for (const assembly::Constraint& o : st.assembly.constraints) {
-                    if (o.id == c->id || o.Inactive() || assembly::IsTransmission(o.type)) continue;
-                    const auto on = [&o](ObjectId k) { return o.first.component == k || o.second.component == k; };
-                    if (!(on(c->first.component) || on(c->second.component))) continue;
-                    if (count++ < 3) others += (others.empty() ? "" : ", ") + o.name;
-                }
-                if (count > 3) others += ", …";
-                creating.conflict = failed ? (others.empty() ? Tr("Зависимость не выполняется: детали нельзя поставить так, как она требует")
-                                                             : Trf("Зависимость противоречит уже наложенным: {}", others))
-                                           : Tr("Зависимость лишняя: повторяет то, что уже задают другие");
-                return false;
-            }
-        }
+    if (!creating.force && ExplainConstraintConflict(st)) return false;
     // Kept as it is now; the next one of the same kind is ready, as in Inventor.
     const assembly::Constraint keep = creating.constraint;
     const bool redefining = creating.redefine.IsValid();
@@ -1199,44 +1231,45 @@ void CancelConstraint(Session& session) {
 bool TakeConstraintPick(AppContext& app, Session& session, const assembly::GeometryRef& g) {
     AssemblyState& st = *session.assembly;
     auto& creating = st.creating;
-    if (!creating.active || assembly::IsTransmission(creating.constraint.type)) return false;
-    const assembly::ConstraintType type = creating.constraint.type;
-    const assembly::GeometryRef* first = creating.picked >= 1 ? &creating.constraint.first : nullptr;
+    auto& constraint = creating.constraint;
+    const assembly::ConstraintType type = constraint.type;
+    if (!creating.active || assembly::IsTransmission(type)) return false;
+
+    const int required = PicksNeeded(type);
+    const assembly::GeometryRef* first = creating.picked >= 1 ? &constraint.first : nullptr;
     if (const char* why = Unfit(type, g, first, creating.picked)) {
         app.notes.Info(Tr(why));
         return true;
     }
-    // All picked already: a new pick replaces the last one (a better face for the same constraint).
-    if (creating.picked >= PicksNeeded(type)) {
-        DropPreview(st);
-        creating.picked = PicksNeeded(type) - 1;
-        if (const char* why = Unfit(type, g, &creating.constraint.first, creating.picked)) {
-            app.notes.Info(Tr(why));
-            ShowPreview(app, st);
-            creating.picked = PicksNeeded(type);
-            return true;
-        }
-    }
-    if (creating.picked == 1 && first->component == g.component) {
+
+    const int slot = std::min(creating.picked, required - 1);
+    if (slot == 1 && constraint.first.component == g.component) {
         app.notes.Info(Tr("Вторую выберите на другом компоненте"));
         return true;
     }
-    if (creating.picked == 0) {
-        creating.constraint.first = g;
-        creating.picked = 1;
-        return true;
-    }
-    if (creating.picked == 1) {
-        creating.constraint.second = g;
-        if (type == assembly::ConstraintType::Symmetry) {
-            creating.picked = 2;   // the plane of symmetry next
+
+    // Once all supports are chosen, a click replaces the last one. Check it again
+    // for that slot, and restore the old preview if it does not fit there.
+    if (creating.picked >= required) {
+        DropPreview(st);
+        creating.picked = slot;
+        if (const char* why = Unfit(type, g, &constraint.first, creating.picked)) {
+            app.notes.Info(Tr(why));
+            ShowPreview(app, st);
+            creating.picked = required;
             return true;
         }
-    } else {
-        creating.constraint.third = g;
     }
-    creating.picked = PicksNeeded(type);
-    ShowPreview(app, st);
+    if (creating.picked == 0) {
+        constraint.first = g;
+    } else if (creating.picked == 1) {
+        constraint.second = g;
+    } else {
+        constraint.third = g;
+    }
+
+    ++creating.picked;
+    if (creating.picked == required) ShowPreview(app, st);
     return true;
 }
 
@@ -1648,7 +1681,77 @@ void DrawAssemblyProperties(AppContext& app, Session& session, float width) {
 
 // --- 3D view --------------------------------------------------------------------
 
-void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf) {
+namespace {
+
+void ArmComponentDrag(AssemblyState& st, const std::optional<render::PickResult>& hit, Vec2 pixel) {
+    auto& drag = st.drag;
+    drag = {};
+    st.selected = hit ? hit->body : ObjectId{};
+    if (!st.selected) return;
+    const Component* component = st.assembly.FindComponent(st.selected);
+    if (!component || st.assembly.IsFixed(component->id)) return;
+
+    drag.armed = true;
+    drag.component = component->id;
+    drag.pressAt = pixel;
+    drag.grab = hit->point;
+    drag.start = component->placement;
+    drag.local = drag.start.Inverse().Point(drag.grab);
+    drag.pivot = drag.start.translation;
+    if (const auto box = st.geometry.ComponentBounds(component->id)) drag.pivot = (box->min + box->max) * 0.5;
+}
+
+void MoveDraggedComponent(AssemblyState& st, Component& component, const ViewProjection& view, Vec2 pixel) {
+    auto& drag = st.drag;
+    // Keep the grabbed point in the plane through the grab, facing the screen.
+    Vec3 origin, direction;
+    view.Unproject(pixel, origin, direction);
+    const double towardPlane = direction.Dot(view.direction);
+    if (!(std::abs(towardPlane) > 1e-12)) return;
+    const double distance = (drag.grab - origin).Dot(view.direction) / towardPlane;
+    const Vec3 target = origin + direction * distance;
+
+    // Free parts follow the pointer directly; the solver pulls constrained ones.
+    const bool constrained = std::ranges::any_of(st.assembly.ConstraintsOf(component.id),
+                                                 [](const assembly::Constraint* c) { return !c->suppressed; });
+    if (!constrained) component.placement.translation = target - component.placement.rotation * drag.local;
+    drag.target = target;
+}
+
+Placement RotatedDragPlacement(const AssemblyState::Drag& drag, const ViewProjection& view, Vec2 offset) {
+    // Turn about the part's box centre using the two screen axes.
+    constexpr double kRadiansPerPixel = 0.01;
+    const Vec3 right = view.direction.Cross(view.up).Normalized();
+    const Rotation turn = Rotation::AxisAngle(view.up, offset.x * kRadiansPerPixel) *
+                          Rotation::AxisAngle(right, offset.y * kRadiansPerPixel);
+    return {(turn * drag.start.rotation).Orthonormalized(), turn * (drag.start.translation - drag.pivot) + drag.pivot};
+}
+
+void ContinueComponentDrag(AssemblyState& st, const ViewProjection& view, Vec2 pixel, double startThreshold) {
+    auto& drag = st.drag;
+    const Vec2 offset = pixel - drag.pressAt;
+    const bool rotating = st.tool == AssemblyState::Tool::Rotate;
+    if (!drag.moving && offset.Length() > startThreshold) {
+        drag.moving = true;
+        st.Checkpoint(rotating ? N_("Поворот компонента") : N_("Перемещение компонента"));
+    }
+    // A stationary pointer must not fight the solver's last placement.
+    constexpr double kMinCursorStep = 0.25;
+    const bool cursorMoved = (pixel - drag.lastPixel).Length() > kMinCursorStep;
+    if (!drag.moving || !cursorMoved) return;
+    drag.lastPixel = pixel;
+    Component* component = st.assembly.FindComponent(drag.component);
+    if (!component) return;
+
+    if (rotating) component->placement = RotatedDragPlacement(drag, view, offset);
+    else MoveDraggedComponent(st, *component, view, pixel);
+    st.assembly.Touch();
+}
+
+} // namespace
+
+void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame& vf,
+                          std::optional<ObjectId> freshHoverBody) {
     AssemblyState& st = *session.assembly;
     ui::Ui& ui = app.ui;
     AssemblyState::Drag& drag = st.drag;
@@ -1657,8 +1760,12 @@ void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame
 
     // What is under the cursor: a component (its body).
     std::optional<render::PickResult> hit;
-    if (vf.hovered && !drag.moving) hit = app.viewport.Pick(pixel);
-    const ObjectId hovered = hit ? hit->body : ObjectId{};
+    const bool pointerAction = ImGui::IsAnyMouseDown() || ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+                               ImGui::IsMouseReleased(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Middle);
+    const bool useHoverBody = freshHoverBody && !pointerAction && !drag.armed &&
+                              !st.newPart.active && !st.pickingAxis && !st.dropping.active && !st.creating.active;
+    if (vf.hovered && !drag.moving && !useHoverBody) hit = app.viewport.Pick(pixel);
+    const ObjectId hovered = useHoverBody ? *freshHoverBody : hit ? hit->body : ObjectId{};
     app.viewport.SetHoveredBody(drag.moving ? drag.component : hovered ? hovered : st.selected);
     DrawOffer(app, session, vf);
 
@@ -1760,67 +1867,9 @@ void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame
         app.Later([&app, &session, id] { EditInPlace(app, session, id); });
         return;
     }
-    if (vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        drag = {};
-        if (hovered) {
-            st.selected = hovered;
-            if (const Component* c = st.assembly.FindComponent(hovered); c && !st.assembly.IsFixed(c->id)) {
-                drag.armed = true;
-                drag.component = hovered;
-                drag.pressAt = pixel;
-                drag.grab = hit->point;
-                drag.start = c->placement;
-                drag.local = c->placement.Inverse().Point(hit->point);
-                drag.pivot = c->placement.translation;
-                if (const auto box = st.geometry.ComponentBounds(hovered)) drag.pivot = (box->min + box->max) * 0.5;
-            }
-        } else {
-            st.selected = {};
-        }
-    }
-    if (drag.armed && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        const Vec2 d = pixel - drag.pressAt;
-        if (!drag.moving && d.Length() > app.ui.S(kDragStartPixels)) {
-            drag.moving = true;
-            st.Checkpoint(st.tool == AssemblyState::Tool::Rotate ? N_("Поворот компонента") : N_("Перемещение компонента"));
-        }
-        // Only when the cursor moved: re-placing it every frame from where
-        // the press was, against where the solver had put it, shook it.
-        const bool cursorMoved = (pixel - drag.lastPixel).Length() > 0.25;
-        if (drag.moving && cursorMoved) drag.lastPixel = pixel;
-        if (drag.moving && cursorMoved)
-            if (Component* c = st.assembly.FindComponent(drag.component)) {
-                const ViewProjection& vp = vf.projection;
-                if (st.tool == AssemblyState::Tool::Rotate) {
-                    // Turntable about the box centre: sideways about the screen's
-                    // up, up-down about its right.
-                    const Vec3 right = vp.direction.Cross(vp.up).Normalized();
-                    const Rotation r = Rotation::AxisAngle(vp.up, d.x * 0.01) * Rotation::AxisAngle(right, d.y * 0.01);
-                    c->placement.rotation = (r * drag.start.rotation).Orthonormalized();
-                    c->placement.translation = r * (drag.start.translation - drag.pivot) + drag.pivot;
-                } else {
-                    // The grabbed point follows the cursor in the plane facing the screen.
-                    Vec3 origin, dir;
-                    vp.Unproject(pixel, origin, dir);
-                    const double denom = dir.Dot(vp.direction);
-                    if (std::abs(denom) > 1e-12) {
-                        const double t = (drag.grab - origin).Dot(vp.direction) / denom;
-                        const Vec3 at = origin + dir * t;
-                        // Shifted there first (a part held by nothing just
-                        // follows), then pulled there by the solver as far
-                        // as its constraints let it: on an axle it turns.
-                        // A part tied by nothing simply goes there (the grabbed
-                        // point exactly under the cursor); a tied one stays where
-                        // the solver put it and is only pulled.
-                        bool tied = false;
-                        for (const assembly::Constraint* k : st.assembly.ConstraintsOf(c->id)) tied = tied || !k->suppressed;
-                        if (!tied) c->placement.translation = at - c->placement.rotation * drag.local;
-                        drag.target = at;
-                    }
-                }
-                st.assembly.Touch();
-            }
-    }
+    if (vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ArmComponentDrag(st, hit, pixel);
+    if (drag.armed && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        ContinueComponentDrag(st, vf.projection, pixel, ui.S(kDragStartPixels));
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (drag.moving) mon::Action("assembly", "конец перетаскивания");
         drag = {};

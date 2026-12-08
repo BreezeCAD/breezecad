@@ -20,7 +20,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
+
+namespace bz::doc { struct Projection; }
 
 namespace bz::kernel {
 class Model;
@@ -105,7 +108,9 @@ public:
     /// the triangles ready.
     static void PrepareMeshes(const kernel::Model& model, int quality);
     /// Pre-highlights the face under the cursor (nullopt: nothing).
-    void Hover(std::optional<Vec2> pixel);
+    /// On a fresh point pick, optionally return the unambiguous body for this frame.
+    /// An engaged empty ObjectId means the selector picked nothing.
+    std::optional<ObjectId> Hover(std::optional<Vec2> pixel, bool readBody);
     void SetColors(const ViewportColors& colors);
     /// A static picture behind the model (stretched to the view); 0x0 removes it.
     void SetBackgroundPicture(int width, int height, std::span<const std::uint8_t> rgba);
@@ -194,8 +199,9 @@ public:
     std::vector<SelectedFace> FacesInRect(Vec2 a, Vec2 b, bool crossing);
 
     /// Shows where the bodies of `model` overlap (Model::Interferences),
-    /// over everything else; nullptr hides it. Cheap when unchanged.
-    void ShowInterferences(const kernel::Model* model);
+    /// over everything else. sessionKey identifies the open session across frames.
+    /// nullptr hides it. Cheap when the session and revision are unchanged.
+    void ShowInterferences(const kernel::Model* model, std::string_view sessionKey);
 
     /// Bodies shown faded around the model and never hovered or picked —
     /// the rest of the assembly while one of its parts is edited in place —
@@ -271,7 +277,8 @@ public:
     /// it picks would rebuild the targets every frame for one that does.)
     void ExpirePickingOriginal();
     /// Edge under the cursor (PickTarget::Edges), described for storing.
-    std::optional<doc::EdgeReference> PickEdge(Vec2 pixel);
+    /// Optionally retain the identity of a cap edge for a new sketch projection.
+    std::optional<doc::EdgeReference> PickEdge(Vec2 pixel, doc::Projection* projection = nullptr);
     /// Every edge of the face under the cursor (PickTarget::EdgesAndFaces,
     /// when no edge is nearer), described for storing.
     std::vector<doc::EdgeReference> PickFaceEdges(Vec2 pixel);
@@ -293,6 +300,9 @@ public:
     /// The flat face under `pixel` (or, with `curvedToo`, any face: a curved
     /// one comes as FaceReference::curved).
     std::optional<doc::FaceReference> PickFace(Vec2 pixel, bool curvedToo = false);
+    /// A face in the original history prefix. A zero body ID means that the
+    /// picked body cannot be distinguished by its creator ID.
+    std::optional<SelectedFace> PickOriginalFace(Vec2 pixel, bool curvedToo = false);
     /// Some part of the body being picked on (BeginPickingOriginal) is under `pixel`.
     bool OriginalUnder(Vec2 pixel);
     /// True when both references point at the same face of the original

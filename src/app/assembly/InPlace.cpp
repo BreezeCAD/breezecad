@@ -433,138 +433,299 @@ bool CreatePartPickElement(AppContext& app, Session& session, ObjectId component
 
 // --- saving with the assembly -------------------------------------------------------
 
-bool WriteCreatedParts(Session& as, const std::vector<std::vector<ObjectId>>& users, std::string& error) {
-    if (!as.assembly) return true;
-    for (std::size_t i = 0; i < as.assembly->parts.size(); ++i) {
-        AssemblyState::PartEdit& e = as.assembly->parts[i];
-        if (!e.created || !e.session) continue;
-        // Its component undone (or deleted): no file for it; it stays in
-        // memory in case a redo brings the component back.
-        if (i >= users.size() || users[i].empty()) continue;
+namespace {
+namespace fs = std::filesystem;
+
+// Desktop: preserve the old bytes of part files the ordinary Save replaces.
+// An unsuccessful restore leaves its backup and reports its location.
+class PartWriteRollback {
+public:
+    Status BeforeWrite(const fs::path& output) {
+#if !defined(BZ_MOBILE)
         std::error_code ec;
-        std::filesystem::create_directories(e.file.parent_path(), ec);
-        e.session->RebuildNow();
-        if (const Status s = doc::SaveBzc(e.session->doc, e.file, kGenerator, kernel::GeometryKernelVersion()); !s) {
-            error = std::format("Деталь «{}» не записана: {}", ToUtf8(e.file.filename()), s.GetError().message);
-            return false;
+        const auto type = fs::symlink_status(output, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) return Error{ec.message()};
+        if (!fs::exists(type)) {
+            myParts.push_back({output, {}, false});
+            return Status::Ok();
         }
-        if (!platform::FileWritten(e.file)) {
-            error = std::format("Деталь «{}» не попала в папку проектов", ToUtf8(e.file.filename()));
-            return false;
+        auto dir = output;
+        dir += ".save-backup";
+        if (!fs::create_directory(dir, ec)) {
+            const auto reason = ec ? ec : std::make_error_code(std::errc::file_exists);
+            return Error{Trf("Не удалось создать резервную копию «{}»: {}", ToUtf8(output.filename()), reason.message())};
         }
+        const auto copy = dir / output.filename();
+        if (fs::is_symlink(type)) fs::copy_symlink(output, copy, ec);
+        else fs::copy_file(output, copy, ec);
+        if (ec) {
+            const auto reason = ec.message();
+            RemoveBackup(copy);
+            return Error{reason};
+        }
+        myParts.push_back({output, copy, false});
+#else
+        (void)output;
+#endif
+        return Status::Ok();
     }
-    return true;
-}
 
-std::vector<std::vector<ObjectId>> PartUsers(const Session& as, const std::filesystem::path& file) {
-    std::vector<std::vector<ObjectId>> out;
-    if (!as.assembly) return out;
-    for (const AssemblyState::PartEdit& e : as.assembly->parts) {
-        std::vector<ObjectId> ids;
-        for (const Component& c : as.assembly->assembly.components) {
-            const std::filesystem::path p = assembly::ResolvePartPath(file, c.path);
-            if (p == e.file || SameFile(p, e.file)) ids.push_back(c.id);
-        }
-        out.push_back(std::move(ids));
+    void PartWritten() {
+        if (!myParts.empty()) myParts.back().written = true;
     }
-    return out;
-}
 
-bool WriteEditedParts(Session& as, const std::vector<std::vector<ObjectId>>& users, const std::filesystem::path& target,
-                      std::string& error) {
-    if (!as.assembly) return true;
-    AssemblyState& st = *as.assembly;
-    std::vector<std::size_t> unused;
-    for (std::size_t i = 0; i < st.parts.size() && i < users.size(); ++i) {
-        AssemblyState::PartEdit& e = st.parts[i];
-        // Where its components refer to now: beside the assembly.
-        std::optional<std::filesystem::path> now;
-        for (ObjectId id : users[i])
-            if (const Component* c = st.assembly.FindComponent(id)) {
-                now = assembly::ResolvePartPath(target, c->path);
-                break;
+    std::string Restore() {
+        std::string failures;
+        for (auto part = myParts.rbegin(); part != myParts.rend(); ++part) {
+            std::error_code ec;
+            if (part->written) {
+                if (part->backup.empty()) fs::remove(part->output, ec);
+                else fs::rename(part->backup, part->output, ec);
             }
-        if (!now) {
-            // No component uses it any more (deleted): nothing to write. A
-            // part made here stays in memory (a redo may bring it back);
-            // one read from its file is let go (the file still has it).
-            if (!e.created && e.session.get() != st.InPlaceSession()) unused.push_back(i);
-            e.unused = true;
+            if (ec) {
+                const auto message = part->backup.empty()
+                    ? Trf("Не удалось удалить несохранённую деталь «{}»: {}", ToUtf8(part->output), ec.message())
+                    : Trf("Не удалось восстановить деталь «{}». Резервная копия: {}", ToUtf8(part->output), ToUtf8(part->backup));
+                if (!failures.empty()) failures += '\n';
+                failures += message;
+                log::Error("Assembly rollback: {}", message);
+            } else {
+                RemoveBackup(part->backup);
+            }
+        }
+        myParts.clear();
+        return failures;
+    }
+
+    void Commit() {
+        for (const auto& part : myParts) RemoveBackup(part.backup);
+        myParts.clear();
+    }
+
+private:
+    struct Part {
+        fs::path output;
+        fs::path backup;
+        bool written = false;
+    };
+
+    static void RemoveBackup(const fs::path& backup) {
+        if (backup.empty()) return;
+        std::error_code ec;
+        fs::remove(backup, ec);
+        fs::remove(backup.parent_path(), ec);
+    }
+
+    std::vector<Part> myParts;
+};
+
+// New copies are distinct from updated originals; a failed write may discard them.
+class AssemblySaveFiles {
+public:
+    explicit AssemblySaveFiles(const fs::path& target) : myTarget(target) {}
+    ~AssemblySaveFiles() {
+#if !defined(BZ_MOBILE)
+        for (const auto& file : myFiles) {
+            std::error_code ec;
+            if (fs::is_regular_file(file, ec)) fs::remove(file, ec);
+        }
+#endif
+    }
+
+    fs::path NewPart(const std::string& name) {
+        fs::path file = platform::NewFileBeside(myTarget, name);
+        if (!file.empty()) myFiles.push_back(file);
+        return file;
+    }
+
+    void Commit() { myFiles.clear(); }
+
+private:
+    const fs::path& myTarget;
+    std::vector<fs::path> myFiles;
+};
+
+assembly::GatherResult GatherBeside(assembly::Assembly& assembly, const fs::path& from, const fs::path& target,
+                                     Notifications& notes, AssemblySaveFiles* pending = nullptr) {
+    assembly::PartFolder folder;
+    folder.newFile = [&](const std::string& name) {
+        return pending ? pending->NewPart(name) : platform::NewFileBeside(target, name);
+    };
+    folder.written = platform::FileWritten;
+    folder.subfolders = platform::PartsInSubfolders();
+    auto result = assembly::GatherParts(assembly, from, target, folder);
+    for (const std::string& problem : result.problems) notes.Error(Tr(problem));
+    if (!result.ok)
+        if (const std::string why = platform::BesideProblem(target); !why.empty()) notes.Error(Tr(why));
+    return result;
+}
+
+void ReportCopiedParts(const assembly::GatherResult& gathered, const fs::path& target, Notifications& notes) {
+    if (gathered.copied.empty()) return;
+    std::string names;
+    for (const std::string& name : gathered.copied) names += (names.empty() ? "" : ", ") + name;
+    notes.Info(Trf("Детали скопированы в папку сборки: {}", names));
+    log::Info("Assembly {}: parts copied beside it: {}", ToUtf8(target.filename()), names);
+}
+
+} // namespace
+
+bool GatherAssemblyParts(assembly::Assembly& assembly, const fs::path& from, const fs::path& target, Notifications& notes) {
+    const auto gathered = GatherBeside(assembly, from, target, notes);
+    ReportCopiedParts(gathered, target, notes);
+    return gathered.ok;
+}
+
+namespace {
+
+struct AssemblySaveTarget {
+    const fs::path& source;
+    const fs::path& destination;
+    std::string     oldContext;
+    std::string     newContext;
+    std::string_view generator;
+    std::string     kernelVersion;
+
+    bool IsCopy() const { return !source.empty() && source != destination; }
+};
+
+// Rewrite only edited or renamed parts; repeated occurrences share one output.
+Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const AssemblySaveTarget& save,
+                          AssemblySaveFiles& files, PartWriteRollback& rollback) {
+    std::map<fs::path, fs::path> preparedParts;
+
+    for (Component& c : prepared.components) {
+        const fs::path source = assembly::ResolvePartPath(save.source, c.path);
+        AssemblyState::PartEdit* edit = st.EditOf(source);
+        const fs::path& key = edit ? edit->file : source;
+        const auto [entry, first] = preparedParts.try_emplace(key, source);
+        if (first) {
+            const doc::Document* part = edit ? &edit->session->doc : st.geometry.PartOf(c.id);
+            std::optional<doc::Document> loaded;
+            if (!part && save.oldContext != save.newContext) {
+                auto disk = doc::LoadBzc(source);
+                if (disk) {
+                    loaded.emplace(std::move(*disk));
+                    part = &*loaded;
+                }
+            }
+            const bool rename = part && save.oldContext != save.newContext && UsesPartContext(*part, save.oldContext);
+            const bool needsWrite = edit && (save.IsCopy() || edit->created || edit->session->IsModified());
+            if (rename || needsWrite) {
+                // Persist evaluated parameter values just as an ordinary in-place save does.
+                if (edit) edit->session->RebuildNow();
+                const bool copy = save.IsCopy() || !assembly::LiesWith(save.destination, source, platform::PartsInSubfolders());
+                if (copy) entry->second = files.NewPart(assembly::CopyName(source, save.destination, save.source));
+                const fs::path& output = entry->second;
+                if (output.empty())
+                    return Error{std::format("Не удалось скопировать деталь «{}» в папку сборки", ToUtf8(source.stem()))};
+                std::optional<doc::Document> renamed;
+                if (rename) {
+                    renamed.emplace(part->Clone());
+                    RenamePartContext(*renamed, save.oldContext, save.newContext);
+                    part = &*renamed;
+                }
+                std::vector<std::uint8_t> partPreview;
+                if (copy)
+                    if (auto oldPreview = doc::ReadBzcPreview(source)) partPreview = std::move(*oldPreview);
+                if (!copy) {
+                    if (const Status kept = rollback.BeforeWrite(output); !kept) return kept;
+                }
+                if (const Status s = doc::SaveBzc(*part, output, save.generator, save.kernelVersion, partPreview); !s)
+                    return Error{std::format("Деталь «{}» не записана: {}", ToUtf8(output.filename()), s.GetError().message)};
+                if (!copy) rollback.PartWritten();
+                if (!platform::FileWritten(output))
+                    return Error{std::format("Деталь «{}» не попала в папку проектов", ToUtf8(output.filename()))};
+            }
+        }
+        c.path = assembly::RelativePartPath(save.source, entry->second);
+    }
+
+    return Status::Ok();
+}
+
+Expected<assembly::GatherResult> WriteAssemblyFiles(AssemblyState& state, assembly::Assembly& prepared,
+                                                   const AssemblySaveTarget& save, std::span<const std::uint8_t> preview,
+                                                   Notifications& notes, AssemblySaveFiles& files, PartWriteRollback& rollback) {
+    if (const Status written = WriteAssemblyParts(state, prepared, save, files, rollback); !written)
+        return written.GetError();
+
+    auto gathered = GatherBeside(prepared, save.source, save.destination, notes, &files);
+    if (!gathered.ok)
+        return Error{N_("Сборка НЕ сохранена: не все её детали удалось положить рядом с ней")};
+    const auto& target = save.destination;
+    if (const Status status = assembly::SaveAssembly(prepared, target, save.generator, save.kernelVersion, preview); !status)
+        return status.GetError();
+    if (!platform::FileWritten(target))
+        return Error{Trf("Не удалось записать «{}» в папку проектов: документ НЕ сохранён. "
+                         "Изменения не потеряны — документ открыт, сохраните его ещё раз", ToUtf8(target.filename()))};
+    return gathered;
+}
+
+// Adopt new links and mark parts clean only after the assembly file is written.
+void AdoptSavedPartPaths(AssemblyState& st, assembly::Assembly& prepared, const AssemblySaveTarget& save) {
+    std::map<fs::path, fs::path> paths;
+    for (std::size_t i = 0; i < prepared.components.size(); ++i) {
+        Component& current = st.assembly.components[i];
+        const auto source = assembly::ResolvePartPath(save.source, current.path);
+        const auto output = assembly::ResolvePartPath(save.destination, prepared.components[i].path);
+        if (auto* edit = st.EditOf(source)) paths.try_emplace(edit->file, output);
+        paths.try_emplace(source, output);
+        current.path = std::move(prepared.components[i].path);
+    }
+    st.RebaseHistory(save.source, save.destination, paths, save.oldContext, save.newContext);
+    const Session* activePart = st.InPlaceSession();
+    const auto discard = [&](const AssemblyState::PartEdit& edit) {
+        return edit.unused && !edit.created && edit.session.get() != activePart;
+    };
+    for (AssemblyState::PartEdit& edit : st.parts) {
+        const auto part = paths.find(edit.file);
+        edit.unused = part == paths.end();
+        if (edit.unused) {
+            if (discard(edit)) st.geometry.ForgetPartInMemory(edit.file);
             continue;
         }
-        e.unused = false;
-        const bool moved = !(*now == e.file);
-        if (e.created || moved || e.session->IsModified()) {
-            e.session->RebuildNow();
-            if (const Status s = doc::SaveBzc(e.session->doc, *now, kGenerator, kernel::GeometryKernelVersion()); !s) {
-                error = std::format("Деталь «{}» не записана: {}", ToUtf8(now->filename()), s.GetError().message);
-                return false;
-            }
-            if (!platform::FileWritten(*now)) {
-                error = std::format("Деталь «{}» не попала в папку проектов", ToUtf8(now->filename()));
-                return false;
-            }
-            log::Info("Saved part {} with its assembly", ToUtf8(*now));
-        }
-        if (moved) {
-            st.geometry.ForgetPartInMemory(e.file);
-            if (e.created) {
+        if (const fs::path& output = part->second; output != edit.file) {
+            st.geometry.ForgetPartInMemory(edit.file);
+            if (edit.created && save.source.empty()) {
                 std::error_code ec;
-                std::filesystem::remove(e.file, ec);   // the scratch file: its copy lies beside the assembly now
+                fs::remove(edit.file, ec);
             }
-            e.file = *now;
-            st.geometry.UsePartInMemory(e.file, &e.session->doc, &e.session->model);
+            edit.file = output;
+            st.geometry.UsePartInMemory(edit.file, &edit.session->doc, &edit.session->model);
         }
-        e.session->path = e.file;
-        e.session->MarkSaved();
-        e.created = false;
+        edit.session->path = edit.file;
+        RenamePartContext(edit.session->doc, save.oldContext, save.newContext);
+        edit.session->MarkSaved();
+        edit.created = false;
     }
-    for (std::size_t k = unused.size(); k-- > 0;) {
-        const std::size_t i = unused[k];
-        st.geometry.ForgetPartInMemory(st.parts[i].file);
-        st.parts.erase(st.parts.begin() + static_cast<std::ptrdiff_t>(i));
-    }
-    return true;
+    std::erase_if(st.parts, discard);
+    st.assembly.Touch();
+    if (save.oldContext != save.newContext) st.ForgetAdaptState();
 }
 
-void RenameContext(Session& as, const std::string& from, const std::string& to) {
-    if (!as.assembly || from == to) return;
+} // namespace
+
+Status SaveAssemblyWithParts(Session& as, const fs::path& target, std::string_view generator,
+                             std::span<const std::uint8_t> preview, Notifications& notes) {
     AssemblyState& st = *as.assembly;
-    std::vector<std::filesystem::path> done;
-    for (const Component& c : st.assembly.components) {
-        const doc::Document* part = st.geometry.PartOf(c.id);
-        if (!part) continue;
-        bool uses = false;
-        for (const auto& f : part->Features()) {
-            if (const auto* sk = dynamic_cast<const doc::SketchFeature*>(f.get()))
-                for (const doc::ContextProjection& p : sk->contextProjections) uses = uses || p.assembly == from;
-            if (const auto* ex = dynamic_cast<const doc::ExtrudeFeature*>(f.get()); ex && ex->toContext)
-                uses = uses || ex->toContext->assembly == from;
-        }
-        if (!uses) continue;
-        const std::filesystem::path file = assembly::ResolvePartPath(as.path, c.path);
-        if (std::find(done.begin(), done.end(), file) != done.end()) continue;
-        done.push_back(file);
-        AssemblyState::PartEdit* edit = st.EditOf(file);
-        if (!edit) {
-            Expected<std::unique_ptr<Session>> loaded = Workspace::LoadSession(file, nullptr);
-            if (!loaded) continue;
-            (*loaded)->path = file;
-            st.parts.push_back({file, std::move(*loaded), false});
-            edit = &st.parts.back();
-            edit->session->RebuildNow();   // shown from memory from now on: built first
-            st.geometry.UsePartInMemory(file, &edit->session->doc, &edit->session->model);
-        }
-        for (const auto& f : edit->session->doc.Features()) {
-            if (auto* sk = dynamic_cast<doc::SketchFeature*>(f.get()))
-                for (doc::ContextProjection& p : sk->contextProjections)
-                    if (p.assembly == from) p.assembly = to;
-            if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(f.get()); ex && ex->toContext && ex->toContext->assembly == from)
-                ex->toContext->assembly = to;
-        }
-        edit->session->history.MarkUnsaved();   // written with the assembly
+    const AssemblySaveTarget save{as.path, target, as.ContextName(), ToUtf8(target.stem()), generator,
+                                  kernel::GeometryKernelVersion()};
+    AssemblySaveFiles files(target);
+    assembly::Assembly prepared = st.assembly;
+    PartWriteRollback rollback;
+    const auto written = WriteAssemblyFiles(st, prepared, save, preview, notes, files, rollback);
+    if (!written) {
+        const std::string failures = rollback.Restore();
+        if (!failures.empty()) return Error{std::string(Tr(written.GetError().message)) + '\n' + failures};
+        return written.GetError();
     }
-    st.ForgetAdaptState();
+    rollback.Commit();
+    files.Commit();
+
+    AdoptSavedPartPaths(st, prepared, save);
+    ReportCopiedParts(*written, target, notes);
+    return Status::Ok();
 }
 
 bool PartFreeToOpen(Workspace& workspace, Notifications& notes, const std::filesystem::path& file) {

@@ -283,6 +283,34 @@ TEST_CASE("a flange on part of an edge, a corner tab and cuts: the body") {
     }
 }
 
+TEST_CASE("manual sheet cut rejects a lost selection without changing the plate") {
+    Sheet s;
+    kernel::Model model;
+    model.Rebuild(s.d);
+    const double before = model.Volume();
+
+    auto& sketch = AddSketch(s.d);
+    AddCircle(s.d, sketch, {50, 25}, 5);
+    auto cut = std::make_unique<doc::SheetCutFeature>();
+    cut->id = s.d.Ids().Next();
+    cut->name = "Вырез1";
+    cut->sketch = sketch.id;
+    cut->sheet = s.sheet->id;
+    cut->profiles.automatic = false;
+    cut->profiles.regions = {{50, 25}, {65, 25}};
+    auto& operation = *cut;
+    s.d.Insert(std::move(cut), s.d.FeatureCount());
+    model.Rebuild(s.d);
+    CHECK(operation.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(before));
+
+    operation.profiles.regions.pop_back();
+    s.d.MarkChanged(s.d.FeatureCount() - 1);
+    model.Rebuild(s.d);
+    REQUIRE(operation.status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(before - kPi * 25 * 2).epsilon(1e-6));
+}
+
 TEST_CASE("a flange that goes into another one is reported, the part is still built") {
     Sheet s;
     auto& wall = s.Flange({50, 0, 0}, "25");

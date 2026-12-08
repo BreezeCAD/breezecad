@@ -45,7 +45,7 @@ public:
     bool Busy() const;
 
 private:
-    enum class Route : unsigned char { Ui, View, Pen, Mouse, Numpad, NumpadLine, Canvas, Ignored };
+    enum class Route : unsigned char { Ui, View, Handle, Pen, Mouse, Numpad, NumpadLine, NumpadGap, Canvas, Ignored };
     struct UiFinger {
         int    id = -1;
         ImVec2 start{0, 0}, at{0, 0};
@@ -55,6 +55,8 @@ private:
     };
 
     void Route1(AppContext& app, const PointerEvent& e);
+    /// The calculator captures taps from a finger or a plain stylus tip until release.
+    bool RouteNumpad(AppContext& app, const PointerEvent& e);
     void Wheel(float dx, float dy);   ///< scroll what is under the mouse by this finger travel (dp)
     void Fling(double now);
     void UiEvent(const PointerEvent& e);
@@ -79,6 +81,10 @@ private:
     bool TypeDimensionName(AppContext& app, ImVec2 at);
 
     std::vector<PointerEvent> myQueue;
+    const Session* myHandleDocument = nullptr;
+    OperationEditor* myHandleEditor = nullptr;
+    ObjectId myHandleFeature{};
+    int myHandleId = -1;
     std::map<int, Route>      myRoutes;
     GestureRecognizer         myGestures;
     UiFinger                  myUi;
@@ -115,7 +121,7 @@ private:
     float  mySlop = 10.0f;        ///< the user's tap slop (dp)
     float  myScrollSpeed = 1.0f;
     // The numpad (its keys are not ImGui items: see mobile/Numpad.cpp)
-    int    myNumpadId = -1;       ///< the finger on a key
+    int    myNumpadId = -1;       ///< the pointer on a key
     double myNumpadSince = 0, myNumpadRepeat = 0;
 };
 

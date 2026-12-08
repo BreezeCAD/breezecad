@@ -7,6 +7,8 @@
 #include "core/PathText.h"
 #include "assembly/Solver.h"
 #include "document/BzcFile.h"
+#include "document/ExtrudeFeature.h"
+#include "document/SketchFeature.h"
 #include "core/Monitor.h"
 #include "core/Profile.h"
 
@@ -18,6 +20,34 @@
 namespace bz::app {
 namespace {
 constexpr std::size_t kMaxUndo = 200;
+
+template<class Visit>
+void VisitPartContexts(const doc::Document& part, Visit visit) {
+    for (const auto& feature : part.Features()) {
+        if (auto* sketch = dynamic_cast<doc::SketchFeature*>(feature.get()))
+            for (doc::ContextProjection& projection : sketch->contextProjections) visit(projection.assembly);
+        if (auto* extrusion = dynamic_cast<doc::ExtrudeFeature*>(feature.get()); extrusion && extrusion->toContext)
+            visit(extrusion->toContext->assembly);
+    }
+}
+}
+
+bool UsesPartContext(const doc::Document& part, std::string_view name) {
+    bool found = false;
+    VisitPartContexts(part, [&](const std::string& context) { found |= context == name; });
+    return found;
+}
+
+void RenamePartContext(doc::Document& part, std::string_view from, std::string_view to) {
+    if (from == to) return;
+    bool changed = false;
+    VisitPartContexts(part, [&](std::string& context) {
+        if (context == from) {
+            context = to;
+            changed = true;
+        }
+    });
+    if (changed) part.MarkChanged();
 }
 
 AssemblyState::AssemblyState() {
@@ -236,6 +266,39 @@ void AssemblyState::RecordPartEdit(std::string label, std::string assemblyBefore
     myRedo.clear();
     myAdaptRounds = 0;
     myAdaptStopped = false;
+}
+
+void AssemblyState::RebaseHistory(const std::filesystem::path& from, const std::filesystem::path& target,
+                                  const std::map<std::filesystem::path, std::filesystem::path>& paths,
+                                  std::string_view oldName, std::string_view newName) {
+    if (from == target && std::ranges::all_of(paths, [](const auto& entry) { return entry.first == entry.second; })) return;
+    const auto rebaseAssembly = [&](std::string& json) {
+        auto snapshot = assembly::AssemblyFromJson(json);
+        if (!snapshot) return;
+        for (assembly::Component& component : snapshot->components) {
+            auto file = assembly::ResolvePartPath(from, component.path);
+            if (const auto mapped = paths.find(file); mapped != paths.end()) file = mapped->second;
+            component.path = assembly::RelativePartPath(target, file);
+        }
+        json = assembly::AssemblyToJson(*snapshot);
+    };
+    const auto rebasePart = [&](std::filesystem::path& file, std::string& json) {
+        if (const auto mapped = paths.find(file); mapped != paths.end()) file = mapped->second;
+        if (oldName == newName) return;
+        auto snapshot = doc::DocumentFromJson(json);
+        if (!snapshot || !UsesPartContext(*snapshot, oldName)) return;
+        RenamePartContext(*snapshot, oldName, newName);
+        json = doc::DocumentToJson(*snapshot);
+    };
+    for (auto* history : {&myUndo, &myRedo})
+        for (Step& step : *history) {
+            rebaseAssembly(step.json);
+            for (auto& [file, json] : step.partsBefore) rebasePart(file, json);
+        }
+    if (!inPlaceStart.file.empty()) {
+        rebaseAssembly(inPlaceStart.assembly);
+        rebasePart(inPlaceStart.file, inPlaceStart.part);
+    }
 }
 
 bool AssemblyState::Undo() {

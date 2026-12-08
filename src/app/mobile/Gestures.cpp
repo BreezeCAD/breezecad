@@ -202,8 +202,11 @@ void GestureRecognizer::Cancel() {
 }
 
 void GestureRecognizer::Tick(double time) {
+    // A hold can only start if the gesture has had one finger throughout.
+    if (myFingers.size() != 1 || myMaxFingers != 1) return;
+
     if (myAiming) {
-        if (myDrawing || myFingers.size() != 1 || myMaxFingers != 1) return;
+        if (myDrawing) return;
         const double still = time - myStillSince;
         if (still < myTuning.longPress) {
             if (still > 0.12) {
@@ -216,7 +219,7 @@ void GestureRecognizer::Tick(double time) {
         myStep.drawFrom = myFingers[0].at;
         return;
     }
-    if (myFingers.size() != 1 || myMaxFingers != 1 || myMoved || myConsumed) return;
+    if (myMoved || myConsumed) return;
     const double held = time - myStartTime;
     if (held < myTuning.longPress) {
         // "Зажать и тянуть": the ring fills while the finger stays — shown

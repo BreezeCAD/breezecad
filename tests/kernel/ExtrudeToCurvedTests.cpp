@@ -33,11 +33,12 @@ doc::ExtrudeFeature& AddLyingCylinder(doc::Document& d, double z, double r, doub
 
 /// A rectangle `lo`..`hi` on `plane` extruded up to the curved face picked
 /// at `point` with the outward normal `normal`.
-doc::ExtrudeFeature& AddUpTo(doc::Document& d, ObjectId plane, Vec2 lo, Vec2 hi, Vec3 point, Vec3 normal, BooleanOp op) {
+doc::ExtrudeFeature& AddUpTo(doc::Document& d, ObjectId owner, ObjectId plane, Vec2 lo, Vec2 hi, Vec3 point, Vec3 normal, BooleanOp op) {
     auto& sk = AddSketch(d, plane);
     AddRect(d, sk, lo, hi);
     auto& ex = AddExtrude(d, sk.id, "1", op);
     ex.extent = doc::ExtentType::ToPlane;
+    ex.toFaceBody = owner;
     ex.toFace = {.normal = normal.Normalized(), .point = point, .curved = true};
     return ex;
 }
@@ -74,7 +75,7 @@ TEST_CASE("up to a cylinder made by an extrusion, as a new body and joined") {
         doc::Document d;
         auto& cyl = AddLyingCylinder(d, 40, 20, 60);
         const Vec3 normal{0, 0, -1};
-        auto& post = AddUpTo(d, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, 20}, normal, op);
+        auto& post = AddUpTo(d, cyl.id, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, 20}, normal, op);
         kernel::Model model;
         model.Rebuild(d);
         REQUIRE(cyl.status.state == FeatureState::Ok);
@@ -85,9 +86,9 @@ TEST_CASE("up to a cylinder made by an extrusion, as a new body and joined") {
 
 TEST_CASE("up to a cylinder picked off the middle, on its side") {
     doc::Document d;
-    AddLyingCylinder(d, 40, 20, 60);
+    auto& cyl = AddLyingCylinder(d, 40, 20, 60);
     const double x = 12, z = 40 - std::sqrt(400 - x * x);
-    auto& post = AddUpTo(d, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {x, 3, z}, Vec3{x, 0, z - 40}, BooleanOp::NewBody);
+    auto& post = AddUpTo(d, cyl.id, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {x, 3, z}, Vec3{x, 0, z - 40}, BooleanOp::NewBody);
     kernel::Model model;
     model.Rebuild(d);
     REQUIRE_MESSAGE(post.status.state == FeatureState::Ok, post.status.message);
@@ -96,8 +97,8 @@ TEST_CASE("up to a cylinder picked off the middle, on its side") {
 
 TEST_CASE("a profile longer than the cylinder: its surface carries on past the ends") {
     doc::Document d;
-    AddLyingCylinder(d, 40, 20, 20);   // y from -10 to 10, the post from -15 to 15
-    auto& post = AddUpTo(d, doc::origin::kPlaneXY, {-5, -15}, {5, 15}, {0, 0, 20}, {0, 0, -1}, BooleanOp::NewBody);
+    auto& cyl = AddLyingCylinder(d, 40, 20, 20);   // y from -10 to 10, the post from -15 to 15
+    auto& post = AddUpTo(d, cyl.id, doc::origin::kPlaneXY, {-5, -15}, {5, 15}, {0, 0, 20}, {0, 0, -1}, BooleanOp::NewBody);
     kernel::Model model;
     model.Rebuild(d);
     REQUIRE_MESSAGE(post.status.state == FeatureState::Ok, post.status.message);
@@ -106,8 +107,8 @@ TEST_CASE("a profile longer than the cylinder: its surface carries on past the e
 
 TEST_CASE("up to a cylinder below the sketch") {
     doc::Document d;
-    AddLyingCylinder(d, -40, 20, 60);
-    auto& post = AddUpTo(d, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, -20}, {0, 0, 1}, BooleanOp::NewBody);
+    auto& cyl = AddLyingCylinder(d, -40, 20, 60);
+    auto& post = AddUpTo(d, cyl.id, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, -20}, {0, 0, 1}, BooleanOp::NewBody);
     kernel::Model model;
     model.Rebuild(d);
     REQUIRE_MESSAGE(post.status.state == FeatureState::Ok, post.status.message);
@@ -116,9 +117,9 @@ TEST_CASE("up to a cylinder below the sketch") {
 
 TEST_CASE("from a plane above a lying cylinder down to its top") {
     doc::Document d;
-    AddLyingCylinder(d, 0, 20, 60);
+    auto& cyl = AddLyingCylinder(d, 0, 20, 60);
     auto& wp = AddOffsetPlane(d, doc::origin::kPlaneXY, "50");
-    auto& post = AddUpTo(d, wp.id, {-5, -5}, {5, 5}, {0, 0, 20}, {0, 0, 1}, BooleanOp::Join);
+    auto& post = AddUpTo(d, cyl.id, wp.id, {-5, -5}, {5, 5}, {0, 0, 20}, {0, 0, 1}, BooleanOp::Join);
     kernel::Model model;
     model.Rebuild(d);
     REQUIRE_MESSAGE(post.status.state == FeatureState::Ok, post.status.message);
@@ -134,11 +135,12 @@ TEST_CASE("the sketch plane through a cylinder's axis: the side picked decides t
         doc::Document d;
         auto& base = AddSketch(d);
         AddCircle(d, base, {0, 0}, 20);
-        AddExtrude(d, base.id, "40");
+        auto& cyl = AddExtrude(d, base.id, "40");
         auto& sk = AddSketch(d, doc::origin::kPlaneXZ);
         AddRect(d, sk, {30, 10}, {40, 20});   // off the cylinder: x 30..40
         auto& ex = AddExtrude(d, sk.id, "1", BooleanOp::NewBody);
         ex.extent = doc::ExtentType::ToPlane;
+        ex.toFaceBody = cyl.id;
         ex.toFace = {.normal = {0, side, 0}, .point = {0, 20 * side, 15}, .curved = true};
         kernel::Model model;
         model.Rebuild(d);
@@ -150,12 +152,13 @@ TEST_CASE("the sketch plane through a cylinder's axis: the side picked decides t
         doc::Document d;
         auto& base = AddSketch(d);
         AddCircle(d, base, {0, 0}, 20);
-        AddExtrude(d, base.id, "40");
+        auto& cyl = AddExtrude(d, base.id, "40");
         auto& wp = AddOffsetPlane(d, doc::origin::kPlaneXZ, "50");   // y = -50
         auto& sk = AddSketch(d, wp.id);
         AddRect(d, sk, {-5, 10}, {5, 20});
         auto& ex = AddExtrude(d, sk.id, "1", BooleanOp::Join);
         ex.extent = doc::ExtentType::ToPlane;
+        ex.toFaceBody = cyl.id;
         ex.toFace = {.normal = {0, -1, 0}, .point = {0, -20, 15}, .curved = true};
         kernel::Model model;
         model.Rebuild(d);
@@ -170,7 +173,7 @@ TEST_CASE("up to the inside of a half pipe (a concave face)") {
     doc::Document d;
     auto& box = AddSketch(d);
     AddRect(d, box, {-30, -30}, {30, 30});
-    AddExtrude(d, box.id, "40");
+    auto& troughBody = AddExtrude(d, box.id, "40");
     auto& cut = AddSketch(d, doc::origin::kPlaneXZ);
     AddCircle(d, cut, {0, 40}, 20);
     auto& cutEx = AddExtrude(d, cut.id, "60", BooleanOp::Cut);
@@ -180,6 +183,7 @@ TEST_CASE("up to the inside of a half pipe (a concave face)") {
     AddRect(d, sk, {-5, -5}, {5, 5});
     auto& ex = AddExtrude(d, sk.id, "1", BooleanOp::Join);
     ex.extent = doc::ExtentType::ToPlane;
+    ex.toFaceBody = troughBody.id;
     ex.toFace = {.normal = {0, 0, 1}, .point = {0, 0, 20}, .curved = true};
     kernel::Model model;
     model.Rebuild(d);
@@ -193,8 +197,8 @@ TEST_CASE("up to the inside of a half pipe (a concave face)") {
 
 TEST_CASE("up to a curved face with a draft") {
     doc::Document d;
-    AddLyingCylinder(d, 40, 20, 60);
-    auto& post = AddUpTo(d, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, 20}, {0, 0, -1}, BooleanOp::NewBody);
+    auto& cyl = AddLyingCylinder(d, 40, 20, 60);
+    auto& post = AddUpTo(d, cyl.id, doc::origin::kPlaneXY, {-5, -5}, {5, 5}, {0, 0, 20}, {0, 0, -1}, BooleanOp::NewBody);
     post.taper.expression = "3";
     kernel::Model model;
     model.Rebuild(d);
@@ -227,6 +231,7 @@ TEST_CASE("up to the inside of a funnel: a cone, carried on to its apex and no f
     AddCircle(d, hub, {0, 0}, 14);
     auto& ex = AddExtrude(d, hub.id, "1", BooleanOp::NewBody);
     ex.extent = doc::ExtentType::ToPlane;
+    ex.toFaceBody = rev->id;
     ex.toFace = {.normal = Vec3{-1, 0, 1}.Normalized(), .point = {12, 0, -3}, .curved = true};
     kernel::Model model;
     model.Rebuild(d);

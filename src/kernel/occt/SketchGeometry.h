@@ -6,9 +6,11 @@
 #include "document/SketchFeature.h"
 #include "kernel/Model.h"
 
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 
+#include <utility>
 #include <vector>
 
 namespace bz::kernel::occt {
@@ -19,6 +21,8 @@ struct SketchProfile {
     Frame                     frame;
     std::vector<TopoDS_Face>  faces;
     std::vector<SketchRegion> regions;
+    /// Actual closed-region edges that came from one whole sketch line.
+    std::vector<std::pair<TopoDS_Edge, ObjectId>> wholeLines{};
 };
 
 /// Finds every minimal closed region formed by the sketch's (non-construction)
@@ -31,7 +35,8 @@ Expected<SketchProfile> BuildProfile(const doc::SketchFeature& sketch);
 Expected<TopoDS_Wire> BuildPath(const doc::SketchFeature& sketch);
 
 /// Faces chosen by a profile selection: the automatic set, or the regions
-/// that contain the selection's sample points.
-std::vector<TopoDS_Face> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection);
+/// that contain every explicit sample point. Missing samples invalidate the
+/// whole selection; repeated samples within one face still choose it once.
+Expected<std::vector<TopoDS_Face>> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection);
 
 } // namespace bz::kernel::occt

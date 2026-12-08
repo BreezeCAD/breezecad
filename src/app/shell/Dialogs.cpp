@@ -46,6 +46,7 @@
 #include <nlohmann/json.hpp>
 #include <cstring>
 #include <fstream>
+#include <span>
 #include <vector>
 
 namespace bz::app {
@@ -132,6 +133,30 @@ void DrawBackgroundMenu(AppContext& app) {
     ImGui::EndPopup();
 }
 
+struct MassPropertyValues {
+    std::string unit;
+    std::string mass;
+    std::string volume;
+    std::string area;
+    std::array<std::string, 3> centre;
+    std::array<std::string, 3> size;
+};
+
+MassPropertyValues FormatMassProperties(const kernel::MassProperties& props, const UnitSystem& units, const Material* material) {
+    std::string mass = "\xE2\x80\x94";   // em dash: no density known
+    if (material) {
+        const double grams = props.volume / 1000.0 * material->density;   // mm^3 -> cm^3
+        mass = grams >= 1000.0 ? Trf("{} кг", FormatGrouped(grams / 1000.0, 3)) : Trf("{} г", FormatGrouped(grams, 2));
+    }
+    const double k = units.ToDisplay(1.0, Quantity::Length);   // display units per mm
+    const auto length = [&](double mm) { return FormatValue(mm, Quantity::Length, units, 3); };
+    const Vec3 size = props.bounds.max - props.bounds.min;
+    return {UnitLabel(Quantity::Length, units), std::move(mass),
+            FormatGrouped(props.volume * k * k * k, 2), FormatGrouped(props.area * k * k, 2),
+            {length(props.centre.x), length(props.centre.y), length(props.centre.z)},
+            {length(size.x), length(size.y), length(size.z)}};
+}
+
 /// The "МЦХ" window: mass from the part's material, volume, area, centre of
 /// mass and overall size. Picking a material here sets the part's material.
 void DrawMassProperties(AppContext& app) {
@@ -150,10 +175,6 @@ void DrawMassProperties(AppContext& app) {
         ImGui::EndPopup();
         return;
     }
-    const UnitSystem& units = s->doc.units;
-    const std::string unit = UnitLabel(Quantity::Length, units);
-    const double k = units.ToDisplay(1.0, Quantity::Length);   // display units per mm
-
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Tr("Массово-центровочные характеристики"));
@@ -178,12 +199,8 @@ void DrawMassProperties(AppContext& app) {
     ImGui::Dummy({0, ui.S(6)});
 
     const Material* material = FindMaterial(s->doc.info.material);
-    std::string mass = "\xE2\x80\x94";   // em dash: no density known
-    if (material) {
-        const double grams = props->volume / 1000.0 * material->density;   // mm^3 -> cm^3
-        mass = grams >= 1000.0 ? Trf("{} кг", FormatGrouped(grams / 1000.0, 3)) : Trf("{} г", FormatGrouped(grams, 2));
-    }
-    ValueRow(ui, Tr("Масса"), mass);
+    const MassPropertyValues values = FormatMassProperties(*props, s->doc.units, material);
+    ValueRow(ui, Tr("Масса"), values.mass);
     if (!material) {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
@@ -192,26 +209,24 @@ void DrawMassProperties(AppContext& app) {
         ImGui::PopStyleColor();
     }
     ui::Divider(ui, c.dividerSoft);
-    ValueRow(ui, Tr("Объём"), FormatGrouped(props->volume * k * k * k, 2) + " " + unit + "\xC2\xB3");
-    ValueRow(ui, Tr("Площадь поверхности"), FormatGrouped(props->area * k * k, 2) + " " + unit + "\xC2\xB2");
+    ValueRow(ui, Tr("Объём"), values.volume + " " + values.unit + "\xC2\xB3");
+    ValueRow(ui, Tr("Площадь поверхности"), values.area + " " + values.unit + "\xC2\xB2");
     ui::Divider(ui, c.dividerSoft);
-    const auto length = [&](double mm) { return FormatValue(mm, Quantity::Length, units, 3); };
-    ValueRow(ui, Tr("Центр масс X"), length(props->centre.x) + " " + unit);
-    ValueRow(ui, Tr("Центр масс Y"), length(props->centre.y) + " " + unit);
-    ValueRow(ui, Tr("Центр масс Z"), length(props->centre.z) + " " + unit);
+    ValueRow(ui, Tr("Центр масс X"), values.centre[0] + " " + values.unit);
+    ValueRow(ui, Tr("Центр масс Y"), values.centre[1] + " " + values.unit);
+    ValueRow(ui, Tr("Центр масс Z"), values.centre[2] + " " + values.unit);
     ui::Divider(ui, c.dividerSoft);
-    const Vec3 size = props->bounds.max - props->bounds.min;
     ValueRow(ui, Tr("Габариты X \xC3\x97 Y \xC3\x97 Z"),
-             length(size.x) + " \xC3\x97 " + length(size.y) + " \xC3\x97 " + length(size.z) + " " + unit);
+             values.size[0] + " \xC3\x97 " + values.size[1] + " \xC3\x97 " + values.size[2] + " " + values.unit);
 
     ImGui::Dummy({0, ui.S(8)});
     const float bw = (ImGui::GetContentRegionAvail().x - ui.S(8)) / 2;
     if (ui::SecondaryButton(ui, "##mass-copy", Tr("Копировать"), nullptr, {bw, ui.S(36)})) {
         const std::string text = Trf(
             "Материал: {}\nМасса: {}\nОбъём: {} {}3\nПлощадь: {} {}2\nЦентр масс: {}; {}; {} {}\nГабариты: {} x {} x {} {}\n",
-            material ? std::string(Tr(material->name)) : std::string(Tr("не задан")), mass, FormatGrouped(props->volume * k * k * k, 2), unit,
-            FormatGrouped(props->area * k * k, 2), unit, length(props->centre.x), length(props->centre.y),
-            length(props->centre.z), unit, length(size.x), length(size.y), length(size.z), unit);
+            material ? std::string(Tr(material->name)) : std::string(Tr("не задан")), values.mass,
+            values.volume, values.unit, values.area, values.unit, values.centre[0], values.centre[1],
+            values.centre[2], values.unit, values.size[0], values.size[1], values.size[2], values.unit);
         ImGui::SetClipboardText(text.c_str());
         app.notes.Info(Tr("Характеристики скопированы"));
     }
@@ -515,21 +530,11 @@ void DrawLibraryPart(AppContext& app, const parts::StandardInfo& standard, float
     }
 }
 
-/// "Выбор стандартного изделия": recent parts, the standards filter, the
-/// folders on the left, the chosen part on the right; makes a new part.
-void DrawLibrary(AppContext& app) {
-    if (app.shell.mobile.phone) {   // full screen (mockup 6a)
-        if (app.shell.showLibrary) DrawPhoneLibrary(app);
-        return;
-    }
+/// Draws the catalog and updates the selected product and its parameters.
+void DrawLibrarySelection(AppContext& app) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    if (!BeginDialog(ui, "##library", app.shell.showLibrary, ui.S(1000))) return;
     auto& lib = app.shell.library;
-    const auto close = [&] {
-        app.shell.showLibrary = false;
-        ImGui::CloseCurrentPopup();
-    };
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Tr("Выбор стандартного изделия"));
@@ -626,17 +631,36 @@ void DrawLibrary(AppContext& app) {
     const parts::StandardInfo* standard = parts::FindStandard(lib.chosen.standard);
     ImGui::SameLine(0, gap);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (height - ui.S(40)) - ImGui::GetStyle().ItemSpacing.y);
-    // ImGui closes a dropped list on Esc before this frame's widgets run: what
-    // was open last frame counts too, so that Esc does not close the window.
-    const bool listWasOpen = lib.sizeListOpen;
     lib.sizeListOpen = false;   // DrawLibraryPart says if it is
     ImGui::BeginChild("##library-part", {0, height}, ImGuiChildFlags_None);
     if (standard) DrawLibraryPart(app, *standard, ImGui::GetContentRegionAvail().x - ui.S(8));
     ImGui::EndChild();
+}
+
+/// "Выбор стандартного изделия": recent parts, the standards filter, the
+/// folders on the left, the chosen part on the right and the actions below.
+void DrawLibrary(AppContext& app) {
+    if (app.shell.mobile.phone) {   // full screen (mockup 6a)
+        if (app.shell.showLibrary) DrawPhoneLibrary(app);
+        return;
+    }
+    ui::Ui& ui = app.ui;
+    const ui::ThemeColors& c = ui.C();
+    if (!BeginDialog(ui, "##library", app.shell.showLibrary, ui.S(1000))) return;
+    auto& lib = app.shell.library;
+    const auto close = [&] {
+        app.shell.showLibrary = false;
+        ImGui::CloseCurrentPopup();
+    };
+    // ImGui closes a dropped list on Esc before this frame's widgets run: what
+    // was open last frame counts too, so that Esc does not close the window.
+    const bool listWasOpen = lib.sizeListOpen;
+    DrawLibrarySelection(app);
 
     // Footer.
     ui::Divider(ui, c.dividerSoft);
-    standard = parts::FindStandard(lib.chosen.standard);
+    // The selection can delete a user standard and reload the catalog.
+    const parts::StandardInfo* standard = parts::FindStandard(lib.chosen.standard);
     const parts::Request request{lib.chosen.standard, lib.chosen.size, lib.chosen.length, lib.realThread, lib.appearance,
                                  lib.chosen.inputs};
     if (standard) ValueRow(ui, Tr("Обозначение"), parts::Designation(request));
@@ -677,11 +701,11 @@ void DrawLibrary(AppContext& app) {
         close();
     ImGui::SameLine(0, ui.S(8));
     // In an assembly the part goes into it (its file next to the assembly).
-    if ((ui::PrimaryButton(ui, "##library-create", intoAssembly ? Tr("Вставить в сборку") : Tr("Создать деталь"), "Enter",
-                           {bw, ui.S(36)}, standard != nullptr) ||
-         (standard && ui::EnterPressed() && !lib.sizeListOpen && !listWasOpen)) &&
-        standard && (intoAssembly ? PlaceStandardPart(app, request) : CreateStandardPart(app, request)))
-        close();
+    const bool clicked = ui::PrimaryButton(ui, "##library-create", intoAssembly ? Tr("Вставить в сборку") : Tr("Создать деталь"), "Enter",
+                                           {bw, ui.S(36)}, standard != nullptr);
+    if (standard && (clicked || (ui::EnterPressed() && !lib.sizeListOpen && !listWasOpen))) {
+        if (intoAssembly ? PlaceStandardPart(app, request) : CreateStandardPart(app, request)) close();
+    }
     ImGui::EndPopup();
 }
 
@@ -735,10 +759,14 @@ void DrawLanguageSettings(AppContext& app, float width) {
 /// weak computer.
 void DrawOptimizationSettings(AppContext& app, float width, bool performance) {
     ui::Ui& ui = app.ui;
-    const ui::ThemeColors& c = ui.C();
+    Settings& settings = app.settings;
+    const auto choose = [&](const char* label, const char* id, std::span<const char* const> options, int current) {
+        ui::FieldLabel(ui, label);
+        return ui::Segmented(ui, id, options, current, static_cast<int>(options.size()), width);
+    };
     const auto caption = [&](const std::string& text) {
         ui::FontScope font(ui.fonts.caption);
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(ui.C().textMuted));
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(text.c_str());
         ImGui::PopTextWrapPos();
@@ -746,32 +774,24 @@ void DrawOptimizationSettings(AppContext& app, float width, bool performance) {
         ImGui::Dummy({0, ui.S(6)});
     };
     if (performance) {
-        ui::FieldLabel(ui, Tr("Долгое перестроение"));
         static constexpr std::array<const char*, 2> rebuild{N_("В фоне"), N_("Сразу, окно ждёт")};
-        const int r = app.settings.backgroundRebuild ? 0 : 1;
-        if (const int n = ui::Segmented(ui, "rebuild", rebuild, r, 2, width); n != r) app.settings.backgroundRebuild = n == 0;
+        settings.backgroundRebuild = choose(Tr("Долгое перестроение"), "rebuild", rebuild, settings.backgroundRebuild ? 0 : 1) == 0;
         caption(Tr("В фоне окно не замирает, пока считается тяжёлая операция: модель обновится, когда расчёт закончится. "
                    "«Сразу» — по-старому, на случай если фоновый расчёт ведёт себя странно."));
         return;
     }
-    ui::FieldLabel(ui, Tr("Качество графики"));
     static constexpr std::array<const char*, 3> quality{N_("Высокое"), N_("Среднее"), N_("Слабый компьютер")};
-    if (const int n = ui::Segmented(ui, "graphics", quality, app.settings.graphics, 3, width); n != app.settings.graphics)
-        app.settings.graphics = n;
+    settings.graphics = choose(Tr("Качество графики"), "graphics", quality, settings.graphics);
     caption(Tr("Сглаживание краёв и точность сетки круглых граней. Ниже качество — быстрее показ больших деталей."));
 
-    ui::FieldLabel(ui, Tr("Качество текстур"));
     static constexpr std::array<const char*, 3> textures{N_("Высокое"), N_("Среднее"), N_("Низкое")};
-    if (const int n = ui::Segmented(ui, "textures", textures, app.settings.textureQuality, 3, width); n != app.settings.textureQuality)
-        app.settings.textureQuality = n;
+    settings.textureQuality = choose(Tr("Качество текстур"), "textures", textures, settings.textureQuality);
     caption(Trf("Картинки на гранях хранятся в видеокарте не крупнее {} точек по большей стороне; больше — уменьшаются. "
                 "Ниже качество — меньше памяти и быстрее, но картинка грубее. Файл детали не меняется.",
-                Settings::TextureLimit(app.settings.textureQuality)));
+                Settings::TextureLimit(settings.textureQuality)));
 
-    ui::FieldLabel(ui, Tr("Анимации камеры"));
     static constexpr std::array<const char*, 2> anim{N_("Плавные повороты"), N_("Без анимации")};
-    const int a = app.settings.animations ? 0 : 1;
-    if (const int n = ui::Segmented(ui, "anim", anim, a, 2, width); n != a) app.settings.animations = n == 0;
+    settings.animations = choose(Tr("Анимации камеры"), "anim", anim, settings.animations ? 0 : 1) == 0;
     caption(Tr("Переходы к видам, «Показать всё», вход в эскиз. Без анимации камера переходит сразу."));
 }
 
@@ -890,28 +910,10 @@ void DrawModuleSettings(AppContext& app, float width) {
     ImGui::EndChild();
 }
 
-/// The "Мышь" tab: a ready-made set of view gestures, or each one by hand.
-/// "Управление" → "Мышь" → the hot menu: how it is called and its commands.
-void DrawHotMenuSettings(AppContext& app, float width) {
+static void DrawHotMenuCommands(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
     HotMenuSettings& h = app.settings.hotMenu;
-    ImGui::Dummy({0, ui.S(10)});
-    ui::FieldLabel(ui, Tr("Хот-меню"));
-    static constexpr std::array<const char*, 4> triggers{N_("По набору"), N_("ПКМ + движение"), N_("Shift + ЛКМ + движение"), N_("Выключено")};
-    if (const int n = ui::Segmented(ui, "hot-trigger", triggers, h.trigger, 2, width); n != h.trigger) h.trigger = n;
-    {
-        const HotTrigger now = HotMenuTrigger(app.settings);
-        const std::string note = now == HotTrigger::Off ? std::string(Tr("Хот-меню не вызывается движением; удержание ПКМ на месте по-прежнему открывает его."))
-                               : now == HotTrigger::Right ? std::string(Tr("Сейчас: зажмите ПКМ и ведите в сторону — меню появится сразу. Отпустите на команде."))
-                                                          : std::string(Tr("Сейчас: зажмите Shift и ЛКМ и ведите в сторону — меню появится сразу. Отпустите на команде. Щелчок с Shift по-прежнему добавляет к выбору."));
-        ui::FontScope font(ui.fonts.caption);
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        ImGui::TextUnformatted(note.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::PopStyleColor();
-    }
     ImGui::Dummy({0, ui.S(6)});
     ui::FieldLabel(ui, Tr("Команды хот-меню"));
     static int env = 1;
@@ -956,6 +958,31 @@ void DrawHotMenuSettings(AppContext& app, float width) {
     if (!own.empty() && ui::SecondaryButton(ui, "##hot-default", Tr("Вернуть набор по умолчанию"), nullptr, {width, ui.S(32)})) own.clear();
 }
 
+/// "Управление" → "Мышь" → the hot menu: how it is called and its commands.
+void DrawHotMenuSettings(AppContext& app, float width) {
+    ui::Ui& ui = app.ui;
+    const ui::ThemeColors& c = ui.C();
+    HotMenuSettings& h = app.settings.hotMenu;
+    ImGui::Dummy({0, ui.S(10)});
+    ui::FieldLabel(ui, Tr("Хот-меню"));
+    static constexpr std::array<const char*, 4> triggers{N_("По набору"), N_("ПКМ + движение"), N_("Shift + ЛКМ + движение"), N_("Выключено")};
+    if (const int n = ui::Segmented(ui, "hot-trigger", triggers, h.trigger, 2, width); n != h.trigger) h.trigger = n;
+    {
+        const HotTrigger now = HotMenuTrigger(app.settings);
+        const std::string note = now == HotTrigger::Off ? std::string(Tr("Хот-меню не вызывается движением; удержание ПКМ на месте по-прежнему открывает его."))
+                               : now == HotTrigger::Right ? std::string(Tr("Сейчас: зажмите ПКМ и ведите в сторону — меню появится сразу. Отпустите на команде."))
+                                                          : std::string(Tr("Сейчас: зажмите Shift и ЛКМ и ведите в сторону — меню появится сразу. Отпустите на команде. Щелчок с Shift по-прежнему добавляет к выбору."));
+        ui::FontScope font(ui.fonts.caption);
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextUnformatted(note.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
+    DrawHotMenuCommands(app, width);
+}
+
+/// The "Мышь" tab: a ready-made set of view gestures, or each one by hand.
 void DrawMouseSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
@@ -1090,6 +1117,36 @@ void DrawSketchSettings(AppContext& app, float width) {
     note(Tr("Как в Inventor: в новом эскизе сразу есть точка начала координат детали, связанная с ней."));
 }
 
+void ExportSettingsFile(AppContext& app) {
+    const std::string title = Tr("Настройки BreezeCAD");
+    const auto file = platform::ShowSaveDialog(title, platform::DocumentsDir() / "breezecad-settings.json",
+                                               {{title, "*.json"}}, ".json");
+    if (!file) return;
+    if (app.settings.Export(*file, Version()) && platform::FileWritten(*file))
+        app.notes.Success(Tr("Настройки сохранены в файл"));
+    else
+        app.notes.Error(Tr("Не удалось записать файл в выбранную папку"));
+}
+
+void ImportSettingsFile(AppContext& app) {
+    const std::string title = Tr("Настройки BreezeCAD");
+    const auto file = platform::ShowOpenDialog(title, {{title, "*.json"}}, {});
+    if (!file) return;
+    Expected<Settings> got = Settings::Import(*file, app.settings);
+    if (!got) {
+        app.notes.Error(Tr(got.GetError().message));
+        return;
+    }
+
+    app.settings = std::move(*got);
+    app.actions.ResetChords();
+    for (const auto& [id, chord] : app.settings.shortcuts)
+        app.actions.SetChord(id, ActionRegistry::ParseChord(chord));
+    if (const std::string problem = ApplyLanguage(app.settings); !problem.empty()) app.notes.Error(Tr(problem));
+    app.settings.Save(platform::ConfigDir() / "settings.json");
+    app.notes.Success(Tr("Настройки загружены"));
+}
+
 void DrawGeneralSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     DrawLanguageSettings(app, width);
@@ -1124,29 +1181,11 @@ void DrawGeneralSettings(AppContext& app, float width) {
     ImGui::Dummy({0, ui.S(10)});
     ui::FieldLabel(ui, Tr("Перенос настроек"));
     const float half = (width - ui.S(8)) / 2;
-    if (ui::SecondaryButton(ui, "##export-settings", Tr("Сохранить в файл…"), nullptr, {half, ui.S(32)})) {
-        if (const auto file = platform::ShowSaveDialog(Tr("Настройки BreezeCAD"), platform::DocumentsDir() / "breezecad-settings.json",
-                                                       {{Tr("Настройки BreezeCAD"), "*.json"}}, ".json")) {
-            if (app.settings.Export(*file, Version()) && platform::FileWritten(*file)) app.notes.Success(Tr("Настройки сохранены в файл"));
-            else app.notes.Error(Tr("Не удалось записать файл в выбранную папку"));
-        }
-    }
+    if (ui::SecondaryButton(ui, "##export-settings", Tr("Сохранить в файл…"), nullptr, {half, ui.S(32)}))
+        ExportSettingsFile(app);
     ImGui::SameLine(0, ui.S(8));
-    if (ui::SecondaryButton(ui, "##import-settings", Tr("Загрузить из файла…"), nullptr, {half, ui.S(32)})) {
-        if (const auto file = platform::ShowOpenDialog(Tr("Настройки BreezeCAD"), {{Tr("Настройки BreezeCAD"), "*.json"}}, {})) {
-            if (Expected<Settings> got = Settings::Import(*file, app.settings); !got) {
-                app.notes.Error(Tr(got.GetError().message));
-            } else {
-                app.settings = std::move(*got);
-                // What is applied once rather than read every frame.
-                app.actions.ResetChords();
-                for (const auto& [id, chord] : app.settings.shortcuts) app.actions.SetChord(id, ActionRegistry::ParseChord(chord));
-                if (const std::string problem = ApplyLanguage(app.settings); !problem.empty()) app.notes.Error(Tr(problem));
-                app.settings.Save(platform::ConfigDir() / "settings.json");
-                app.notes.Success(Tr("Настройки загружены"));
-            }
-        }
-    }
+    if (ui::SecondaryButton(ui, "##import-settings", Tr("Загрузить из файла…"), nullptr, {half, ui.S(32)}))
+        ImportSettingsFile(app);
     {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(ui.C().textMuted));
@@ -1154,6 +1193,33 @@ void DrawGeneralSettings(AppContext& app, float width) {
         ImGui::TextUnformatted(Tr("Все настройки одним файлом — для другого компьютера. Недавние файлы, папки и положение окна остаются здесь."));
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
+    }
+}
+
+static void ApplyCapturedShortcut(AppContext& app, ImGuiKeyChord chord) {
+    const std::string taken = app.actions.SetChord(app.shell.captureShortcut, chord);
+    app.shell.shortcutNote.clear();
+    if (!taken.empty())
+        if (const Action* other = app.actions.Find(taken))
+            app.shell.shortcutNote = Trf("{} было у «{}» — снято оттуда", ActionRegistry::ChordText(chord), other->Label());
+    app.shell.captureShortcut.clear();
+    app.settings.shortcutsCustom = true;
+    StoreShortcuts(app);
+}
+
+static void UpdateShortcutCapture(AppContext& app) {
+    if (app.shell.captureShortcut.empty()) return;
+
+    // Capture the first chord pressed, ignoring lone modifiers.
+    for (ImGuiKeyChord chord : app.pressedChords) {
+        const auto key = static_cast<ImGuiKey>(chord & ~ImGuiMod_Mask_);
+        if (key == ImGuiKey_LeftCtrl || key == ImGuiKey_RightCtrl || key == ImGuiKey_LeftShift || key == ImGuiKey_RightShift ||
+            key == ImGuiKey_LeftAlt || key == ImGuiKey_RightAlt || key == ImGuiKey_LeftSuper || key == ImGuiKey_RightSuper)
+            continue;
+
+        if (key == ImGuiKey_Escape) app.shell.captureShortcut.clear();
+        else ApplyCapturedShortcut(app, key == ImGuiKey_Backspace ? 0 : chord);
+        return;
     }
 }
 
@@ -1189,29 +1255,7 @@ void DrawKeyboardSettings(AppContext& app, float width) {
     ImGui::Dummy({0, ui.S(4)});
     ui::TextField(ui, "##shortcut-filter", app.shell.shortcutFilter, width, Tr("Поиск команды"));
     ImGui::Dummy({0, ui.S(2)});
-    // Capturing: the first chord pressed (a lone modifier does not count).
-    if (!app.shell.captureShortcut.empty()) {
-        for (ImGuiKeyChord chord : app.pressedChords) {
-            const auto key = static_cast<ImGuiKey>(chord & ~ImGuiMod_Mask_);
-            if (key == ImGuiKey_LeftCtrl || key == ImGuiKey_RightCtrl || key == ImGuiKey_LeftShift || key == ImGuiKey_RightShift ||
-                key == ImGuiKey_LeftAlt || key == ImGuiKey_RightAlt || key == ImGuiKey_LeftSuper || key == ImGuiKey_RightSuper)
-                continue;
-            if (key == ImGuiKey_Escape) {
-                app.shell.captureShortcut.clear();
-                break;
-            }
-            const ImGuiKeyChord value = key == ImGuiKey_Backspace ? 0 : chord;
-            const std::string taken = app.actions.SetChord(app.shell.captureShortcut, value);
-            app.shell.shortcutNote.clear();
-            if (!taken.empty())
-                if (const Action* other = app.actions.Find(taken))
-                    app.shell.shortcutNote = Trf("{} было у «{}» — снято оттуда", ActionRegistry::ChordText(value), other->Label());
-            app.shell.captureShortcut.clear();
-            app.settings.shortcutsCustom = true;
-            StoreShortcuts(app);
-            break;
-        }
-    }
+    UpdateShortcutCapture(app);
     if (!app.shell.shortcutNote.empty()) {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.warning));
@@ -2103,6 +2147,11 @@ void DrawDialogs(AppContext& app) {
         if (!s) {
             finish(true);
         } else {
+            const auto closeTab = [&] {
+                app.autosave.Discard(*s);
+                app.workspace.Close(index);
+                finish(true);
+            };
             {
                 ui::FontScope font(ui.fonts.title);
                 ImGui::TextUnformatted(Tr("Сохранить изменения?"));
@@ -2134,19 +2183,14 @@ void DrawDialogs(AppContext& app) {
                 } else
 #endif
                 if (app.workspace.Save(*s, false, app.notes, app.settings)) {
-                    app.autosave.Discard(*s);
-                    app.workspace.Close(index);
-                    finish(true);
+                    closeTab();
                 } else {
                     finish(false);
                 }
             }
             ImGui::SameLine(0, ui.S(8));
-            if (ui::SecondaryButton(ui, "##discard", Tr("Не сохранять"), nullptr, {bw, ui.S(36)})) {
-                app.autosave.Discard(*s);
-                app.workspace.Close(index);
-                finish(true);
-            }
+            if (ui::SecondaryButton(ui, "##discard", Tr("Не сохранять"), nullptr, {bw, ui.S(36)}))
+                closeTab();
             ImGui::SameLine(0, ui.S(8));
             if (ui::SecondaryButton(ui, "##cancel", Tr("Отмена"), "Esc", {bw, ui.S(36)}) || ImGui::IsKeyPressed(ImGuiKey_Escape))
                 finish(false);

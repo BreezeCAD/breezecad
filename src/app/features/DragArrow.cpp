@@ -68,7 +68,13 @@ std::optional<double> DragArrow::Update(AppContext& app, const ViewportFrame& vf
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 a = vf.Project(base), b = vf.Project(tip);
     const ImVec2 mouse = ImGui::GetMousePos();
-    const bool overTip = vf.hovered && std::hypot(mouse.x - b.x, mouse.y - b.y) < ui.S(12);
+    auto& mobile = app.shell.mobile;
+    if (mobile.phone) {
+        mobile.handleTouchRadius = ui.S(24);
+        mobile.handleTips.push_back(b);
+    }
+    const float radiusPx = mobile.phone && ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen ? mobile.handleTouchRadius : ui.S(12);
+    const bool overTip = vf.hovered && std::hypot(mouse.x - b.x, mouse.y - b.y) < radiusPx;
     myHot = overTip || myDragging;
     if (myHot) app.shell.handleHot = true;
 
@@ -123,7 +129,13 @@ std::optional<double> DragAngle::Update(AppContext& app, const ViewportFrame& vf
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 knob = vf.Project(at(to));
     const ImVec2 mouse = ImGui::GetMousePos();
-    const bool overKnob = vf.hovered && std::hypot(mouse.x - knob.x, mouse.y - knob.y) < ui.S(12);
+    auto& mobile = app.shell.mobile;
+    if (mobile.phone) {
+        mobile.handleTouchRadius = ui.S(24);
+        mobile.handleTips.push_back(knob);
+    }
+    const float radiusPx = mobile.phone && ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen ? mobile.handleTouchRadius : ui.S(12);
+    const bool overKnob = vf.hovered && std::hypot(mouse.x - knob.x, mouse.y - knob.y) < radiusPx;
     myHot = overKnob || myDragging;
     if (myHot) app.shell.handleHot = true;
 

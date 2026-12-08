@@ -232,6 +232,19 @@ Box2 BoxOfView(AppContext& app, DrawingState& d, const dw::View& v) {
     return b;
 }
 
+// Visiting in draw order keeps projection requests in order; the last hit is on top.
+ObjectId FindTopViewAt(AppContext& app, DrawingState& d,
+                       const std::vector<dw::View>& viewsInDrawOrder, Vec2 sheetPoint) {
+    ObjectId hit{};
+    for (const dw::View& view : viewsInDrawOrder) {
+        const Box2 b = BoxOfView(app, d, view);
+        if (sheetPoint.x >= b.min.x - 2 && sheetPoint.x <= b.max.x + 2 &&
+            sheetPoint.y >= b.min.y - 2 && sheetPoint.y <= b.max.y + 2)
+            hit = view.id;
+    }
+    return hit;
+}
+
 /// A path of a model as the drawing keeps it: relative to a saved drawing, else full.
 std::string ModelPath(const DrawingState& d, const std::filesystem::path& file) {
     if (d.savedAt.empty()) return DrawingState::StoredPath(file);
@@ -429,13 +442,15 @@ void AddSpecification(AppContext& app) {
 void ChangeView(DrawingState& d, ObjectId id, const std::string& label, const std::function<void(dw::View&)>& change) {
     const ObjectId sheet = d.Sheet().id;
     d.Change(label, [&](dw::Drawing& dr) {
-        for (dw::Sheet& s : dr.sheets)
-            if (s.id == sheet)
-                if (dw::Item* item = dw::FindViewItem(s, id))
-                    if (auto v = dw::ReadView(*item)) {
-                        change(*v);
-                        dw::WriteView(*item, *v);
-                    }
+        for (dw::Sheet& s : dr.sheets) {
+            if (s.id != sheet) continue;
+            dw::Item* item = dw::FindViewItem(s, id);
+            if (!item) continue;
+            auto view = dw::ReadView(*item);
+            if (!view) continue;
+            change(*view);
+            dw::WriteView(*item, *view);
+        }
     });
 }
 
@@ -459,6 +474,27 @@ void DeleteView(DrawingState& d, ObjectId id) {
     if (d.selectedView == id) d.selectedView = {};
 }
 
+void ChangeViewScale(DrawingState& d, const dw::View& selected, dw::Scale scale) {
+    const ObjectId main = selected.parent ? selected.parent : selected.id;
+    const ObjectId sheet = d.Sheet().id;
+    d.Change(Tr("Масштаб вида"), [&](dw::Drawing& dr) {
+        for (dw::Sheet& s : dr.sheets) {
+            if (s.id != sheet) continue;
+            std::optional<dw::View> mainView;
+            if (const dw::Item* item = dw::FindViewItem(s, main)) mainView = dw::ReadView(*item);
+            for (dw::Item& item : s.views) {
+                auto view = dw::ReadView(item);
+                if (!view || (view->id != main && view->parent != main)) continue;
+                // Scale projection offsets around the fixed main view.
+                if (mainView && view->id != main)
+                    view->at = mainView->at + (view->at - mainView->at) * (scale.Value() / view->scale.Value());
+                view->scale = scale;
+                dw::WriteView(item, *view);
+            }
+        }
+    });
+}
+
 /// The menu of a view (right click on it or on its row in the tree).
 void ViewMenu(DrawingState& d) {
     if (!ImGui::BeginPopup("##view-menu")) return;
@@ -476,28 +512,10 @@ void ViewMenu(DrawingState& d) {
         ChangeView(d, v.id, Tr("Невидимые линии"), [](dw::View& x) { x.hidden = !x.hidden; });
     if (ImGui::MenuItem(Tr("Осевые линии"), nullptr, v.axes))
         ChangeView(d, v.id, Tr("Осевые линии"), [](dw::View& x) { x.axes = !x.axes; });
-    // The scale goes to the whole group in projection: the main view and the ones with it.
-    const ObjectId main = v.parent ? v.parent : v.id;
     if (ImGui::BeginMenu(Tr("Масштаб"))) {
         for (const dw::Scale& sc : dw::StandardScales()) {
             if (sc.Value() > 20 || sc.Value() < 0.01) continue;   // the usual ones in the menu
-            if (!ImGui::MenuItem(dw::ScaleText(sc).c_str(), nullptr, sc == v.scale)) continue;
-            const ObjectId sheet = d.Sheet().id;
-            d.Change(Tr("Масштаб вида"), [&](dw::Drawing& dr) {
-                for (dw::Sheet& s : dr.sheets) {
-                    if (s.id != sheet) continue;
-                    std::optional<dw::View> head;
-                    if (dw::Item* item = dw::FindViewItem(s, main)) head = dw::ReadView(*item);
-                    for (dw::Item& item : s.views) {
-                        auto x = dw::ReadView(item);
-                        if (!x || (x->id != main && x->parent != main)) continue;
-                        // The ones in projection keep their place from the main view, scaled.
-                        if (head && x->id != main) x->at = head->at + (x->at - head->at) * (sc.Value() / x->scale.Value());
-                        x->scale = sc;
-                        dw::WriteView(item, *x);
-                    }
-                }
-            });
+            if (ImGui::MenuItem(dw::ScaleText(sc).c_str(), nullptr, sc == v.scale)) ChangeViewScale(d, v, sc);
         }
         ImGui::EndMenu();
     }
@@ -520,15 +538,61 @@ ViewDrag& Drag() {
     return drag;
 }
 
+void SetViewPosition(dw::Sheet& sheet, ObjectId id, Vec2 at) {
+    dw::Item* item = dw::FindViewItem(sheet, id);
+    if (!item) return;
+    if (auto view = dw::ReadView(*item)) {
+        view->at = at;
+        dw::WriteView(*item, *view);
+    }
+}
+
 /// The positions of the dragged views, set without an undo step (one comes on release).
 void PlaceDragged(DrawingState& d, const ViewDrag& drag, Vec2 delta) {
-    dw::Sheet& s = d.Sheet();
+    dw::Sheet& sheet = d.Sheet();
     for (const auto& [id, at] : drag.from)
-        if (dw::Item* item = dw::FindViewItem(s, id))
-            if (auto v = dw::ReadView(*item)) {
-                v->at = at + delta;
-                dw::WriteView(*item, *v);
+        SetViewPosition(sheet, id, at + delta);
+}
+
+void BeginViewDrag(ViewDrag& drag, const std::vector<dw::View>& onSheet, ObjectId id, Vec2 at) {
+    const auto v = std::find_if(onSheet.begin(), onSheet.end(), [id](const dw::View& x) { return x.id == id; });
+    drag.view  = v->id;
+    drag.start = at;
+    // A view in projection moves along its link with the main one only (ГОСТ 2.305).
+    if (v->parent) {
+        drag.lockX = v->direction == dw::ViewDirection::Top || v->direction == dw::ViewDirection::Bottom;
+        drag.lockY = !drag.lockX;
+    }
+    for (const dw::View& x : onSheet)
+        if (x.id == v->id || (!v->parent && x.parent == v->id)) drag.from.push_back({x.id, x.at});
+}
+
+void PreviewViewDrag(DrawingState& d, ViewDrag& drag, Vec2 at) {
+    Vec2 delta = at - drag.start;
+    if (drag.lockX) delta.x = 0;
+    if (drag.lockY) delta.y = 0;
+    if (std::abs(delta.x) + std::abs(delta.y) > 0) drag.moved = true;
+    PlaceDragged(d, drag, delta);
+}
+
+void FinishViewDrag(DrawingState& d, ViewDrag& drag, const std::vector<dw::View>& onSheet) {
+    if (drag.moved) {
+        // onSheet holds the last preview. Restore the original positions before the undo snapshot.
+        std::vector<std::pair<ObjectId, Vec2>> to;
+        for (const auto& [id, at] : drag.from)
+            for (const dw::View& v : onSheet)
+                if (v.id == id) to.push_back({id, v.at});
+        PlaceDragged(d, drag, {0, 0});
+        const ObjectId sheetId = d.Sheet().id;
+        d.Change(Tr("Сдвинуть вид"), [&](dw::Drawing& dr) {
+            for (dw::Sheet& s : dr.sheets) {
+                if (s.id != sheetId) continue;
+                for (const auto& [id, at] : to)
+                    SetViewPosition(s, id, at);
             }
+        });
+    }
+    drag = {};
 }
 
 // --- the tree -------------------------------------------------------------------
@@ -816,67 +880,25 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
         view.center = d.center;
     }
 
-    // The view under the cursor: the last drawn on top.
-    std::vector<dw::View> onSheet = dw::ViewsOf(sheet);
-    std::vector<Box2> boxes;
-    for (const dw::View& v : onSheet) boxes.push_back(BoxOfView(app, d, v));
-    const auto viewAt = [&](Vec2 p) -> ObjectId {
-        for (std::size_t i = onSheet.size(); i-- > 0;) {
-            const Box2& b = boxes[i];
-            if (p.x >= b.min.x - 2 && p.x <= b.max.x + 2 && p.y >= b.min.y - 2 && p.y <= b.max.y + 2) return onSheet[i].id;
-        }
-        return {};
-    };
+    const std::vector<dw::View> onSheet = dw::ViewsOf(sheet);
     ViewDrag& drag = Drag();
-    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    const bool leftClicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (hovered && (leftClicked || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
         const Vec2 at = view.ToSheet(io.MousePos);
-        d.selectedView = viewAt(at);
+        d.selectedView = FindTopViewAt(app, d, onSheet, at);
         drag = {};
-        if (d.selectedView && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            const auto v = std::find_if(onSheet.begin(), onSheet.end(), [&](const dw::View& x) { return x.id == d.selectedView; });
-            drag.view  = v->id;
-            drag.start = at;
-            // A view in projection moves along its link with the main one only (ГОСТ 2.305).
-            if (v->parent) {
-                drag.lockX = v->direction == dw::ViewDirection::Top || v->direction == dw::ViewDirection::Bottom;
-                drag.lockY = !drag.lockX;
-            }
-            for (const dw::View& x : onSheet)
-                if (x.id == v->id || (!v->parent && x.parent == v->id)) drag.from.push_back({x.id, x.at});
-        }
+        if (d.selectedView && leftClicked)
+            BeginViewDrag(drag, onSheet, d.selectedView, at);
     }
-    if (drag.view && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        Vec2 delta = view.ToSheet(io.MousePos) - drag.start;
-        if (drag.lockX) delta.x = 0;
-        if (drag.lockY) delta.y = 0;
-        if (std::abs(delta.x) + std::abs(delta.y) > 0) drag.moved = true;
-        PlaceDragged(d, drag, delta);
-    } else if (ImGui::IsItemActive() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+    const bool canvasActive = ImGui::IsItemActive();
+    if (drag.view && canvasActive && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        PreviewViewDrag(d, drag, view.ToSheet(io.MousePos));
+    } else if (canvasActive && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
         d.center = d.center + Vec2{-io.MouseDelta.x / d.zoom, io.MouseDelta.y / d.zoom};
         view.center = d.center;
     }
-    if (drag.view && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (drag.moved) {
-            // One undo step for the whole move: back where they were, then the change.
-            std::vector<std::pair<ObjectId, Vec2>> to;
-            for (const auto& [id, at] : drag.from)
-                for (const dw::View& v : dw::ViewsOf(d.Sheet()))
-                    if (v.id == id) to.push_back({id, v.at});
-            PlaceDragged(d, drag, {0, 0});
-            const ObjectId sheetId = d.Sheet().id;
-            d.Change(Tr("Сдвинуть вид"), [&](dw::Drawing& dr) {
-                for (dw::Sheet& s : dr.sheets)
-                    if (s.id == sheetId)
-                        for (const auto& [id, at] : to)
-                            if (dw::Item* item = dw::FindViewItem(s, id))
-                                if (auto v = dw::ReadView(*item)) {
-                                    v->at = at;
-                                    dw::WriteView(*item, *v);
-                                }
-            });
-        }
-        drag = {};
-    }
+    if (drag.view && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        FinishViewDrag(d, drag, onSheet);
     // Right click on a view (not a drag of the sheet): its menu.
     if (hovered && d.selectedView && ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
         ImGui::GetMouseDragDelta(ImGuiMouseButton_Right).x == 0 && ImGui::GetMouseDragDelta(ImGuiMouseButton_Right).y == 0)

@@ -35,12 +35,25 @@ struct Session::Background {
     doc::Document              doc;     ///< a copy, rebuilt on the other thread
     kernel::Model              model;   ///< a fork of the session's model
     std::size_t                start = 0;
+    RebuildTarget              target;
     std::atomic<std::size_t>   done{0}, total{0};
     std::atomic<bool>          finished{false};
     std::atomic<bool>          cancel{false};   ///< asked to stop: after the operation under way
     std::thread                thread;
     std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
     double                     rebuildMs = 0, meshMs = 0;   ///< for the monitor
+    bool                       resultReady = false;     ///< read by the window only after joining
+    bool                       decisionPending = false;  ///< only the window thread reads or writes this
+
+    bool DrawWaitFrame(const std::function<bool()>& alive) {
+        struct ResetDecision {
+            bool& pending;
+            ~ResetDecision() { pending = false; }
+        };
+        decisionPending = true;
+        const ResetDecision reset{decisionPending};
+        return alive();
+    }
 };
 
 Session::Session() : autosaveKey(NewAutosaveKey()) {}
@@ -49,28 +62,77 @@ Session::~Session() {
     if (myBackground && myBackground->thread.joinable()) myBackground->thread.join();
 }
 
+void Session::RememberPartInput(const std::filesystem::path& file) {
+    myPartInput.reset();
+#if !defined(BZ_MOBILE)
+    if (assembly || drawing || doc.FeatureCount() == 0) return;
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(file, error);
+    if (error) return;
+    try {
+        auto recipe = doc::DocumentToJson(doc);
+        constexpr std::size_t kMaxRecipeBytes = 4 * 1024 * 1024;
+        if (recipe.size() <= kMaxRecipeBytes)
+            myPartInput.emplace(PartInput{std::move(absolute), std::move(recipe), doc.Revision()});
+    } catch (const std::exception&) {
+        // An optional cache must not prevent opening or saving the actual file.
+    }
+#else
+    (void)file;
+#endif
+}
+
+bool Session::HasReusablePart() const {
+    // Only a complete build of the last loaded/saved inputs, never a partial
+    // preview, a failed operation, or an edit discarded when closing the tab.
+    return myPartInput && myPartInput->revision == doc.Revision() &&
+           !IsModified() && !recoveredSinceSave && !importing && mode == EditMode::Model &&
+           !myBackground && !myRebuilding && myBuiltRevision == doc.Revision() &&
+           myRebuildTarget == RebuildTarget{} && myBuiltTarget == RebuildTarget{} &&
+           doc.DirtyFrom() >= doc.FeatureCount() && !model.Bodies().empty() &&
+           std::ranges::none_of(doc.Features(), [](const auto& feature) {
+               return feature->status.state == doc::FeatureState::Error;
+           });
+}
+
+Session::PartBuild Session::TakePartBuild() {
+    // The new tab reads its own appearance and textures from the file.
+    doc.look.pictures.clear();
+    return {std::move(*myPartInput), std::move(doc), std::move(model), myLastRebuildSeconds};
+}
+
+void Session::ReusePart(PartBuild&& previous) {
+    // Read the file first, then transfer results only. Keep the newly
+    // loaded document metadata, undo history, camera and editing state.
+    doc.TakeRebuilt(previous.rebuilt);
+    model = std::move(previous.model);
+    myBuiltRevision = doc.Revision();
+    myBuiltFeatureCount = doc.FeatureCount();
+    myLastRebuildSeconds = previous.rebuildSeconds;
+}
+
 kernel::Model::Progress Session::RebuildProgress() const {
     if (myBackground) return {myBackground->done.load(), myBackground->total.load()};
     return model.RebuildProgress();
 }
 
-void Session::StartBackground(std::size_t limit) {
+void Session::StartBackground() {
     auto job = std::make_unique<Background>();
     job->doc = doc.Clone();
     job->start = model.FirstToRebuild(doc);
     job->model = model.Fork(job->start);
-    const auto shown = myShowAtLimit ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown;
+    job->target = myRebuildTarget;
     Background* b = job.get();
-    b->thread = std::thread([b, limit, shown, quality = myMeshQuality] {
+    b->thread = std::thread([b, quality = myMeshQuality] {
         // RebuildSlice keeps every OCCT error inside the operation that
         // caused it; anything else must not leave this thread — not even a
         // crash (meshing a degenerate shape): this thread is guarded too
         // (core/FaultGuard.h), the window's thread never sees it.
         std::string fault;
         const bool survived = guard::RunGuarded(
-            [b, limit, shown, quality] {
+            [b, quality] {
                 try {
-                    while (!b->model.RebuildSlice(b->doc, limit, shown, 0.0)) {
+                    while (!b->model.RebuildSlice(b->doc, b->target.last, b->target.shown, 0.0)) {
                         const kernel::Model::Progress p = b->model.RebuildProgress();
                         b->total = p.total;
                         b->done = p.done;
@@ -81,6 +143,7 @@ void Session::StartBackground(std::size_t limit) {
                     b->rebuildMs = std::chrono::duration<double, std::milli>(rebuilt - b->began).count();
                     render::Viewport::PrepareMeshes(b->model, quality);
                     b->meshMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rebuilt).count();
+                    b->resultReady = true;
                 } catch (const std::exception& e) {
                     log::Error("Background rebuild failed: {}", e.what());
                 } catch (...) {   // an OCCT failure outside an operation (meshing)
@@ -88,16 +151,23 @@ void Session::StartBackground(std::size_t limit) {
                 }
             },
             &fault);
-        if (!survived) log::Error("Background rebuild stopped by a crash ({}): what it built so far is shown", fault);
+        if (!survived) log::Error("Background rebuild stopped by a crash ({}): discarding the unfinished model", fault);
         mon::WorkDone();
         b->finished = true;
     });
     myBackground = std::move(job);
 }
 
-bool Session::FinishBackground() {
+bool Session::AdoptBackground() {
     std::unique_ptr<Background> job = std::move(myBackground);
     job->thread.join();
+    myRebuilding = false;
+    if (!job->resultReady) return false;
+
+    // The part's revision does not change just because editing moves the
+    // preview stop. Geometry for the previous stop cannot be published.
+    if (job->target != myRebuildTarget) return false;
+
     if (mon::Enabled())
         mon::Timed("rebuild", std::format("в фоне, операции {}..{}, сетка {:.0f} мс, всего до показа {:.0f} мс", job->start, doc.FeatureCount(),
                                           job->meshMs,
@@ -115,7 +185,12 @@ bool Session::FinishBackground() {
     // stayed on screen.
     myBuiltFeatureCount = job->doc.FeatureCount();
     model.Adopt(std::move(job->model), job->start);
-    return current;
+    myBuiltTarget = job->target;
+    if (current) {
+        myBuiltRevision = doc.Revision();
+        myBuiltFeatureCount = doc.FeatureCount();
+    }
+    return true;
 }
 
 std::string Session::Title() const {
@@ -202,8 +277,9 @@ void Session::MarkSaved() {
     recoveredSinceSave = false;
     if (drawing) {
         // Saved to `path`: from now on its models are relative to it.
-        DrawingState::RebasePaths(drawing->drawing, drawing->savedAt, path);
-        drawing->savedAt = path;
+        const auto target = DrawingState::AbsoluteFilePath(path);
+        DrawingState::RebasePaths(drawing->drawing, drawing->savedAt, target);
+        drawing->savedAt = target;
         drawing->MarkSaved();
     } else if (assembly) assembly->MarkSaved();
     else history.MarkSaved();
@@ -222,15 +298,8 @@ bool Session::RebuildIfNeeded() { return Rebuild(40.0); }
 
 bool Session::RebuildNow() { return Rebuild(-1.0); }
 
-void Session::AdoptBackground() {
-    if (FinishBackground()) {
-        myBuiltRevision = doc.Revision();
-        myBuiltFeatureCount = doc.FeatureCount();
-    }
-    myRebuilding = false;
-}
-
 bool Session::RebuildWaiting(const std::function<bool()>& alive) {
+    if (myBackground && myBackground->decisionPending) return false;
     using Clock = std::chrono::steady_clock;
     if (assembly || !alive) {
         RebuildNow();
@@ -241,46 +310,40 @@ bool Session::RebuildWaiting(const std::function<bool()>& alive) {
     // rebuild of its own: twice is enough, the third time is RebuildNow.
     for (int round = 0; round < 2; ++round) {
         if (!myBackground) {
-            const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
-            if (!myBackgroundAllowed || model.EstimateRebuildMs(doc, limit) <= kBackgroundAfterMs) break;
-            StartBackground(limit);
+            if (!myBackgroundAllowed || model.EstimateRebuildMs(doc, myRebuildTarget.last) <= kBackgroundAfterMs) break;
+            StartBackground();
             myRebuilding = true;
         }
-        // The window is drawn while the other thread works: not at once (a
-        // rebuild of a tenth of a second needs no frame), then as often as
-        // a frame takes. `alive` may take the result itself (the frame's own
-        // RebuildIfNeeded): then there is nothing left to wait for.
+        // A re-entrant frame can display progress, but cannot take the job
+        // while it is still collecting the decision to accept or cancel it.
         const Clock::time_point began = Clock::now();
-        bool cancelled = false;
-        while (myBackground && !myBackground->finished) {
+        while (!myBackground->finished) {
             mon::Beat();
             if (std::chrono::duration<double>(Clock::now() - began).count() < 0.1) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
             const Clock::time_point frame = Clock::now();
-            if (!alive() && myBackground && !cancelled) {
-                cancelled = true;
-                myBackground->cancel = true;
+            if (!myBackground->DrawWaitFrame(alive)) {
                 log::Info("Rebuild: cancelled by the user while a command waited for it");
+                auto cancelled = std::move(myBackground);
+                cancelled->cancel = true;
+                cancelled->thread.join();
+                myRebuilding = false;
+                return false;
             }
             // A frame that was not drawn (the window is hidden) must not spin.
             if (std::chrono::duration<double>(Clock::now() - frame).count() < 0.004)
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
-        if (cancelled && myBackground && myBackground->cancel) {
-            std::unique_ptr<Background> job = std::move(myBackground);
-            job->thread.join();
-            myRebuilding = false;
-            return false;   // the fork is dropped: the model shown was never touched
-        }
-        if (myBackground) AdoptBackground();
+        if (!AdoptBackground()) break;   // retry on the window thread
     }
     RebuildNow();
     return true;
 }
 
 bool Session::Rebuild(double budgetMs) {
+    if (myBackground && myBackground->decisionPending) return false;
     if (assembly) {
         // Parts are rebuilt as they load; what is left is cheap (placing).
         prof::Scope scope("assembly");
@@ -289,19 +352,28 @@ bool Session::Rebuild(double budgetMs) {
         return changed;
     }
     bool adopted = false;
+    bool retryOnWindowThread = false;
     if (myBackground) {
         if (budgetMs >= 0 && !myBackground->finished) return false;   // still at it; the window goes on
-        AdoptBackground();
-        adopted = true;
+        adopted = AdoptBackground();
+        retryOnWindowThread = !adopted;
     }
-    // Something left over from a partial rebuild that is no longer limited.
-    const std::size_t limit = myRebuildLimit ? *myRebuildLimit : static_cast<std::size_t>(-1);
-    const bool leftOver = doc.DirtyFrom() < doc.FeatureCount() && doc.DirtyFrom() <= limit;
-    if (doc.Revision() == myBuiltRevision && !leftOver) return adopted;
+    const RebuildTarget target = myRebuildTarget;
+    const bool targetChanged = target != myBuiltTarget;
+    // A previous slice can have seen this revision without reaching the requested stop.
+    const std::size_t dirtyFrom = doc.DirtyFrom();
+    const bool workBeforeStop = dirtyFrom < doc.FeatureCount() && dirtyFrom <= target.last;
+    if (!targetChanged && doc.Revision() == myBuiltRevision && !workBeforeStop) return adopted;
+    if (targetChanged && doc.Revision() == myBuiltRevision && !myRebuilding &&
+        model.TryShowCached(doc, target.last, target.shown)) {
+        myBuiltTarget = target;
+        return true;
+    }
     // A change that needs no rebuild (the look of the part). Not when the
     // last operation went away (undo, delete): nothing after it is dirty,
     // yet the part shown still has it.
-    if (doc.DirtyFrom() >= doc.FeatureCount() && !leftOver && model.Revision() > 0 && doc.FeatureCount() == myBuiltFeatureCount) {
+    if (!targetChanged && dirtyFrom >= doc.FeatureCount() && model.Revision() > 0 &&
+        doc.FeatureCount() == myBuiltFeatureCount) {
         myBuiltRevision = doc.Revision();
         return adopted;
     }
@@ -309,13 +381,14 @@ bool Session::Rebuild(double budgetMs) {
     // rebuild is rebuilt at most every so often, and once more on release:
     // the drag stays smooth instead of waiting for every step.
     const double now = ImGui::GetTime();
-    if (budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) && myLastRebuildSeconds > 0.04 &&
-        now - myLastRebuildAt < std::max(0.25, 3 * myLastRebuildSeconds))
+    if (!retryOnWindowThread && budgetMs >= 0 && !myRebuilding && ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+        myLastRebuildSeconds > 0.04 && now - myLastRebuildAt < std::max(0.25, 3 * myLastRebuildSeconds))
         return false;
     // Long work (a heavy boolean, a part just opened) goes to another
     // thread: one operation alone can take seconds and cannot be sliced.
-    if (budgetMs >= 0 && myBackgroundAllowed && model.EstimateRebuildMs(doc, limit) > kBackgroundAfterMs) {
-        StartBackground(limit);
+    if (budgetMs >= 0 && myBackgroundAllowed && !retryOnWindowThread &&
+        model.EstimateRebuildMs(doc, target.last) > kBackgroundAfterMs) {
+        StartBackground();
         myRebuilding = true;
         return adopted;
     }
@@ -326,8 +399,8 @@ bool Session::Rebuild(double budgetMs) {
     }
     // A slice at a time: the window keeps answering while a large part
     // rebuilds; the part shown changes when the rebuild is done.
-    const bool done = model.RebuildSlice(doc, limit, myShowAtLimit ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown,
-                                         budgetMs);
+    const bool done = model.RebuildSlice(doc, target.last, target.shown, budgetMs);
+    if (done) myBuiltTarget = target;
     myLastRebuildSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     myLastRebuildAt = ImGui::GetTime();
     myBuiltRevision = doc.Revision();

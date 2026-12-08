@@ -179,6 +179,8 @@ void SketchFeature::SaveFields(Json& out) const {
             Json j{{"curve", ToJson(p.curve)}};
             if (p.of == Projection::Of::Edge || p.of == Projection::Of::Vertex) j["edge"] = json_io::ToJson(p.edge);
             if (p.source.IsSet()) j["source"] = SourceToJson(p.source);
+            if (p.extrusionCap)
+                j["extrusionCap"] = {{"operation", ToJson(p.extrusionCap->extrusion)}, {"end", p.extrusionCap->end}};
             switch (p.of) {   // a model edge (the only kind before 0.2.6) writes no "of"
                 case Projection::Of::Edge: break;
                 case Projection::Of::Vertex:
@@ -367,6 +369,16 @@ Status SketchFeature::LoadFields(const Json& in) {
         }
         if ((p.of == Projection::Of::Work || p.of == Projection::Of::Flat) && !ReadMember(j, "work", p.work)) return Bad("projections");
         if (p.of == Projection::Of::Flat && !ReadMember(j, "part", p.part)) return Bad("projections");
+        if (const auto cap = j.find("extrusionCap"); cap != j.end()) {
+            Projection::ExtrusionCap binding;
+            const auto operation = cap->find("operation");
+            const auto end = cap->find("end");
+            if (p.of != Projection::Of::Edge || !p.source.IsSet() || operation == cap->end() || end == cap->end() ||
+                !json_io::Read(*operation, binding.extrusion) || !binding.extrusion || !end->is_boolean())
+                return Bad("projections.extrusionCap");
+            binding.end = end->get<bool>();
+            p.extrusionCap = binding;
+        }
         if (p.of == Projection::Of::Sketch && !p.source.IsSet()) return Bad("projections");
         projected.push_back(p);
     }

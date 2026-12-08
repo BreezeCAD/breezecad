@@ -76,6 +76,60 @@ TEST_CASE("rectangular pattern of a hole in two directions") {
     CHECK(model.Volume() == doctest::Approx(kPlate - 8 * kPi * 16 * 10).epsilon(1e-6));
 }
 
+TEST_CASE("a partially missed cut pattern warns and keeps the cuts it made") {
+    Plate p;
+    auto& pattern = p.Add<doc::PatternFeature>();
+    pattern.sources = {p.hole->id};
+    pattern.count1.expression = "3";
+    kernel::Model model;
+
+    const auto rebuildWithStep = [&](const char* spacing) {
+        pattern.spacing1.expression = spacing;
+        p.d.MarkChanged(3);
+        model.Rebuild(p.d);
+    };
+
+    rebuildWithStep("40");   // copied axes at x=50 and x=90: both inside
+    CHECK(pattern.status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(kPlate - 3 * kHole).epsilon(1e-6));
+
+    rebuildWithStep("50");   // x=60 cuts, x=110 misses
+    CHECK(pattern.status.state == FeatureState::Warning);
+    CHECK(pattern.status.message.find("Пропущено частей выреза: 1 из 2") != std::string::npos);
+    CHECK(model.Volume() == doctest::Approx(kPlate - 2 * kHole).epsilon(1e-6));
+
+    rebuildWithStep("110");   // both copies miss; the original hole remains
+    CHECK(pattern.status.state == FeatureState::Warning);
+    CHECK(pattern.status.message.find("Ни одна копия") != std::string::npos);
+    CHECK(model.Volume() == doctest::Approx(kPlate - kHole).epsilon(1e-6));
+
+    rebuildWithStep("40");   // a successful rebuild clears the old warning
+    CHECK(pattern.status.state == FeatureState::Ok);
+    CHECK(pattern.status.message.empty());
+    CHECK(model.Volume() == doctest::Approx(kPlate - 3 * kHole).epsilon(1e-6));
+}
+
+TEST_CASE("a pattern reports both a separate addition and a skipped cut") {
+    Plate p;
+    auto& sketch = AddSketch(p.d);
+    AddRect(p.d, sketch, {75, 20}, {85, 30});
+    auto& extra = AddExtrude(p.d, sketch.id, "5", doc::BooleanOp::Join);
+    extra.reversed = true;
+
+    auto& pattern = p.Add<doc::PatternFeature>();
+    pattern.sources = {extra.id, p.hole->id};
+    pattern.count1.expression = "2";
+    pattern.spacing1.expression = "110";
+    kernel::Model model;
+    model.Rebuild(p.d);
+
+    REQUIRE(extra.status.state == FeatureState::Ok);
+    CHECK(pattern.status.state == FeatureState::Warning);
+    CHECK(pattern.status.message.find("Отдельных добавленных кусков: 1") != std::string::npos);
+    CHECK(pattern.status.message.find("Пропущено частей выреза: 1 из 1") != std::string::npos);
+    CHECK(model.Volume() == doctest::Approx(kPlate - kHole + 2 * 10 * 10 * 5).epsilon(1e-6));
+}
+
 TEST_CASE("circular pattern over part of a turn") {
     Plate p;
     // Around Z through the origin: a hole at (50, 5) is copied 20 and 40

@@ -19,6 +19,19 @@
 
 namespace bz::kernel::occt {
 
+struct BoundCapEdge {
+    doc::SketchSource source;
+    bool end;
+    TopoDS_Edge edge;
+};
+
+struct PrismEdgeHistory;
+struct SketchProfile;
+/// Associate a full straight profile edge with its unique sketch line, then
+/// retain only cap edges that actually survived construction of the body.
+std::vector<BoundCapEdge> BindPrismCaps(ObjectId sketch, const SketchProfile& profile,
+                                       const TopoDS_Shape& body, double depth, const std::vector<PrismEdgeHistory>& history);
+
 /// The profile curve `edge` was made from: a line, circle or arc of a sketch
 /// of `doc` before feature number `beforeIndex` that an operation used, with
 /// the edge lying on it (parallel to the sketch, moved along its normal).

@@ -2,6 +2,7 @@
 // file written through the session and model paths kept relative to it.
 
 #include "app/Session.h"
+#include "core/PathText.h"
 #include "drawing/DrawingFile.h"
 
 #include <doctest.h>
@@ -83,5 +84,45 @@ TEST_CASE("models: full paths before the first save, relative after it") {
     REQUIRE(copied);
     CHECK(copied->models[0].path == "Детали/Вал.bzc");
     CHECK(s.drawing->drawing.models[0].path == "../Детали/Вал.bzc");   // the open drawing is still its own file's
+    fs::remove_all(root);
+}
+
+TEST_CASE("undo and redo keep the drawing model after saving in different directories") {
+    const fs::path root = fs::temp_directory_path() / "bz_drawing_history";
+    fs::remove_all(root);
+    fs::create_directories(root / "old");
+    fs::create_directories(root / "edit");
+    fs::create_directories(root / "redo" / "nested");
+
+    const auto source = root / "old" / "Part.bzc";
+    Session s;
+    auto& state = s.MakeDrawing();
+    state.drawing.models.push_back({state.drawing.Ids().Next(), DrawingState::StoredPath(source), {}});
+    const auto save = [&](const fs::path& file) {
+        REQUIRE(s.WriteFile(file, "BreezeCAD test"));
+        s.path = file;
+        s.MarkSaved();
+    };
+    const auto modelAt = [](const drawing::Drawing& doc, const fs::path& file) {
+        return (file.parent_path() / PathFromUtf8(doc.models.at(0).path)).lexically_normal();
+    };
+
+    save(root / "old" / "Sheet.bzd");
+    CHECK(state.drawing.models[0].path == "Part.bzc");
+    state.Change("change sheet size", [](drawing::Drawing& doc) { doc.sheets.front().size = drawing::SheetSize::A1; });
+    save(root / "edit" / "Sheet.bzd");
+    CHECK(modelAt(state.drawing, state.savedAt) == source);
+    s.Undo();
+    CHECK(state.Sheet().size == drawing::SheetSize::A3);
+    CHECK(modelAt(state.drawing, state.savedAt) == source);
+
+    save(root / "redo" / "nested" / "Sheet.bzd");
+    s.Redo();
+    CHECK(state.Sheet().size == drawing::SheetSize::A1);
+    CHECK(modelAt(state.drawing, state.savedAt) == source);
+    REQUIRE(s.WriteFile(s.path, "BreezeCAD test"));
+    const auto reopened = drawing::LoadDrawing(s.path);
+    REQUIRE(reopened);
+    CHECK(modelAt(*reopened, s.path) == source);
     fs::remove_all(root);
 }

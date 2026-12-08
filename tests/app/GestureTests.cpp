@@ -41,6 +41,50 @@ TEST_CASE("Gestures: a slow touch is no tap, a held one is the menu") {
     CHECK_FALSE(g.Take().tap);
 }
 
+TEST_CASE("Gestures: a hold requires one finger throughout the gesture") {
+    GestureRecognizer g = Recognizer(false);
+    g.Down(1, {50, 50}, 0.0);
+    SUBCASE("one finger opens the menu") {
+        g.Tick(1.0);
+        const auto step = g.Take();
+        REQUIRE(step.longPress);
+        CHECK(*step.longPress == Vec2{50, 50});
+    }
+    SUBCASE("lifting the second finger does not restore the hold") {
+        g.Down(2, {100, 50}, 0.1);
+        g.Up(2, {100, 50}, 0.2);
+        g.Tick(1.0);
+        const auto step = g.Take();
+        CHECK_FALSE(step.longPress);
+        CHECK_FALSE(step.drawFrom);
+    }
+}
+
+TEST_CASE("Gestures: aim hold requires one finger throughout the gesture") {
+    GestureRecognizer g;
+    GestureRecognizer::Mode mode{false, false, false, GestureRecognizer::DefaultDrags(false)};
+    mode.drawAim = true;
+    g.SetMode(mode);
+    g.Down(1, {50, 50}, 0.0);
+    REQUIRE(g.Take().aimAt);
+    SUBCASE("one finger starts drawing at the aim point") {
+        g.Tick(1.0);
+        const auto step = g.Take();
+        REQUIRE(step.drawFrom);
+        CHECK(*step.drawFrom == Vec2{50, 50});
+        CHECK_FALSE(step.longPress);
+    }
+    SUBCASE("lifting the second finger does not restore the hold") {
+        g.Down(2, {100, 50}, 0.1);
+        REQUIRE(g.Take().aimCancelled);
+        g.Up(2, {100, 50}, 0.2);
+        g.Tick(1.0);
+        const auto step = g.Take();
+        CHECK_FALSE(step.drawFrom);
+        CHECK_FALSE(step.longPress);
+    }
+}
+
 TEST_CASE("Gestures: a slow but still touch, released before the menu, is a tap") {
     GestureRecognizer g = Recognizer(false);
     g.Down(1, {50, 50}, 0.0);

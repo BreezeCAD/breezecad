@@ -65,6 +65,22 @@ TEST_CASE("blind and through holes") {
     CHECK(Cut(model) == doctest::Approx(kPi * 25 * 30).epsilon(1e-4));
 }
 
+TEST_CASE("hole without a sketch cannot succeed when all drill centres miss the body") {
+    Plate p;
+    auto& hole = p.AddHole(HoleType::Simple, false);
+    hole.centres = {{1000, 1000}};
+    kernel::Model model;
+    model.Rebuild(p.d);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox));
+
+    hole.centres = {{0, 0}};
+    p.d.MarkChanged(2);
+    model.Rebuild(p.d);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * 25 * 10).epsilon(1e-4));
+}
+
 TEST_CASE("counterbore and countersink") {
     Plate p;
     auto& bore = p.AddHole(HoleType::Counterbore, true);
@@ -144,7 +160,7 @@ struct Boss {
         h->id = d.Ids().Next();
         h->name = d.UniqueFeatureName("Отверстие");
         h->face = {{0, 0, 1}, {20, 10, 30}};
-        h->centres = {{0, 0}};
+        h->centres = {{22, 10}};   // 2 mm off axis, but still on the boss
         h->diameter.expression = "4";
         h->depth.expression = "8";
         auto* raw = h.get();
@@ -177,6 +193,9 @@ TEST_CASE("a hole coaxial with a round edge sits on its axis and follows it") {
     kernel::Model model;
     model.Rebuild(b.d);
     REQUIRE(hole.status.state == FeatureState::Ok);
+    // Before coaxial alignment this is a genuine off-axis cut, not a miss.
+    const double boss = 120.0 * 80.0 * 10.0 + kPi * 25.0 * 20.0;
+    CHECK(model.Volume() == doctest::Approx(boss - kPi * 4.0 * 8.0).epsilon(1e-4));
     // The rim as the kernel describes it (as a click would give it).
     hole.concentric = {doc::HoleAxis{0, TopRim({20, 10}), std::nullopt}};
     b.d.MarkChanged(static_cast<std::size_t>(b.d.IndexOf(hole.id)));
@@ -191,7 +210,6 @@ TEST_CASE("a hole coaxial with a round edge sits on its axis and follows it") {
     CHECK(hole.centres[0].x == doctest::Approx(-15.0));
     CHECK(hole.centres[0].y == doctest::Approx(5.0));
     // Drilled where the boss is: the volume lost is the Ø4×8 hole.
-    const double boss = 120.0 * 80.0 * 10.0 + kPi * 25.0 * 20.0;
     CHECK(model.Volume() == doctest::Approx(boss - kPi * 4.0 * 8.0).epsilon(1e-4));
 }
 

@@ -58,6 +58,14 @@ struct Projection {
     Vec3          at;       ///< Vertex: where the vertex was at the last rebuild
     ObjectId      work;     ///< Work: the work plane, axis, point or origin element; Flat: the «Лист»
     int           part = 0; ///< Flat: which curve — the outline's segments (outer loop, then holes), then the bend lines
+
+    /// A known cap edge: follow the named extrusion and source curve, never a lookalike.
+    struct ExtrusionCap {
+        ObjectId extrusion;
+        bool end = false;  ///< false: starting cap; true: ending cap (also for reversed distances)
+        bool operator==(const ExtrusionCap&) const = default;
+    };
+    std::optional<ExtrusionCap> extrusionCap{};
 };
 
 /// An edge of another part of an assembly, projected into this part's

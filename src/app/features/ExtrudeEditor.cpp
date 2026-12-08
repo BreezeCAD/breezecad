@@ -35,7 +35,8 @@ std::unique_ptr<doc::SketchSolidFeature> ExtrudeEditor::Create(Session& session,
 
 void ExtrudeEditor::LoadTexts(const doc::Feature& feature) {
     const auto& f = static_cast<const doc::ExtrudeFeature&>(feature);
-    myDistance = f.distance.expression;
+    myDistance = f.HasMeasuredExtent() ? std::string{} : f.distance.expression;
+    myDepthRevision.reset();
     myTaper = f.taper.expression;
     myDistance2 = f.distance2.expression;
     myAutoDirection.Reset();
@@ -53,7 +54,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
     auto& f = static_cast<doc::ExtrudeFeature&>(feature);
     if (f.extent == ExtentType::ToPlane) {
         myArrow.Release();
-        if (!f.toPlane && !f.toFace.IsSet()) myPickTarget = true;
+        if (!f.toContext && !f.toPlane && (!f.toFace.IsSet() || !f.toFaceBody)) myPickTarget = true;
         if (!myPickTarget) return false;
         // A flat face of the body under the cursor; elsewhere an origin or
         // work plane. Planes lie over the body, so they are offered only
@@ -65,9 +66,14 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
         // Another part's face nearer than this part's own (edited in an assembly): that one.
         const bool contextNearer = session.host && session.host->assembly && view.vf.hovered && app.viewport.PickContextFace(at);
         if (!contextNearer && view.vf.hovered && app.viewport.OriginalUnder(at)) {
-            const std::optional<doc::FaceReference> face = app.viewport.PickFace(at, true);
+            const auto face = app.viewport.PickOriginalFace(at, true);
             if (face && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                f.toFace = *face;
+                if (!face->body) {
+                    app.notes.Info(Tr("Это тело нельзя однозначно определить: выберите другую грань или плоскость"));
+                    return true;
+                }
+                f.toFace = face->face;
+                f.toFaceBody = face->body;
                 f.toPlane = {};
                 f.toContext.reset();
                 myPickTarget = false;
@@ -98,6 +104,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
                     if (const assembly::Component* c = st.assembly.FindComponent(ctx->body)) link.componentName = c->name;
                     f.toContext = std::move(link);
                     f.toFace = {};
+                    f.toFaceBody = {};
                     f.toPlane = {};
                     myPickTarget = false;
                     Changed(session);
@@ -108,6 +115,7 @@ bool ExtrudeEditor::PickInViewport(AppContext& app, Session& session, doc::Sketc
         PickPlane(app, session, f.toPlane, view.vf);
         if (f.toPlane != before) {
             f.toFace = {};
+            f.toFaceBody = {};
             f.toContext.reset();
             myPickTarget = false;
         }
@@ -169,6 +177,31 @@ void ExtrudeEditor::OperationChanged(Session& session, doc::SketchSolidFeature& 
     f.reversed = myAutoDirection.OnOperation(before, f.operation, f.reversed, side);
 }
 
+void ExtrudeEditor::DrawMeasuredDistance(AppContext& app, Session& session, doc::ExtrudeFeature& f, float width) {
+    std::optional<double> depth;
+    const auto index = static_cast<std::size_t>(session.doc.IndexOf(f.id));
+    if (index < session.doc.DirtyFrom()) {
+        const auto revision = session.model.Revision();
+        if (myDepthRevision != revision) {
+            myDepth = session.model.ExtrusionDepth(session.doc, f);
+            myDepthRevision = revision;
+        }
+        depth = myDepth;
+    }
+
+    const auto name = f.distance.name.empty() ? session.doc.NextParameterName() : f.distance.name;
+    const auto value = depth ? FormatValue(std::abs(*depth), Quantity::Length, session.doc.units) : "—";
+    const std::string hint = name + " (" + value + ")";
+    Section(app, Tr("Расстояние"));
+    // The pending input is not the measured value, and must not overwrite
+    // the old parameter before the feature keeps it as an independent name.
+    Parameter draft{.name = {}, .expression = {}, .quantity = Quantity::Length, .value = 0, .error = {}};
+    if (ParameterField(app, session, "distance", myDistance, draft, width, false, true, hint.c_str())) {
+        f.SetManualDistance(session.doc, myDistance, depth);
+        myPickTarget = false;
+    }
+}
+
 void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSolidFeature& feature, float width) {
     auto& f = static_cast<doc::ExtrudeFeature&>(feature);
     ui::Ui& ui = app.ui;
@@ -176,6 +209,7 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
     // "Through all" only makes sense for cuts.
     if (f.operation != BooleanOp::Cut && f.extent == ExtentType::ThroughAll) {
         f.extent = ExtentType::Distance;
+        myDistance = f.distance.expression;
         Changed(session);
     }
 
@@ -195,6 +229,7 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
                 f.reversed = chosen == 1;
                 if (both) f.extent = ExtentType::Distance;
             } else {
+                if (f.HasMeasuredExtent()) myDistance = f.distance.expression;
                 f.extent = chosen == 3 ? ExtentType::Asymmetric : ExtentType::Symmetric;
                 if (f.extent == ExtentType::Asymmetric && f.distance2.name.empty()) f.distance2.name = session.doc.NextParameterName();
             }
@@ -218,6 +253,8 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
         if (chosen != current) {
             f.extent = chosen == 1 ? ExtentType::ToPlane : chosen == 2 ? ExtentType::ThroughAll : ExtentType::Distance;
             myPickTarget = chosen == 1;
+            myDistance = f.HasMeasuredExtent() ? std::string{} : f.distance.expression;
+            myDepthRevision.reset();
             Changed(session);
         }
     }
@@ -235,7 +272,7 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
                                                         : Trf("грань «{}»", f.toContext->componentName);
         } else if (const doc::Feature* p = f.toPlane ? session.doc.Find(f.toPlane) : nullptr) {
             target = p->name;
-        } else if (f.toFace.IsSet()) {
+        } else if (f.toFace.IsSet() && f.toFaceBody) {
             target = f.toFace.curved ? Tr("кривая грань") : Tr("плоская грань");
         }
         if (PickChip(ui, "##to", Tr("До"), target, myPickTarget, width)) myPickTarget = true;
@@ -247,7 +284,10 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
     }
     Gap(app);
 
-    if (f.extent == ExtentType::Distance || f.extent == ExtentType::Symmetric) {
+    if (f.HasMeasuredExtent()) {
+        DrawMeasuredDistance(app, session, f, width);
+        Gap(app);
+    } else if (f.extent == ExtentType::Distance || f.extent == ExtentType::Symmetric) {
         Section(app, f.extent == ExtentType::Symmetric ? Tr("Расстояние (всего)") : Tr("Расстояние"));
         ParameterField(app, session, "distance", myDistance, f.distance, width, myFocusFirstField);
         Gap(app);

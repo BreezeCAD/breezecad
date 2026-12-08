@@ -57,7 +57,7 @@ protected:
     /// The feature being edited (nullptr when it vanished).
     doc::Feature* Edited(Session& session) const;
     /// Marks the feature changed so the model rebuilds.
-    void Changed(Session& session) const;
+    void Changed(Session& session);
 
     void Section(AppContext& app, const char* label) const;
     void Gap(AppContext& app) const;
@@ -65,7 +65,7 @@ protected:
     /// Expression field for `parameter` with an "fx" variables menu. Enter
     /// finishes the operation. Returns true when the expression changed.
     bool ParameterField(AppContext& app, Session& session, const char* id, std::string& text, Parameter& parameter,
-                        float width, bool focus, bool showFx = true);
+                        float width, bool focus, bool showFx = true, const char* placeholder = nullptr);
 
     /// A list of the features before this one that `eligible` accepts, each
     /// with a check box; `chosen` keeps document order. Shows `emptyText`

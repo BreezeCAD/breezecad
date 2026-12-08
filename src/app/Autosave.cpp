@@ -29,6 +29,52 @@ std::string NowText() {
                  : std::string{};
 }
 
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+// Missing or malformed legacy metadata has no valid published slot. An
+// unreadable index is different: do not guess which slot is safe to replace.
+Expected<Json> ReadIndex(const fs::path& index) {
+    std::error_code ec;
+    const auto type = fs::status(index, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) return Error{ec.message()};
+    if (!fs::is_regular_file(type)) return Json{};
+    std::ifstream in(index, std::ios::binary);
+    if (!in) return Error{"Cannot open recovery index"};
+    try {
+        return Json::parse(in, nullptr, false);
+    } catch (const std::ios_base::failure& e) {
+        return Error{e.what()};
+    }
+}
+
+Status WriteIndexFile(const fs::path& path, std::string_view contents) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return Error{"Cannot open staged recovery index"};
+    out << contents;
+    out.close(); // check buffered writes too
+    return out ? Status::Ok() : Status{Error{"Cannot write staged recovery index"}};
+}
+
+Status PublishIndex(const fs::path& index, std::string_view contents) {
+    auto staging = index;
+    staging += ".saving";
+    std::error_code ec;
+    // Reserve a private staging directory. Never open or clean an entry
+    // left there by another writer. The final rename stays on one volume.
+    if (!fs::create_directory(staging, ec))
+        return Error{ec ? ec.message() : "Recovery index staging path is already occupied"};
+    const auto path = staging / index.filename();
+    Status result = WriteIndexFile(path, contents);
+    if (result) {
+        fs::rename(path, index, ec);
+        if (ec) result = Error{ec.message()};
+    }
+    fs::remove(path, ec);
+    fs::remove(staging, ec);
+    return result;
+}
+
 } // namespace
 
 bool Autosave::Update(Session& session, const Settings& settings, double now, double idleSeconds) {
@@ -56,12 +102,16 @@ bool Autosave::Write(Session& session, double now) {
 
     // Rotate slots 1..3 by reading the last slot from info.json.
     int slot = 1;
-    if (std::ifstream in(folder / "info.json"); in) {
-        const nlohmann::json info = nlohmann::json::parse(in, nullptr, false);
-        int last = 0;   // a hand-edited "slot": "2" must not throw (B-11)
-        if (info.is_object() && doc::json_io::ReadMember(info, "slot", last))
-            slot = (last % kCopies + kCopies) % kCopies + 1;
+    const auto index = folder / "info.json";
+    const auto previous = ReadIndex(index);
+    if (!previous) {
+        log::Warn("Cannot read recovery index for {}: {}", session.Title(), previous.GetError().message);
+        session.unsavedSince = now;
+        return false;
     }
+    int last = 0;
+    if (previous->is_object() && doc::json_io::ReadMember(*previous, "slot", last))
+        slot = (last % kCopies + kCopies) % kCopies + 1;
     const std::filesystem::path copy = folder / std::format("copy{}.bzc", slot);
     const Status status = session.WriteFile(copy, "BreezeCAD autosave");
     if (!status) {
@@ -90,12 +140,23 @@ bool Autosave::Write(Session& session, double now) {
     }
     const nlohmann::json info{{"title", session.Title()}, {"original", ToUtf8(session.path)},
                               {"slot", slot}, {"savedAt", NowText()}, {"parts", parts}};
-    std::ofstream(folder / "info.json", std::ios::trunc) << info.dump(1);
+    if (const Status published = PublishIndex(index, info.dump(1)); !published) {
+        log::Warn("Cannot publish recovery index for {}: {}", session.Title(), published.GetError().message);
+        session.unsavedSince = now;
+        return false;
+    }
 
     session.autosavedRevision = session.ContentRevision();
     session.unsavedSince = now;   // next copy after another interval of changes
     log::Info("Autosaved {} to slot {}", session.Title(), slot);
     return true;
+}
+
+void Autosave::ResumeRecoveredCopy(Session& session, const RecoverableDocument& doc) const {
+    // The slot already contains this revision. A second interruption before
+    // the next edit must not lose it, and later writes should rotate it in place.
+    session.autosaveKey = ToUtf8(doc.folder.filename());
+    session.autosavedRevision = session.ContentRevision();
 }
 
 void Autosave::Discard(const Session& session) const {
@@ -108,10 +169,9 @@ std::vector<RecoverableDocument> Autosave::FindRecoverable() const {
     std::error_code ec;
     for (const auto& entry : FolderEntries(myRoot)) {   // never throws (B-20)
         if (!IsFolder(entry)) continue;
-        std::ifstream in(entry.path() / "info.json");
-        if (!in) continue;
-        const nlohmann::json info = nlohmann::json::parse(in, nullptr, false);
-        if (!info.is_object()) continue;
+        const auto loaded = ReadIndex(entry.path() / "info.json");
+        if (!loaded || !loaded->is_object()) continue;
+        const Json& info = *loaded;
         // Fields of another type are skipped, not thrown (B-11): this runs before the window.
         int slot = 1;
         std::string original, title = Tr("Без имени"), savedAt;

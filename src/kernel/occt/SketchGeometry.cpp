@@ -23,7 +23,9 @@
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <Precision.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -47,8 +49,10 @@ namespace {
 gp_Pnt ToPnt(Vec3 v) { return {v.x, v.y, v.z}; }
 gp_Dir ToDir(Vec3 v) { return {v.x, v.y, v.z}; }
 
+using SketchLines = std::vector<std::pair<TopoDS_Edge, ObjectId>>;
+
 /// Edges of all non-construction curves, in model space.
-std::vector<TopoDS_Edge> MakeEdges(const doc::SketchFeature& feature) {
+std::vector<TopoDS_Edge> MakeEdges(const doc::SketchFeature& feature, SketchLines* lines = nullptr) {
     const sketch::Sketch& sk = feature.sketch;
     const Frame& frame = feature.placement.frame;
     const auto world = [&](ObjectId point) { return ToPnt(frame.ToWorld(sk.PositionOf(point))); };
@@ -60,6 +64,7 @@ std::vector<TopoDS_Edge> MakeEdges(const doc::SketchFeature& feature) {
         const gp_Pnt a = world(l.start), b = world(l.end);
         if (a.Distance(b) < 1e-6) continue;
         edges.push_back(BRepBuilderAPI_MakeEdge(a, b).Edge());
+        if (lines) lines->emplace_back(edges.back(), l.id);
     }
     for (const auto& c : sk.circles) {
         if (c.construction || c.radius < 1e-6) continue;
@@ -219,6 +224,47 @@ bool TouchesBox(const TopoDS_Face& face, const Frame& frame, double limit) {
     return false;
 }
 
+// Source attribution comes from the splitter, not from looking for a
+// geometrically similar line. Reject split or shared edges.
+SketchLines WholeProfileLines(
+    BRepAlgoAPI_Splitter& splitter, const std::vector<TopoDS_Edge>& input, const SketchLines& lines,
+    const std::vector<TopoDS_Edge>& boundary) {
+    TopTools_IndexedMapOfShape byEdge, authored;
+    for (const auto& line : lines) authored.Add(line.first);
+    for (const TopoDS_Edge& edge : boundary) byEdge.Add(edge);
+    struct Origin { int count = 0; ObjectId line; };
+    std::vector<Origin> origins(boundary.size());
+    const auto visit = [&](const TopoDS_Shape& result, ObjectId line) {
+        const int index = byEdge.FindIndex(result);
+        if (!index) return;
+        Origin& origin = origins[static_cast<std::size_t>(index - 1)];
+        ++origin.count;
+        origin.line = line;
+    };
+    for (const auto& original : input) {
+        const auto& modified = splitter.Modified(original);
+        const int index = authored.FindIndex(original);
+        const ObjectId line = index ? lines[static_cast<std::size_t>(index - 1)].second : ObjectId{};
+        if (modified.IsEmpty()) {
+            visit(original, line);
+        } else if (line && modified.Size() == 1 && modified.First().ShapeType() == TopAbs_EDGE) {
+            // A single descendant can still just be a portion of the line.
+            const BRepAdaptor_Curve from(original), to(TopoDS::Edge(modified.First()));
+            const auto length = [](const BRepAdaptor_Curve& c) {
+                return c.Value(c.FirstParameter()).Distance(c.Value(c.LastParameter()));
+            };
+            const bool whole = to.GetType() == GeomAbs_Line && std::abs(length(from) - length(to)) <= Precision::Confusion();
+            visit(modified.First(), whole ? line : ObjectId{});
+        } else {
+            for (const auto& descendant : modified) visit(descendant, {});
+        }
+    }
+    SketchLines whole;
+    for (std::size_t i = 0; i < boundary.size(); ++i)
+        if (origins[i].count == 1 && origins[i].line) whole.emplace_back(boundary[i], origins[i].line);
+    return whole;
+}
+
 } // namespace
 
 Expected<TopoDS_Wire> BuildPath(const doc::SketchFeature& feature) {
@@ -243,7 +289,8 @@ Expected<SketchProfile> BuildProfile(const doc::SketchFeature& feature) {
     const Frame& frame = profile.frame;
 
     try {
-        const std::vector<TopoDS_Edge> edges = MakeEdges(feature);
+        SketchLines lines;
+        const std::vector<TopoDS_Edge> edges = MakeEdges(feature, &lines);
         if (edges.empty()) return profile;
 
         // A large face on the sketch plane, split by all curves. The pieces
@@ -298,28 +345,37 @@ Expected<SketchProfile> BuildProfile(const doc::SketchFeature& feature) {
         }
 
         for (auto& region : profile.regions) region.automatic = InsideEvenOdd(region.sample, boundary);
+        if (!lines.empty()) {
+            try {
+                profile.wholeLines = WholeProfileLines(splitter, edges, lines, seenEdges);
+            } catch (const Standard_Failure&) {
+                // A missing attribution does not invalidate the closed regions.
+            }
+        }
     } catch (const Standard_Failure& failure) {
         return Error{std::format("Ошибка геометрии эскиза: {}", failure.GetMessageString())};
     }
     return profile;
 }
 
-std::vector<TopoDS_Face> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection) {
+Expected<std::vector<TopoDS_Face>> SelectFaces(const SketchProfile& profile, const doc::ProfileSelection& selection) {
     std::vector<TopoDS_Face> chosen;
     if (selection.automatic) {
         for (std::size_t i = 0; i < profile.faces.size(); ++i)
             if (profile.regions[i].automatic) chosen.push_back(profile.faces[i]);
         return chosen;
     }
-    for (const Vec2 p : selection.regions) {
-        const Vec3 w = profile.frame.ToWorld(p);
-        for (const auto& face : profile.faces) {
-            BRepClass_FaceClassifier classifier(face, gp_Pnt(w.x, w.y, w.z), 1e-6);
-            if (classifier.State() != TopAbs_IN) continue;
-            const bool already = std::any_of(chosen.begin(), chosen.end(), [&](const TopoDS_Face& f) { return f.IsSame(face); });
-            if (!already) chosen.push_back(face);
-            break;
-        }
+
+    for (const Vec2 sample : selection.regions) {
+        const Vec3 world = profile.frame.ToWorld(sample);
+        const gp_Pnt point(world.x, world.y, world.z);
+        const auto face = std::find_if(profile.faces.begin(), profile.faces.end(), [&](const TopoDS_Face& candidate) {
+            return BRepClass_FaceClassifier(candidate, point, 1e-6).State() == TopAbs_IN;
+        });
+        if (face == profile.faces.end())
+            return Error{"Один из выбранных контуров не найден: выберите контуры заново"};
+        if (std::none_of(chosen.begin(), chosen.end(), [&](const TopoDS_Face& selected) { return selected.IsSame(*face); }))
+            chosen.push_back(*face);
     }
     return chosen;
 }

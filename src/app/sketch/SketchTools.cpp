@@ -342,6 +342,9 @@ void SketchEditor::HandleDrawing(AppContext& app, Session& session, const Sketch
     myMmPerPixel = view.MmPerPixel();
 
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.vf.hovered) {
+        if (!typed && myTool == SketchTool::Arc && myOptions.arc == ArcMode::CentreEnds &&
+            myClicks.size() == 2 && !myOptions.arcAngle.empty())
+            return;
         // «Автопроецирование рёбер при рисовании»: nothing of the sketch under
         // the click, but a model vertex or edge — it is projected (its own undo
         // step) and the click snaps to it.
@@ -449,16 +452,17 @@ bool SketchEditor::ApplyTypedSizes(const UnitSystem& units, Vec2& pos) const {
 
     switch (myTool) {
         case SketchTool::Line: {
-            const auto l = length(myOptions.length);
-            const auto a = TypedValue(myOptions.angle, Quantity::Angle, units);
-            if (!l && !a) return false;
-            const Vec2 d = pos - last;
-            const Vec2 dir = a ? Vec2{std::cos(*a), std::sin(*a)} : Direction(last, pos);
-            pos = last + dir * (l ? *l : d.Dot(dir));
+            const auto typedLength = length(myOptions.length);
+            const auto typedAngle = TypedValue(myOptions.angle, Quantity::Angle, units);
+            if (!typedLength && !typedAngle) return false;
+            const Vec2 cursorOffset = pos - last;
+            const Vec2 direction = typedAngle ? Vec2{std::cos(*typedAngle), std::sin(*typedAngle)} : Direction(last, pos);
+            const double signedDistance = typedLength ? *typedLength : cursorOffset.Dot(direction);
+            pos = last + direction * signedDistance;
             return true;
         }
         case SketchTool::Rectangle: {
-            const auto w = length(myOptions.width), h = length(myOptions.height);
+            const auto width = length(myOptions.width), height = length(myOptions.height);
             if (myOptions.rectangle == RectangleMode::Polygon) {
                 const auto size = length(myOptions.size);
                 if (step != 1 || !size) return false;
@@ -466,23 +470,24 @@ bool SketchEditor::ApplyTypedSizes(const UnitSystem& units, Vec2& pos) const {
                 return true;
             }
             if (IsSlot(myOptions.rectangle) || myOptions.rectangle == RectangleMode::ThreePointsCentre) return false;
+            const std::size_t nextClick = step + 1;
             if (myOptions.rectangle == RectangleMode::ThreePoints) {
-                if (step == 1 && w) {
-                    pos = first + Direction(first, pos) * *w;
+                if (nextClick == 2 && width) {
+                    pos = first + Direction(first, pos) * *width;
                     return true;
                 }
-                if (step == 2 && h) {
+                if (nextClick == 3 && height) {
                     const Vec2 side = last - first;
                     const Vec2 normal = Vec2{-side.y, side.x}.Normalized();
-                    pos = last + normal * (*h * Sign((pos - last).Dot(normal)));
+                    pos = last + normal * (*height * Sign((pos - last).Dot(normal)));
                     return true;
                 }
                 return false;
             }
-            if (step != 1 || (!w && !h)) return false;
-            const double factor = myOptions.rectangle == RectangleMode::Centre ? 0.5 : 1.0;
-            if (w) pos.x = first.x + Sign(pos.x - first.x) * *w * factor;
-            if (h) pos.y = first.y + Sign(pos.y - first.y) * *h * factor;
+            if (nextClick != 2 || (!width && !height)) return false;
+            const double cornerScale = myOptions.rectangle == RectangleMode::Centre ? 0.5 : 1.0;
+            if (width) pos.x = first.x + Sign(pos.x - first.x) * *width * cornerScale;
+            if (height) pos.y = first.y + Sign(pos.y - first.y) * *height * cornerScale;
             return true;
         }
         case SketchTool::Circle:
@@ -565,6 +570,18 @@ std::optional<Vec2> FenceCrossing(const sketch::Sketch& sk, ObjectId id, Vec2 p,
 
 void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchView& view) {
     doc::SketchFeature* f = Active(session);
+    const auto commitTrim = [&](auto& before, sketch::Sketch& trial, const auto& failure) {
+        if (!sketch::Solve(trial).converged) {
+            app.notes.Error(failure);
+            return false;
+        }
+        f->sketch = std::move(trial);
+        f->PruneProjections();
+        session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
+        session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+        return true;
+    };
+
     // Dragging draws a fence: every piece it crosses is trimmed on release
     // (one undo step), as in KOMPAS and Inventor.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && view.vf.hovered && myCursor) myFence = {*myCursor};
@@ -610,14 +627,7 @@ void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchVie
             }
         }
         if (trimmed == 0) return;
-        if (!sketch::Solve(trial).converged) {
-            app.notes.Error(Tr("После обрезки эскиз не решается — куски оставлены"));
-            return;
-        }
-        f->sketch = std::move(trial);
-        f->PruneProjections();
-        session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
-        session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+        if (!commitTrim(before, trial, Tr("После обрезки эскиз не решается — куски оставлены"))) return;
         myClickUsed = true;
         return;
     }
@@ -654,14 +664,7 @@ void SketchEditor::HandleTrim(AppContext& app, Session& session, const SketchVie
     auto before = f->Clone();
     sketch::Sketch trial = f->sketch;
     if (!sketch::Trim(trial, session.doc.Ids(), *span)) return;
-    if (!sketch::Solve(trial).converged) {
-        app.notes.Error(Tr("После обрезки эскиз не решается — кусок оставлен"));
-        return;
-    }
-    f->sketch = std::move(trial);
-    f->PruneProjections();
-    session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
-    session.CommitInPlaceEdit(std::move(before), Tr("Обрезка"));
+    if (!commitTrim(before, trial, Tr("После обрезки эскиз не решается — кусок оставлен"))) return;
     if (cuttingProjection) app.notes.Info(Tr("Обрезанная проекция осталась на месте, но за моделью больше не следует"));
 }
 
@@ -692,14 +695,14 @@ void SketchEditor::HandleOffset(AppContext& app, Session& session, const SketchV
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ui::ThemeColors& c = app.ui.C();
     // First the contour: a click on one of its curves.
-    if (myOffsetCurve && !sketch::ChainOf(f->sketch, myOffsetCurve)) myOffsetCurve = {};
-    if (!myOffsetCurve) {
+    const auto chain = myOffsetCurve ? sketch::ChainOf(f->sketch, myOffsetCurve) : std::nullopt;
+    if (!chain) {
+        myOffsetCurve = {};
         if (!myHover || !IsAnyCurve(myHover.kind) || !sketch::ChainOf(f->sketch, myHover.id)) return;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) myOffsetCurve = myHover.id;
         return;
     }
     // Then the side: the copy follows the cursor.
-    const std::optional<sketch::Chain> chain = sketch::ChainOf(f->sketch, myOffsetCurve);
     for (const auto& poly : sketch::OffsetPreview(f->sketch, *chain, 0.0)) {   // the chosen contour, highlighted
         for (std::size_t i = 0; i + 1 < poly.size(); ++i) DrawSketchSegment(app.ui, dl, view, poly[i], poly[i + 1], c.sketchHover, 3.0f, false);
     }
@@ -907,13 +910,14 @@ void SketchEditor::HandleText(AppContext& app, Session& session, const SketchVie
         }
         return;
     }
-    // Dragging: the box from the press to the cursor.
-    const Vec2 a = *myTextPress, b = mySnap.pos;
-    const bool dragged = (view.ToScreen(a).x - view.ToScreen(b).x) * (view.ToScreen(a).x - view.ToScreen(b).x) +
-                             (view.ToScreen(a).y - view.ToScreen(b).y) * (view.ToScreen(a).y - view.ToScreen(b).y) >
-                         36.0f;
+    const Vec2 press = *myTextPress, cursor = mySnap.pos;
+    const ImVec2 pressPx = view.ToScreen(press), cursorPx = view.ToScreen(cursor);
+    const float dx = pressPx.x - cursorPx.x, dy = pressPx.y - cursorPx.y;
+    const bool dragged = dx * dx + dy * dy > 36.0f;
+    Vec2 lo = press, hi;
     if (dragged) {
-        const Vec2 lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
+        lo = {std::min(press.x, cursor.x), std::min(press.y, cursor.y)};
+        hi = {std::max(press.x, cursor.x), std::max(press.y, cursor.y)};
         const Vec2 corners[4] = {lo, {hi.x, lo.y}, hi, {lo.x, hi.y}};
         for (int i = 0; i < 4; ++i) DrawSketchSegment(app.ui, dl, view, corners[i], corners[(i + 1) % 4], c.accent, 1.0f, true);
     }
@@ -923,11 +927,7 @@ void SketchEditor::HandleText(AppContext& app, Session& session, const SketchVie
         app.notes.Info(Tr("Введите текст и высоту"));
         return;
     }
-    Vec2 lo = a, hi;
-    if (dragged) {
-        lo = {std::min(a.x, b.x), std::min(a.y, b.y)};
-        hi = {std::max(a.x, b.x), std::max(a.y, b.y)};
-    } else {
+    if (!dragged) {
         const Vec2 size = kernel::TextExtent(format);   // a click: the box just holds the text
         hi = lo + Vec2{std::max(size.x, *height), std::max(size.y, *height)};
     }
@@ -1033,7 +1033,8 @@ void SketchEditor::ApplyMotion(AppContext& app, Session& session, const sketch::
         app.notes.Info(Tr("Среди выбранного нет того, что можно сдвинуть (начало координат и проекции стоят на месте)"));
         return;
     }
-    const Vec2 expected = motion.Apply(f->sketch.PositionOf(moved.front()));
+    const ObjectId referencePoint = moved.front();
+    const Vec2 requestedPosition = motion.Apply(f->sketch.PositionOf(referencePoint));
     sketch::Sketch trial = f->sketch;
     const bool copying = myTool == SketchTool::Copy;
     if (copying) sketch::CopyEntities(trial, session.doc.Ids(), chosen, motion);
@@ -1042,10 +1043,14 @@ void SketchEditor::ApplyMotion(AppContext& app, Session& session, const sketch::
         app.notes.Error(copying ? Tr("Копия противоречит ограничениям эскиза") : Tr("Выбранное нельзя так сдвинуть: эскиз не решается"));
         return;
     }
-    const Box2 extents = f->sketch.Extents();
-    const double scale = extents.IsEmpty() ? 1.0 : std::max((extents.max - extents.min).Length(), 1.0);
-    if (!copying && (trial.PositionOf(moved.front()) - expected).Length() > 1e-4 * scale)
-        app.notes.Info(Tr("Положение выбранного задано размерами или связями — сдвиг ограничен ими"));
+    if (!copying) {
+        const Box2 originalExtents = f->sketch.Extents();
+        const double scale = originalExtents.IsEmpty() ? 1.0
+            : std::max((originalExtents.max - originalExtents.min).Length(), 1.0);
+        const Vec2 solvedPosition = trial.PositionOf(referencePoint);
+        if ((solvedPosition - requestedPosition).Length() > 1e-4 * scale)
+            app.notes.Info(Tr("Положение выбранного задано размерами или связями — сдвиг ограничен ими"));
+    }
     auto before = f->Clone();
     f->sketch = std::move(trial);
     session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
@@ -1138,13 +1143,11 @@ void SketchEditor::HandleMotion(AppContext& app, Session& session, const SketchV
 
     // The selection follows the cursor (patterns: every copy is shown).
     std::vector<sketch::Motion> previews;
-    if (const auto motion = PendingMotion(session.doc.units, true)) previews.push_back(*motion);
-    if (myTool == SketchTool::PatternRect || myTool == SketchTool::PatternCircular) previews = PatternMotions(session.doc.units);
-    if (myTool == SketchTool::Scale && !myClicks.empty())
-        if (const Expected<double> k = EvaluateExpression(myOptions.factor, Quantity::Scalar, session.doc.units,
-                                                          [](std::string_view) { return std::optional<NamedValue>{}; });
-            k && *k > 0)
-            previews.clear();   // the scaled shape is shown below
+    if (myTool == SketchTool::PatternRect || myTool == SketchTool::PatternCircular) {
+        previews = PatternMotions(session.doc.units);
+    } else if (myTool != SketchTool::Scale) {
+        if (const auto motion = PendingMotion(session.doc.units, true)) previews.push_back(*motion);
+    }
     for (const sketch::Motion& m : previews) {
         const sketch::Motion* motion = &m;
         if (mySelection.empty()) break;
@@ -1195,37 +1198,32 @@ void SketchEditor::HandleMotion(AppContext& app, Session& session, const SketchV
     }
     DrawSnapMarker(app.ui, ImGui::GetWindowDrawList(), view.ToScreen(mySnap.pos), mySnap);
 
-    // A frame picks here too (BETA-BUGS №1: it worked only in «Выбор»): before the base
-    // point, a press on empty space while nothing is chosen (or with Ctrl / Shift) and a
-    // drag take what the frame holds — left to right wholly inside, right to left touched.
-    {
-        const bool adding = MultiSelect(app);
-        if (myClicks.empty() && view.vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !myHover && (mySelection.empty() || adding)) {
-            myBoxStart = ImGui::GetMousePos();
-            myBoxing = false;
-            if (adding) return;   // not a base point
-        }
-        if (myBoxStart) {
-            if (myBoxing || ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
-                myBoxing = true;
-                const ImVec2 a = *myBoxStart, b = ImGui::GetMousePos();
-                const bool window = b.x >= a.x;
-                const Color tone = window ? app.ui.C().danger : app.ui.C().success;
-                const ImVec2 lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddRectFilled(lo, hi, ui::ToU32(tone.WithAlpha(0.10f)));
-                dl->AddRect(lo, hi, ui::ToU32(tone), 0, 0, app.ui.S(1.2f));
-                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-                    for (const ObjectId id : EntitiesInBox(f->sketch, view, lo, hi, window))
-                        if (!f->sketch.FindConstraint(id)) mySelection.insert(id);
-                    myBoxStart.reset();
-                    myBoxing = false;
-                }
-                return;
-            }
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) myBoxStart.reset();
-        }
+    // Arm the frame on an empty press before choosing a base point.
+    if (const bool adding = MultiSelect(app);
+        myClicks.empty() && view.vf.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        !myHover && (mySelection.empty() || adding)) {
+        myBoxStart = ImGui::GetMousePos();
+        myBoxing = false;
+        if (adding) return;   // Reserve this press for selection.
     }
+    if (myBoxStart && (myBoxing || ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f))) {
+        myBoxing = true;
+        const ImVec2 a = *myBoxStart, b = ImGui::GetMousePos();
+        const bool window = b.x >= a.x;
+        const Color tone = window ? app.ui.C().danger : app.ui.C().success;
+        const ImVec2 lo{std::min(a.x, b.x), std::min(a.y, b.y)}, hi{std::max(a.x, b.x), std::max(a.y, b.y)};
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(lo, hi, ui::ToU32(tone.WithAlpha(0.10f)));
+        dl->AddRect(lo, hi, ui::ToU32(tone), 0, 0, app.ui.S(1.2f));
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            for (const ObjectId id : EntitiesInBox(f->sketch, view, lo, hi, window))
+                if (!f->sketch.FindConstraint(id)) mySelection.insert(id);
+            myBoxStart.reset();
+            myBoxing = false;
+        }
+        return;
+    }
+    if (myBoxStart && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) myBoxStart.reset();
 
     if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !view.vf.hovered) return;
     // Ctrl / Shift + click, or any click while nothing is chosen, picks elements.
@@ -1283,6 +1281,78 @@ void SketchEditor::HandleMirror(AppContext& app, Session& session, const SketchV
     session.CommitInPlaceEdit(std::move(before), Tr("Зеркальное отражение"));
     mySelection.clear();
     myMirrorAxisStep = false;
+}
+
+SketchEditor::CircleBuild SketchEditor::AddCircleOrEllipse(doc::Document& d, sketch::Sketch& sk, CircleMode mode,
+                                                          std::span<const PointRef> clicks) {
+    IdGenerator& ids = d.Ids();
+    if (mode == CircleMode::Ellipse) {
+        // Centre, the end of one axis, then how wide the other is.
+        const Vec2 c = clicks[0].pos, m = clicks[1].pos;
+        const Vec2 axis = m - c;
+        if (axis.Length() < 1e-9) return {{}, N_("Ось эллипса нулевой длины")};
+        const Vec2 across = Vec2{-axis.y, axis.x}.Normalized();
+        const double half = std::abs((clicks[2].pos - c).Dot(across));
+        if (half < 1e-9) return {{}, N_("Вторая ось эллипса нулевой длины")};
+        const ObjectId centre = Resolve(d, sk, clicks[0]);
+        const ObjectId major = Resolve(d, sk, clicks[1]);
+        return {sk.AddEllipse(ids, centre, major, sk.AddPoint(ids, c + across * half))};
+    }
+    if (mode == CircleMode::ThreePoints) {
+        const auto through = sketch::CircleThroughPoints(clicks[0].pos, clicks[1].pos, clicks[2].pos);
+        if (!through) return {{}, N_("Три точки на одной прямой — окружность через них не проходит")};
+        const ObjectId circle = sk.AddCircle(ids, sk.AddPoint(ids, through->centre), through->radius);
+        for (const PointRef& click : clicks)
+            if (click.id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, click.id, circle));
+        return {circle};
+    }
+    const ObjectId centre = Resolve(d, sk, clicks[0]);
+    const double r = (clicks[1].pos - clicks[0].pos).Length();
+    const ObjectId circle = sk.AddCircle(ids, centre, r);
+    if (clicks[1].id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, clicks[1].id, circle));
+    return {circle};
+}
+
+std::optional<ObjectId> SketchEditor::AddArc(doc::Document& d, sketch::Sketch& sk, ArcMode mode,
+                                             std::span<const PointRef> clicks, double sweep) {
+    IdGenerator& ids = d.Ids();
+    Vec2 c;
+    PointRef startRef, endRef;
+    if (mode == ArcMode::ThreePoints) {
+        // Start, end, then a point the arc passes through.
+        const auto through = sketch::CircleThroughPoints(clicks[0].pos, clicks[1].pos, clicks[2].pos);
+        if (!through) return std::nullopt;
+        c = through->centre;
+        startRef = clicks[0];
+        endRef = clicks[1];
+        if (!ArcContains(c, startRef.pos, endRef.pos, clicks[2].pos)) std::swap(startRef, endRef);
+    } else {
+        c = clicks[0].pos;
+        const double r = (clicks[1].pos - c).Length();
+        startRef = clicks[1];
+        endRef = clicks[2];
+        if (!endRef.id) endRef.pos = c + (endRef.pos - c).Normalized() * r;
+        // Sketch arcs run counter-clockwise: an arc drawn the other
+        // way round (the cursor went clockwise) has its ends swapped.
+        if (sweep < 0) std::swap(startRef, endRef);
+    }
+    const ObjectId centre = mode == ArcMode::ThreePoints ? sk.AddPoint(ids, c) : Resolve(d, sk, clicks[0]);
+    const ObjectId s = Resolve(d, sk, startRef);
+    const ObjectId e = Resolve(d, sk, endRef);
+    return sk.AddArc(ids, centre, s, e);
+}
+
+std::optional<sketch::RectangleIds> SketchEditor::AddRectangle(doc::Document& d, sketch::Sketch& sk, RectangleMode mode,
+                                                                std::span<const PointRef> clicks) {
+    IdGenerator& ids = d.Ids();
+    if (mode == RectangleMode::ThreePoints)
+        return sketch::AddThreePointRectangle(sk, ids, Resolve(d, sk, clicks[0]), Resolve(d, sk, clicks[1]), clicks[2].pos);
+
+    const Vec2 p = clicks[0].pos, q = clicks[1].pos;
+    if (std::abs(p.x - q.x) < 1e-9 || std::abs(p.y - q.y) < 1e-9) return std::nullopt;
+    if (mode == RectangleMode::Centre)
+        return sketch::AddCentredRectangle(sk, ids, Resolve(d, sk, clicks[0]), q);
+    return sketch::AddCornerRectangle(sk, ids, Resolve(d, sk, clicks[0]), Resolve(d, sk, clicks[1]));
 }
 
 void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Snap& snap) {
@@ -1367,53 +1437,53 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
                 break;
             }
             if (IsSlot(mode)) {
-                std::vector<Vec2> pts;
-                for (const PointRef& c : myClicks) pts.push_back(c.pos);
-                const auto plan = PlanSlot(mode, pts, TypedValue(myOptions.width, Quantity::Length, d.units).value_or(0.0));
-                if (!plan) return refuse(Tr("Паз не получится: проверьте точки и ширину"));
-                sketch::SlotIds slot;
-                if (plan->arc) {
-                    const bool byCentre = mode == RectangleMode::SlotArcCentre;
-                    const ObjectId o = byCentre ? Resolve(d, sk, myClicks[0]) : sk.AddPoint(ids, plan->o);
-                    PointRef startRef = myClicks[byCentre ? 1 : 0], endRef = myClicks[byCentre ? 2 : 1];
-                    if (plan->swapped) std::swap(startRef, endRef);
-                    startRef.pos = plan->s;
-                    endRef.pos = plan->e;
-                    if (byCentre && !plan->swapped) endRef.id = {};   // the end is put onto the radius
-                    slot = sketch::AddArcSlot(sk, ids, o, Resolve(d, sk, startRef), Resolve(d, sk, endRef), plan->width);
-                } else {
+                const auto buildSlot = [&](const SlotPlan& plan) {
+                    if (plan.arc) {
+                        const bool byCentre = mode == RectangleMode::SlotArcCentre;
+                        const ObjectId o = byCentre ? Resolve(d, sk, myClicks[0]) : sk.AddPoint(ids, plan.o);
+                        PointRef startRef = myClicks[byCentre ? 1 : 0], endRef = myClicks[byCentre ? 2 : 1];
+                        if (plan.swapped) std::swap(startRef, endRef);
+                        startRef.pos = plan.s;
+                        endRef.pos = plan.e;
+                        if (byCentre && !plan.swapped) endRef.id = {};   // the end is put onto the radius
+                        return sketch::AddArcSlot(sk, ids, o, Resolve(d, sk, startRef), Resolve(d, sk, endRef), plan.width);
+                    }
+
                     ObjectId c1, c2;
                     if (mode == RectangleMode::SlotCentres) {
                         c1 = Resolve(d, sk, myClicks[0]);
                         c2 = Resolve(d, sk, myClicks[1]);
                     } else {
-                        c1 = sk.AddPoint(ids, plan->c1);
-                        c2 = sk.AddPoint(ids, plan->c2);
+                        c1 = sk.AddPoint(ids, plan.c1);
+                        c2 = sk.AddPoint(ids, plan.c2);
                     }
-                    slot = sketch::AddStraightSlot(sk, ids, c1, c2, plan->width);
+                    const sketch::SlotIds slot = sketch::AddStraightSlot(sk, ids, c1, c2, plan.width);
                     if (mode == RectangleMode::SlotCentre)
                         sk.AddConstraint(ids, Make(ConstraintType::Midpoint, Resolve(d, sk, myClicks[0]), slot.axis));
-                }
+                    return slot;
+                };
+
+                std::vector<Vec2> pts;
+                for (const PointRef& c : myClicks) pts.push_back(c.pos);
+                const auto plan = PlanSlot(mode, pts, TypedValue(myOptions.width, Quantity::Length, d.units).value_or(0.0));
+                if (!plan) return refuse(Tr("Паз не получится: проверьте точки и ширину"));
+                const sketch::SlotIds slot = buildSlot(*plan);
                 dims.push_back({Make(ConstraintType::Diameter, slot.cap), myOptions.width, {}});
                 label = Tr("Паз");
                 break;
             }
             std::optional<sketch::RectangleIds> r;
-            if (mode == RectangleMode::ThreePoints) {
-                r = sketch::AddThreePointRectangle(sk, ids, Resolve(d, sk, myClicks[0]), Resolve(d, sk, myClicks[1]), myClicks[2].pos);
-                if (!r) return refuse(Tr("Третья точка лежит на первой стороне — прямоугольник не получится"));
-            } else if (mode == RectangleMode::ThreePointsCentre) {
+            if (mode == RectangleMode::ThreePointsCentre) {
                 r = sketch::AddThreePointCentredRectangle(sk, ids, Resolve(d, sk, myClicks[0]), myClicks[1].pos, myClicks[2].pos);
                 if (!r) return refuse(Tr("Точки на одной прямой — прямоугольник не получится"));
             } else {
-                const Vec2 p = myClicks[0].pos, q = myClicks[1].pos;
-                if (std::abs(p.x - q.x) < 1e-9 || std::abs(p.y - q.y) < 1e-9) {
+                r = AddRectangle(d, sk, mode, myClicks);
+                if (!r) {
+                    if (mode == RectangleMode::ThreePoints)
+                        return refuse(Tr("Третья точка лежит на первой стороне — прямоугольник не получится"));
                     myClicks.pop_back();
                     return;
                 }
-                r = mode == RectangleMode::Centre
-                        ? sketch::AddCentredRectangle(sk, ids, Resolve(d, sk, myClicks[0]), q)
-                        : sketch::AddCornerRectangle(sk, ids, Resolve(d, sk, myClicks[0]), Resolve(d, sk, myClicks[1]));
             }
             const Vec2 centre = (sk.PositionOf(r->corners[0]) + sk.PositionOf(r->corners[2])) * 0.5;
             dims.push_back({Make(ConstraintType::Length, r->sides[0]), myOptions.width, centre});
@@ -1435,62 +1505,18 @@ void SketchEditor::FinishDrawingStep(AppContext& app, Session& session, const Sn
                 for (std::size_t i = 0; i < 3; ++i) sk.AddConstraint(ids, Make(ConstraintType::Tangent, myClicks[i].onCurve, circle));
                 break;
             }
-            if (myOptions.circle == CircleMode::Ellipse) {
-                // Centre, the end of one axis, then how wide the other is.
-                const Vec2 c = myClicks[0].pos, m = myClicks[1].pos;
-                const Vec2 axis = m - c;
-                if (axis.Length() < 1e-9) return refuse(Tr("Ось эллипса нулевой длины"));
-                const Vec2 across = Vec2{-axis.y, axis.x}.Normalized();
-                const double half = std::abs((myClicks[2].pos - c).Dot(across));
-                if (half < 1e-9) return refuse(Tr("Вторая ось эллипса нулевой длины"));
-                const ObjectId centre = Resolve(d, sk, myClicks[0]);
-                const ObjectId major = Resolve(d, sk, myClicks[1]);
-                sk.AddEllipse(ids, centre, major, sk.AddPoint(ids, c + across * half));
-                break;
-            }
-            if (myOptions.circle == CircleMode::ThreePoints) {
-                const auto through = sketch::CircleThroughPoints(myClicks[0].pos, myClicks[1].pos, myClicks[2].pos);
-                if (!through) return refuse(Tr("Три точки на одной прямой — окружность через них не проходит"));
-                const ObjectId circle = sk.AddCircle(ids, sk.AddPoint(ids, through->centre), through->radius);
-                for (const PointRef& click : myClicks)
-                    if (click.id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, click.id, circle));
-                break;
-            }
-            const ObjectId centre = Resolve(d, sk, myClicks[0]);
-            const double r = (myClicks[1].pos - myClicks[0].pos).Length();
-            const ObjectId circle = sk.AddCircle(ids, centre, r);
-            if (myClicks[1].id) sk.AddConstraint(ids, Make(ConstraintType::PointOnCurve, myClicks[1].id, circle));
-            dims.push_back({Make(ConstraintType::Diameter, circle), myOptions.size, {}});
+            const auto shape = AddCircleOrEllipse(d, sk, myOptions.circle, myClicks);
+            if (shape.error) return refuse(Tr(shape.error));
+            if (myOptions.circle == CircleMode::CentreRadius)
+                dims.push_back({Make(ConstraintType::Diameter, shape.id), myOptions.size, {}});
             break;
         }
         case SketchTool::Arc: {
-            Vec2 c;
-            PointRef startRef, endRef;
-            if (myOptions.arc == ArcMode::ThreePoints) {
-                // Start, end, then a point the arc passes through.
-                const auto through = sketch::CircleThroughPoints(myClicks[0].pos, myClicks[1].pos, myClicks[2].pos);
-                if (!through) return refuse(Tr("Три точки на одной прямой — дуга через них не проходит"));
-                c = through->centre;
-                startRef = myClicks[0];
-                endRef = myClicks[1];
-                if (!ArcContains(c, startRef.pos, endRef.pos, myClicks[2].pos)) std::swap(startRef, endRef);
-            } else {
-                c = myClicks[0].pos;
-                const double r = (myClicks[1].pos - c).Length();
-                startRef = myClicks[1];
-                endRef = myClicks[2];
-                if (!endRef.id) endRef.pos = c + (endRef.pos - c).Normalized() * r;
-                // Sketch arcs run counter-clockwise: an arc drawn the other
-                // way round (the cursor went clockwise) has its ends swapped.
-                if (myArcSweep < 0) std::swap(startRef, endRef);
-            }
-            const ObjectId centre = myOptions.arc == ArcMode::ThreePoints ? sk.AddPoint(ids, c) : Resolve(d, sk, myClicks[0]);
-            const ObjectId s = Resolve(d, sk, startRef);
-            const ObjectId e = Resolve(d, sk, endRef);
-            const ObjectId arc = sk.AddArc(ids, centre, s, e);
+            const auto arc = AddArc(d, sk, myOptions.arc, myClicks, myArcSweep);
+            if (!arc) return refuse(Tr("Три точки на одной прямой — дуга через них не проходит"));
             if (myOptions.arc == ArcMode::CentreEnds) {
-                dims.push_back({Make(ConstraintType::Diameter, arc), myOptions.size, {}});
-                dims.push_back({Make(ConstraintType::ArcAngle, arc), myOptions.arcAngle, {}});
+                dims.push_back({Make(ConstraintType::Diameter, *arc), myOptions.size, {}});
+                dims.push_back({Make(ConstraintType::ArcAngle, *arc), myOptions.arcAngle, {}});
             }
             break;
         }

@@ -332,6 +332,10 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     UpdateMarkingMenu(app, session, vf);   // may take the mouse from the overlays
     app.shell.handleHot = false;           // a handle drawn below sets it again for the next frame
 
+    app.shell.mobile.handleTips.clear();
+    app.shell.mobile.handleEditor = app.ops.Active();
+    app.shell.mobile.handleDocument = &session;
+    app.shell.mobile.handleFeature = app.shell.mobile.handleEditor ? app.shell.mobile.handleEditor->EditedFeature() : ObjectId{};
     app.shell.planeQuads.clear();   // refilled by the overlays below
 
     // Pre-highlight faces under the cursor (not while sketching).
@@ -364,11 +368,19 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     const bool measuring = app.shell.measuring && session.mode == EditMode::Model && !operation;
     app.viewport.SetMeasuring(measuring);
     // Pre-highlight the face (or, for fillets, the edge) under the cursor.
+    // A component drag already owns the pointer and highlights that component.
+    // Finding another face on each motion does not serve the active gesture.
+    const bool draggingComponent = session.mode == EditMode::Model && !operation && !measuring &&
+                                   session.assembly && session.assembly->drag.moving && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool hoverMatters =
         projecting || autoProjecting || (session.mode != EditMode::Sketch && (!operation || pickingOriginal || operation->PicksFaces()));
+    std::optional<ObjectId> freshHoverBody;
     {
         const double start = platform::Window::Time();
-        app.viewport.Hover(vf.hovered && hoverMatters ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt);
+        const bool hoverFace = vf.hovered && hoverMatters && !draggingComponent;
+        const bool assemblyHover = session.mode == EditMode::Model && session.assembly && !operation && !measuring;
+        freshHoverBody = app.viewport.Hover(hoverFace ? std::optional<Vec2>(vf.ToLocal(ImGui::GetMousePos())) : std::nullopt,
+                                            assemblyHover);
         app.stats.hoverMs = app.stats.hoverMs * 0.9 + (platform::Window::Time() - start) * 100.0;   // ms, smoothed
     }
     // Faces chosen with the left button (a click, Shift/Ctrl, a frame).
@@ -386,7 +398,7 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
             if (session.assembly) {
                 // An operation open on an assembly (Внешний вид) takes the clicks.
                 if (operation) operation->DrawInViewport(app, session, vf);
-                else DrawAssemblyViewport(app, session, vf);
+                else DrawAssemblyViewport(app, session, vf, freshHoverBody);
                 break;
             }
             // Origin planes only when pointed at in the tree (or in an empty
@@ -439,7 +451,7 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
     const bool modelMode = session.mode == EditMode::Model;
     const bool sectionMode = SectionApplies(session.mode);
     app.viewport.SetSection(sectionMode ? SectionFrame(session, app.shell.section) : std::nullopt);
-    app.viewport.ShowInterferences(modelMode && app.shell.interference ? &session.model : nullptr);
+    app.viewport.ShowInterferences(modelMode && app.shell.interference ? &session.model : nullptr, session.autosaveKey);
     // A pattern or mirror being edited: its sources and copies outlined.
     {
         const OperationEditor* op = app.ops.Active();

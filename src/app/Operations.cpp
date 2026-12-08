@@ -106,10 +106,19 @@ void InstallStandardPack(AppContext& app, std::optional<std::filesystem::path> f
     // Copied, but another pack has its kinds or standards: LoadStandardPacks said which.
 }
 
-void OpenDropped(AppContext& app, const std::filesystem::path& file) {
+namespace {
+
+std::u8string LowerExtension(const std::filesystem::path& file) {
     std::u8string ext = file.extension().u8string();
     for (char8_t& ch : ext)
         if (ch >= u8'A' && ch <= u8'Z') ch = static_cast<char8_t>(ch - u8'A' + u8'a');
+    return ext;
+}
+
+} // namespace
+
+void OpenDropped(AppContext& app, const std::filesystem::path& file) {
+    const std::u8string ext = LowerExtension(file);
     if (ext == u8".bzmod" || ext == u8".zip") InstallModule(app, file);
     else if (ext == u8".bzp") OpenProject(app, file);
     else if (ext == u8".bzlib") InstallStandardPack(app, file);
@@ -134,7 +143,7 @@ void OpenDocument(AppContext& app, std::optional<std::filesystem::path> file) {
                                         folder);
         if (!file) return;
     }
-    if (std::u8string ext = file->extension().u8string(); ext == u8".bzp" || ext == u8".BZP") {
+    if (LowerExtension(*file) == u8".bzp") {
         OpenProject(app, *file);
         return;
     }
@@ -261,22 +270,18 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
         app.notes.Error(Trf("Копию не удалось открыть: {}", Tr(loaded.GetError().message)));
         return;
     }
-    EndEditing(app);
-    app.workspace.sessions.push_back(std::move(*loaded));
-    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
-    Session& s = *app.workspace.sessions.back();
+    Session& s = **loaded;
     // The copy's components refer to their parts from the autosave folder:
     // from the original's place again (else none of them was found).
     if (s.assembly) assembly::RebasePaths(s.assembly->assembly, rec.copy, rec.original);
     s.path = rec.original;
     // Its parts edited in it, as they stood: in memory again, to be saved with it.
-    int lostParts = 0;
     if (s.assembly)
         for (const RecoverableDocument::Part& p : rec.parts) {
             Expected<std::unique_ptr<Session>> part = Workspace::LoadSession(p.copy, nullptr);
-            if (!part) {
-                ++lostParts;
-                continue;
+            if (!part || (*part)->assembly || (*part)->drawing) {
+                app.notes.Error(Trf("Не удалось восстановить деталь «{}». Аварийная копия сборки сохранена.", ToUtf8(p.file)));
+                return;
             }
             (*part)->path = p.file;
             (*part)->history.MarkUnsaved();
@@ -286,13 +291,17 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
             edit.session->RebuildNow();
             st.geometry.UsePartInMemory(p.file, &edit.session->doc, &edit.session->model);
         }
-    if (lostParts > 0) app.notes.Error(Trf("Не восстановлено деталей сборки: {}", lostParts));
     s.untitledName = rec.title;
     // The recovered state is not in the original file.
-    if (s.assembly) s.assembly->MarkUnsaved();
+    if (s.drawing) s.drawing->MarkUnsaved();
+    else if (s.assembly) s.assembly->MarkUnsaved();
     else s.history.MarkUnsaved();
-    app.autosave.Remove(rec);
-    std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == rec.folder; });
+    app.autosave.ResumeRecoveredCopy(s, rec);
+    EndEditing(app);
+    app.workspace.sessions.push_back(std::move(*loaded));
+    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
+    const auto recoveredFolder = rec.folder;
+    std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == recoveredFolder; });
     app.notes.Success(Trf("Восстановлено: {}. Сохраните документ.", rec.title));
 }
 

@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+namespace bz::doc { class ExtrudeFeature; struct Projection; }
+
 namespace bz::kernel {
 
 /// One closed region of a sketch, for highlighting and profile picking.
@@ -93,6 +95,10 @@ public:
     /// part shown changes only then.
     bool RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, double budgetMs);
 
+    /// Apply a view-only change when the requested history is already built.
+    /// Leaves the document, including its feature diagnostics and dirty range, unchanged.
+    bool TryShowCached(const doc::Document& doc, std::size_t last, Stopped shown);
+
     /// How far the rebuild in progress is: operations done and to do.
     struct Progress {
         std::size_t done = 0, total = 0;
@@ -127,6 +133,11 @@ public:
     /// Regions of a sketch feature, or nullptr when it has none yet.
     const std::vector<SketchRegion>* Regions(ObjectId sketchFeature) const;
 
+    /// Signed reach from the sketch along its normal. For ThroughAll this
+    /// measures the material intersected by the tool, not its safety length.
+    /// No measurement for stale, unbuilt, unsuccessful or empty geometry.
+    std::optional<double> ExtrusionDepth(const doc::Document& doc, const doc::ExtrudeFeature& feature) const;
+
     /// Exports all visible bodies.
     Status ExportStep(const std::filesystem::path& path) const;
     Status ExportStl(const std::filesystem::path& path, MeshQuality quality = {}) const;
@@ -146,6 +157,8 @@ public:
     /// A model edge as it would appear on `plane`, taken from the bodies as
     /// they were before feature number `featureIndex` (a sketch projecting it).
     Expected<ProjectedCurve> ProjectEdge(const doc::EdgeReference& edge, const Frame& plane, std::size_t featureIndex) const;
+    /// A picked cap with a known source; no geometric fallback on a different body.
+    Expected<ProjectedCurve> ProjectEdge(const doc::Projection& edge, const Frame& plane, std::size_t featureIndex) const;
     /// "Проецировать сечение": where `plane` cuts the bodies as they were before
     /// feature number `featureIndex`, on it. Empty when it misses them.
     std::vector<ProjectedCurve> ProjectSection(const Frame& plane, std::size_t featureIndex) const;

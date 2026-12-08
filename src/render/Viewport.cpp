@@ -8,6 +8,7 @@
 #include "kernel/occt/FaceMatch.h"
 #include "kernel/occt/Measure.h"
 #include "kernel/occt/ModelImpl.h"
+#include "kernel/occt/SketchSource.h"
 #include "kernel/occt/Section.h"
 #include "render/TexturedFaces.h"
 #include "core/Image.h"
@@ -84,6 +85,8 @@
 
 #include <algorithm>
 #include <format>
+#include <span>
+#include <unordered_map>
 #include <type_traits>
 #include <cmath>
 #include <vector>
@@ -272,11 +275,15 @@ public:
 /// The same for a plain AIS_Shape (the bodies picked "as they were").
 class PickShape : public AIS_Shape {
 public:
-    using AIS_Shape::AIS_Shape;
+    PickShape(const kernel::Body& picked, ObjectId id)
+        : AIS_Shape(picked.shape), body(id), extrusionCaps(id ? picked.extrusionCaps : nullptr) {}
+
+    const ObjectId body;
     void ComputeSelection(const Handle(SelectMgr_Selection)& selection, const Standard_Integer mode) override {
         AIS_Shape::ComputeSelection(selection, mode);
         PickCurvedFacesByMesh(selection);
     }
+    const std::shared_ptr<const std::vector<kernel::occt::BoundCapEdge>> extrusionCaps;
     DEFINE_STANDARD_RTTI_INLINE(PickShape, AIS_Shape)
 };
 
@@ -437,6 +444,11 @@ struct Viewport::Impl {
     };
     std::vector<Shown> shown;
 
+    const Shown* FindShownBody(ObjectId body) const {
+        const auto found = std::ranges::find(shown, body, &Shown::body);
+        return found == shown.end() ? nullptr : &*found;
+    }
+
     /// Faces of different bodies that lie in one plane (bodies touching,
     /// overlapping, flush) have the same depth: the depth test picks between
     /// them pixel by pixel by rounding, and the two colours or pictures break
@@ -465,8 +477,11 @@ struct Viewport::Impl {
     std::vector<Shown> spare;
     static constexpr std::size_t kSpare = 4;
     std::vector<ObjectId> hiddenBodies;   ///< left out of `shown` (SetHiddenBodies)
+    void SyncBodies(const std::vector<kernel::Body>& bodies);
+
     /// Cosmetic threads and the like: drawn, never picked.
     std::vector<Handle(AIS_Shape)> decorations;
+    void SyncDecorations(const kernel::Model::Impl::Decorations& shapes);
 
     /// Measuring (see SetMeasuring).
     struct Measuring {
@@ -504,18 +519,17 @@ struct Viewport::Impl {
         context->ClearSelected(false);
         dirty = true;
         if (original.active) return;
-        for (const SelectedFace& f : selectedFaces)
-            for (const auto& s : shown) {
-                if (s.body != f.body) continue;
-                const std::optional<TopoDS_Face> face = kernel::occt::ResolveAnyFace(s.shape->Shape(), f.face);
-                if (!face) break;
-                Handle(SelectMgr_EntityOwner) owner = FaceOwner(s.shape, *face);
-                if (const auto it = textured.find(s.shape.get()); owner.IsNull() && it != textured.end())
-                    for (const auto& obj : it->second)   // a face with a picture: on its skin
-                        if (owner.IsNull()) owner = FaceOwner(obj, *face);
-                if (!owner.IsNull() && !owner->IsSelected()) context->AddOrRemoveSelected(owner, false);
-                break;
-            }
+        for (const SelectedFace& f : selectedFaces) {
+            const Shown* s = FindShownBody(f.body);
+            if (!s) continue;
+            const std::optional<TopoDS_Face> face = kernel::occt::ResolveAnyFace(s->shape->Shape(), f.face);
+            if (!face) continue;
+            Handle(SelectMgr_EntityOwner) owner = FaceOwner(s->shape, *face);
+            if (const auto it = textured.find(s->shape.get()); owner.IsNull() && it != textured.end())
+                for (const auto& obj : it->second)   // a face with a picture: on its skin
+                    if (owner.IsNull()) owner = FaceOwner(obj, *face);
+            if (!owner.IsNull() && !owner->IsSelected()) context->AddOrRemoveSelected(owner, false);
+        }
     }
 
     Handle(Graphic3d_ClipPlane) section;        ///< null: no section
@@ -538,7 +552,8 @@ struct Viewport::Impl {
     std::vector<PlaneQuad>         planes;        ///< as last set
     std::vector<Handle(AIS_Shape)> planeShapes;   ///< their presentations
     std::vector<Handle(AIS_Shape)> overlapShapes;           ///< interferences shown
-    std::uint64_t                  overlapRevision = 0;     ///< of the model they were taken from
+    std::string                    overlapSession;         ///< key of the displayed session
+    std::uint64_t                  overlapRevision = 0;     ///< revision of its model
     /// The faded surroundings (Viewport::SetContext).
     struct Context {
         const kernel::Model*           model = nullptr;
@@ -1014,81 +1029,89 @@ void Viewport::PrepareMeshes(const kernel::Model& model, int quality) {
     for (const kernel::Body& body : model.GetImpl().bodies) MeshForDisplay(body.shape, quality);
 }
 
+void Viewport::Impl::SyncDecorations(const kernel::Model::Impl::Decorations& shapes) {
+    // Decorations (cosmetic threads) that did not change keep theirs.
+    std::vector<Handle(AIS_Shape)> oldDecorations = std::move(decorations);
+    decorations.clear();
+    for (const auto& [id, shape] : shapes) {
+        const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
+                                       [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
+        if (kept != oldDecorations.end()) {
+            Quantity_Color colour;
+            (*kept)->Color(colour);
+            if (!colour.IsEqual(ToQuantity(colors.edges))) (*kept)->SetColor(ToQuantity(colors.edges));   // the theme changed
+            decorations.push_back(*kept);
+            kept->Nullify();
+            continue;
+        }
+        Handle(AIS_Shape) ais = new AIS_Shape(shape);
+        ais->SetColor(ToQuantity(colors.edges));
+        ais->SetWidth(1.4);
+        SetMeshPrecision(ais->Attributes(), quality);
+        context->Display(ais, AIS_WireFrame, -1, false);
+        decorations.push_back(ais);
+    }
+    for (const auto& d : oldDecorations)
+        if (!d.IsNull()) context->Remove(d, false);
+}
+
+void Viewport::Impl::SyncBodies(const std::vector<kernel::Body>& bodies) {
+    // A body whose shape did not change keeps its presentation: meshing and
+    // the selection structures are the costly part, and most edits (a
+    // sketch, a later operation) leave most bodies as they were.
+    std::vector<Shown> previous = std::move(shown);
+    shown.clear();
+    for (const kernel::Body& body : bodies) {
+        if (std::find(hiddenBodies.begin(), hiddenBodies.end(), body.id) != hiddenBodies.end()) continue;
+        const auto same = std::find_if(previous.begin(), previous.end(), [&](const Shown& s) {
+            return !s.shape.IsNull() && s.body == body.id && s.shape->Shape().IsEqual(body.shape);
+        });
+        if (same != previous.end()) {
+            shown.push_back(*same);
+            same->shape.Nullify();   // taken: not removed below
+            continue;
+        }
+        const auto kept = std::find_if(spare.begin(), spare.end(), [&](const Shown& s) {
+            return s.body == body.id && s.shape->Shape().IsEqual(body.shape);
+        });
+        if (kept != spare.end()) {
+            ApplyLook(*kept);
+            context->Display(kept->shape, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+            shown.push_back(*kept);
+            spare.erase(kept);
+            continue;
+        }
+        const Meshed meshed = MeshForDisplay(body.shape, quality);
+        if (meshed == Meshed::Failed) log::Error("Body {} could not be meshed: shown as edges", body.name);
+        else if (meshed != Meshed::AsAsked) log::Warn("Body {} meshed coarser than asked: finer meshing failed", body.name);
+        Handle(AIS_ColoredShape) ais = new BodyShape(body.shape);
+        const Shown fresh{body.id, ais, nextDepthBias};
+        nextDepthBias = (nextDepthBias + 1) % kDepthBiasClasses;
+        ApplyLook(fresh);
+        if (meshed == Meshed::Coarser || meshed == Meshed::Coarsest) SetMeshPrecisionFor(ais->Attributes(), quality, meshed);
+        context->Display(ais, meshed == Meshed::Failed ? AIS_WireFrame : AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
+        shown.push_back(fresh);
+    }
+    for (const auto& s : previous) {
+        if (s.shape.IsNull()) continue;
+        ClearTextured(s.shape.get());
+        context->Erase(s.shape, false);
+        spare.push_back(s);
+    }
+    while (spare.size() > kSpare) {
+        context->Remove(spare.front().shape, false);
+        spare.erase(spare.begin());
+    }
+}
+
 void Viewport::Sync(const kernel::Model& model) {
     Impl& m = *myImpl;
     if (&model == m.syncedModel && model.Revision() == m.syncedRevision) return;
     m.syncedModel = &model;
     m.syncedRevision = model.Revision();
 
-    // A body whose shape did not change keeps its presentation: meshing and
-    // the selection structures are the costly part, and most edits (a
-    // sketch, a later operation) leave most bodies as they were.
-    std::vector<Impl::Shown> previous = std::move(m.shown);
-    m.shown.clear();
-    for (const kernel::Body& body : model.GetImpl().bodies) {
-        if (std::find(m.hiddenBodies.begin(), m.hiddenBodies.end(), body.id) != m.hiddenBodies.end()) continue;
-        const auto same = std::find_if(previous.begin(), previous.end(), [&](const Impl::Shown& s) {
-            return !s.shape.IsNull() && s.body == body.id && s.shape->Shape().IsEqual(body.shape);
-        });
-        if (same != previous.end()) {
-            m.shown.push_back(*same);
-            same->shape.Nullify();   // taken: not removed below
-            continue;
-        }
-        const auto kept = std::find_if(m.spare.begin(), m.spare.end(), [&](const Impl::Shown& s) {
-            return s.body == body.id && s.shape->Shape().IsEqual(body.shape);
-        });
-        if (kept != m.spare.end()) {
-            m.ApplyLook(*kept);
-            m.context->Display(kept->shape, AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
-            m.shown.push_back(*kept);
-            m.spare.erase(kept);
-            continue;
-        }
-        const Meshed meshed = MeshForDisplay(body.shape, m.quality);
-        if (meshed == Meshed::Failed) log::Error("Body {} could not be meshed: shown as edges", body.name);
-        else if (meshed != Meshed::AsAsked) log::Warn("Body {} meshed coarser than asked: finer meshing failed", body.name);
-        Handle(AIS_ColoredShape) ais = new BodyShape(body.shape);
-        const Impl::Shown fresh{body.id, ais, m.nextDepthBias};
-        m.nextDepthBias = (m.nextDepthBias + 1) % Impl::kDepthBiasClasses;
-        m.ApplyLook(fresh);
-        if (meshed == Meshed::Coarser || meshed == Meshed::Coarsest) SetMeshPrecisionFor(ais->Attributes(), m.quality, meshed);
-        m.context->Display(ais, meshed == Meshed::Failed ? AIS_WireFrame : AIS_Shaded, AIS_Shape::SelectionMode(TopAbs_FACE), false);
-        m.shown.push_back(fresh);
-    }
-    for (const auto& s : previous) {
-        if (s.shape.IsNull()) continue;
-        m.ClearTextured(s.shape.get());
-        m.context->Erase(s.shape, false);
-        m.spare.push_back(s);
-    }
-    while (m.spare.size() > Impl::kSpare) {
-        m.context->Remove(m.spare.front().shape, false);
-        m.spare.erase(m.spare.begin());
-    }
-    // Decorations (cosmetic threads) that did not change keep theirs.
-    std::vector<Handle(AIS_Shape)> oldDecorations = std::move(m.decorations);
-    m.decorations.clear();
-    for (const auto& [id, shape] : model.GetImpl().decorations) {
-        const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
-                                       [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
-        if (kept != oldDecorations.end()) {
-            Quantity_Color colour;
-            (*kept)->Color(colour);
-            if (!colour.IsEqual(ToQuantity(m.colors.edges))) (*kept)->SetColor(ToQuantity(m.colors.edges));   // the theme changed
-            m.decorations.push_back(*kept);
-            kept->Nullify();
-            continue;
-        }
-        Handle(AIS_Shape) ais = new AIS_Shape(shape);
-        ais->SetColor(ToQuantity(m.colors.edges));
-        ais->SetWidth(1.4);
-        SetMeshPrecision(ais->Attributes(), m.quality);
-        m.context->Display(ais, AIS_WireFrame, -1, false);
-        m.decorations.push_back(ais);
-    }
-    for (const auto& d : oldDecorations)
-        if (!d.IsNull()) m.context->Remove(d, false);
+    m.SyncBodies(model.GetImpl().bodies);
+    m.SyncDecorations(model.GetImpl().DecorationsForDisplay());
     m.ActivateShown();
     // Picked entities belonged to the old shapes.
     if (!m.measuring.picked[0].IsNull() || !m.measuring.picked[1].IsNull()) ClearMeasure();
@@ -1129,20 +1152,31 @@ void Viewport::ForgetSynced() {
     m.syncedRevision = static_cast<std::uint64_t>(-1);
     m.surroundings.model = nullptr;
     m.surroundings.revision = 0;
+    for (const auto& s : m.overlapShapes) {
+        guard::RunGuarded([&] {
+            try {
+                m.context->Remove(s, false);
+            } catch (...) {
+            }
+        });
+    }
+    m.overlapShapes.clear();
+    m.overlapSession.clear();
+    m.overlapRevision = 0;
     m.dirty = true;
 }
 
-void Viewport::Hover(std::optional<Vec2> pixel) {
+std::optional<ObjectId> Viewport::Hover(std::optional<Vec2> pixel, bool readBody) {
     prof::Scope profile("hover");
     Impl& m = *myImpl;
-    if (pixel == m.hoverPixel) return;
+    if (pixel == m.hoverPixel) return std::nullopt;
     m.hoverPixel = pixel;
     if (!pixel) {
         if (m.context->HasDetected()) {
             m.context->ClearDetected(false);
             m.dirty = true;
         }
-        return;
+        return std::nullopt;
     }
     const auto px = static_cast<int>(std::lround(pixel->x * m.pixelScale));
     const auto py = static_cast<int>(std::lround(pixel->y * m.pixelScale));
@@ -1152,6 +1186,21 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
     m.context->MoveTo(px, py, m.view, false);
     const Handle(SelectMgr_EntityOwner) after = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
     if (before != after) m.dirty = true;
+
+    // A pending face-selection clear can update the context before assembly picking.
+    if (!readBody || !m.selectedFaces.empty() || m.shown.empty()) return std::nullopt;
+    const auto& selector = m.context->MainSelector();
+    if (selector->NbPicked() == 0) return ObjectId{};
+
+    // Match Pick's raw rank 1, falling back if the hits name different bodies.
+    const auto first = selector->Picked(1);
+    const ObjectId body = first.IsNull() ? ObjectId{} : m.BodyOf(first->Selectable());
+    if (!body) return std::nullopt;
+    for (int rank = 2; rank <= selector->NbPicked(); ++rank) {
+        const auto owner = selector->Picked(rank);
+        if (owner.IsNull() || m.BodyOf(owner->Selectable()) != body) return std::nullopt;
+    }
+    return body;
 }
 
 void Viewport::SetColors(const ViewportColors& colors) {
@@ -1190,26 +1239,22 @@ void Viewport::SetQuality(int level) {
 }
 
 bool Viewport::SameFace(ObjectId body, const doc::FaceReference& a, const doc::FaceReference& b) const {
-    for (const auto& s : myImpl->shown) {
-        if (s.body != body) continue;
-        const auto fa = kernel::occt::ResolveAnyFace(s.shape->Shape(), a);
-        const auto fb = kernel::occt::ResolveAnyFace(s.shape->Shape(), b);
-        return fa && fb && fa->IsSame(*fb);
-    }
-    return false;
+    const auto* s = myImpl->FindShownBody(body);
+    if (!s) return false;
+    const auto fa = kernel::occt::ResolveAnyFace(s->shape->Shape(), a);
+    const auto fb = kernel::occt::ResolveAnyFace(s->shape->Shape(), b);
+    return fa && fb && fa->IsSame(*fb);
 }
 
 std::optional<Frame> Viewport::PlaneOfFace(const SelectedFace& chosen) const {
-    for (const auto& s : myImpl->shown) {
-        if (s.body != chosen.body) continue;
-        const auto face = kernel::occt::ResolveAnyFace(s.shape->Shape(), chosen.face);
-        if (!face) return std::nullopt;
-        std::optional<Frame> frame = PlanarFaceFrame(*face);
-        // The side the face was chosen from (the same rule as a click in PickPlane).
-        if (frame && chosen.face.IsSet() && frame->normal.Dot(chosen.face.normal) < 0) frame->normal = -frame->normal;
-        return frame;
-    }
-    return std::nullopt;
+    const auto* s = myImpl->FindShownBody(chosen.body);
+    if (!s) return std::nullopt;
+    const auto face = kernel::occt::ResolveAnyFace(s->shape->Shape(), chosen.face);
+    if (!face) return std::nullopt;
+    std::optional<Frame> frame = PlanarFaceFrame(*face);
+    // The side the face was chosen from (the same rule as a click in PickPlane).
+    if (frame && chosen.face.IsSet() && frame->normal.Dot(chosen.face.normal) < 0) frame->normal = -frame->normal;
+    return frame;
 }
 
 void Viewport::SetBackgroundPicture(int width, int height, std::span<const std::uint8_t> rgba) {
@@ -1494,16 +1539,8 @@ void Viewport::ZoomAt(double factor, Vec2 pixel) {
     SetCamera({c.eye + shift, c.center + shift, c.up, c.scale});
 }
 
-CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, double margin, double aspect) const {
-    const Impl& m = *myImpl;
-    Box3 box = extra;
-    if (m.bounds) {
-        box.Include(m.bounds->min);
-        box.Include(m.bounds->max);
-    }
-    // Empty part: frame the origin planes the UI draws (40 mm half-size at
-    // least, see PlaneHalfSize in the viewport panel) with a little air.
-    if (box.IsEmpty()) box = {{-45, -45, -45}, {45, 45, 45}};
+namespace {
+CameraState FitCameraToBounds(const Box3& box, Vec3 direction, Vec3 up, double margin, double aspect) {
     const Vec3 lo = box.min, hi = box.max;
     const Vec3 center = (lo + hi) * 0.5;
     const Vec3 dir = direction.Normalized();
@@ -1517,10 +1554,24 @@ CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, doub
         w = std::max(w, std::abs(d.Dot(right)) * 2);
         h = std::max(h, std::abs(d.Dot(trueUp)) * 2);
     }
-    if (aspect <= 0) aspect = m.width / m.height;
     const double scale = std::max({h, w / aspect, 1.0}) * margin;
     const double distance = (hi - lo).Length() * 2 + 100;
     return {center - dir * distance, center, trueUp, scale};
+}
+} // namespace
+
+CameraState Viewport::FitCamera(Vec3 direction, Vec3 up, const Box3& extra, double margin, double aspect) const {
+    const Impl& m = *myImpl;
+    Box3 box = extra;
+    if (m.bounds) {
+        box.Include(m.bounds->min);
+        box.Include(m.bounds->max);
+    }
+    // Empty part: frame the origin planes the UI draws (40 mm half-size at
+    // least, see PlaneHalfSize in the viewport panel) with a little air.
+    if (box.IsEmpty()) box = {{-45, -45, -45}, {45, 45, 45}};
+    if (aspect <= 0) aspect = m.width / m.height;
+    return FitCameraToBounds(box, direction, up, margin, aspect);
 }
 
 Box3 Viewport::ModelBounds() const {
@@ -1706,10 +1757,12 @@ const Viewport::Measured& Viewport::Measurement() const { return myImpl->measuri
 
 // --- section --------------------------------------------------------------------
 
-void Viewport::ShowInterferences(const kernel::Model* model) {
+void Viewport::ShowInterferences(const kernel::Model* model, std::string_view sessionKey) {
     Impl& m = *myImpl;
     const std::uint64_t revision = model ? model->Revision() + 1 : 0;   // 0: hidden
-    if (revision == m.overlapRevision) return;
+    if (!model) sessionKey = {};
+    if (sessionKey == m.overlapSession && revision == m.overlapRevision) return;
+    m.overlapSession = sessionKey;
     m.overlapRevision = revision;
     for (const auto& s : m.overlapShapes) m.context->Remove(s, false);
     m.overlapShapes.clear();
@@ -1971,16 +2024,20 @@ void Viewport::BeginPickingOriginal(const kernel::Model& model, std::size_t feat
     o.targets.clear();
     o.bodies.clear();
     const auto& after = model.GetImpl().bodiesAfter;
-    if (featureIndex > 0 && featureIndex <= after.size())
-        for (const kernel::Body& body : after[featureIndex - 1]) o.bodies.push_back(body.shape);
+    const std::span<const kernel::Body> bodies = featureIndex > 0 && featureIndex <= after.size()
+        ? std::span<const kernel::Body>{after[featureIndex - 1]} : std::span<const kernel::Body>{};
+    std::unordered_map<ObjectId, std::size_t> bodyCounts;
+    for (const kernel::Body& body : bodies) ++bodyCounts[body.id];
     const int mode = AIS_Shape::SelectionMode(target == PickTarget::Faces      ? TopAbs_FACE
                                               : target == PickTarget::Vertices ? TopAbs_VERTEX
                                                                                : TopAbs_EDGE);
-    for (const TopoDS_Shape& body : o.bodies) {
+    for (const kernel::Body& body : bodies) {
+        o.bodies.push_back(body.shape);
         // Shaded (a wireframe presentation is never found by the selector),
         // but with fully transparent faces: only its edges show, over the
         // preview, in the edge colour.
-        Handle(AIS_Shape) ais = new PickShape(body);
+        // One import operation can produce multiple bodies with the same ID.
+        Handle(AIS_Shape) ais = new PickShape(body, bodyCounts.at(body.id) == 1 ? body.id : ObjectId{});
         m.ApplyStyle(ais, false);
         Handle(Prs3d_Drawer) drawer = ais->Attributes();
         drawer->SetFaceBoundaryDraw(true);
@@ -1992,7 +2049,7 @@ void Viewport::BeginPickingOriginal(const kernel::Model& model, std::size_t feat
             m.context->Activate(ais, AIS_Shape::SelectionMode(TopAbs_VERTEX));
         // A mesh (STL) has no vertices or edges to pick: any point on its
         // triangles is one (a work plane through three points of a scan).
-        if (target != PickTarget::Faces && target != PickTarget::EdgesAndFaces && kernel::occt::IsMesh(body))
+        if (target != PickTarget::Faces && target != PickTarget::EdgesAndFaces && kernel::occt::IsMesh(body.shape))
             m.context->Activate(ais, AIS_Shape::SelectionMode(TopAbs_FACE));
         o.targets.push_back(ais);
     }
@@ -2022,7 +2079,7 @@ void Viewport::EndPickingOriginal() {
     m.dirty = true;
 }
 
-std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel) {
+std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel, doc::Projection* projection) {
     Impl& m = *myImpl;
     if (!m.original.active) return std::nullopt;
     const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));
@@ -2036,9 +2093,24 @@ std::optional<doc::EdgeReference> Viewport::PickEdge(Vec2 pixel) {
             (m.original.target == PickTarget::EdgesAndFaces || m.original.target == PickTarget::All))
             return std::nullopt;
         if (owner.IsNull() || owner->Shape().ShapeType() != TopAbs_EDGE) continue;
-        for (std::size_t b = 0; b < m.original.targets.size(); ++b)
-            if (owner->Selectable() == m.original.targets[b])
-                return kernel::occt::DescribeEdge(TopoDS::Edge(owner->Shape()), m.original.bodies[b]);
+        for (std::size_t b = 0; b < m.original.targets.size(); ++b) {
+            if (owner->Selectable() != m.original.targets[b]) continue;
+            const TopoDS_Edge& edge = TopoDS::Edge(owner->Shape());
+            const auto ref = kernel::occt::DescribeEdge(edge, m.original.bodies[b]);
+            if (projection) {
+                *projection = {};
+                projection->edge = ref;
+                const auto pick = Handle(PickShape)::DownCast(owner->Selectable());
+                if (!pick.IsNull() && pick->extrusionCaps)
+                    for (const auto& cap : *pick->extrusionCaps)
+                        if (edge.IsSame(cap.edge)) {
+                            projection->source = cap.source;
+                            projection->extrusionCap = doc::Projection::ExtrusionCap{pick->body, cap.end};
+                            break;
+                        }
+            }
+            return ref;
+        }
     }
     return std::nullopt;
 }
@@ -2129,6 +2201,11 @@ bool Viewport::OriginalUnder(Vec2 pixel) {
 }
 
 std::optional<doc::FaceReference> Viewport::PickFace(Vec2 pixel, bool curvedToo) {
+    if (const auto pick = PickOriginalFace(pixel, curvedToo)) return pick->face;
+    return std::nullopt;
+}
+
+std::optional<SelectedFace> Viewport::PickOriginalFace(Vec2 pixel, bool curvedToo) {
     Impl& m = *myImpl;
     if (!m.original.active) return std::nullopt;
     const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));
@@ -2141,11 +2218,13 @@ std::optional<doc::FaceReference> Viewport::PickFace(Vec2 pixel, bool curvedToo)
         if (m.IsContextShape(owner->Selectable())) continue;   // another part's face (PickContextFace)
         const TopoDS_Face& face = TopoDS::Face(owner->Shape());
         const Vec3 point = ToVec(selector->PickedPoint(i).XYZ());
-        if (const std::optional<Vec3> normal = kernel::occt::PlanarNormal(face)) return doc::FaceReference{*normal, point};
+        const auto shape = Handle(PickShape)::DownCast(owner->Selectable());
+        const ObjectId body = shape.IsNull() ? ObjectId{} : shape->body;
+        if (const auto normal = kernel::occt::PlanarNormal(face)) return SelectedFace{body, {*normal, point}};
         if (!curvedToo) return std::nullopt;   // the nearest face is curved
         const std::optional<Vec3> normal = kernel::occt::NormalAt(face, point);
         if (!normal) return std::nullopt;
-        return doc::FaceReference{*normal, point, true};
+        return SelectedFace{body, {*normal, point, true}};
     }
     return std::nullopt;
 }

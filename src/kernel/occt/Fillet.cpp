@@ -10,10 +10,12 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <Standard_Failure.hxx>
 #include <format>
 
+#include "core/FaultGuard.h"
 #include "core/Log.h"
 #include "core/Math.h"
 #include <BRepGProp.hxx>
@@ -25,6 +27,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
+#include <optional>
 
 namespace bz::kernel::occt {
 namespace {
@@ -189,15 +193,78 @@ TopoDS_Face ReferenceFace(const TopoDS_Edge& edge, const TopTools_IndexedDataMap
     return firstIsUpper != flipped ? two[0] : two[1];
 }
 
-} // namespace
-
-Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) {
+Expected<TopoDS_Shape> FilletOnce(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) {
     return Build<BRepFilletAPI_MakeFillet>(
         body, edges, radius, [radius](BRepFilletAPI_MakeFillet& b, const TopoDS_Edge& e) { b.Add(radius, e); },
         [radius](const TopoDS_Edge&, const EdgeShape& s) {
             return radius * radius * (1.0 / std::tan(s.opening / 2) - (kPi - s.opening) / 2);
         },
         "Сопряжение", "Не удалось построить сопряжение: радиус слишком большой для этих рёбер?");
+}
+
+struct PartialFillet {
+    TopoDS_Shape shape;
+    std::size_t built = 0;
+};
+
+std::optional<PartialFillet> TryFilletSeparately(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) {
+    // Limit automatic attempts by work count, not by CPU speed. A rebuild
+    // must not change its geometry solely because the machine is busier.
+    constexpr std::size_t kMaxRetryEdges = 8;
+    if (edges.size() > kMaxRetryEdges) return std::nullopt;
+
+    PartialFillet result{body};
+    TopTools_IndexedMapOfShape present;
+    TopExp::MapShapes(result.shape, TopAbs_EDGE, present);
+    for (const TopoDS_Edge& chosen : edges) {
+        // Only retry the actual original edge if it survived. A similar
+        // edge left by a previous rounding is not another user's selection.
+        const int index = present.FindIndex(chosen);
+        if (index == 0) continue;
+
+        Expected<TopoDS_Shape> one = Error{};
+        const auto& surviving = TopoDS::Edge(present(index));
+        if (!guard::RunGuarded([&] { one = FilletOnce(result.shape, {surviving}, radius); })) return std::nullopt;
+        if (!one) continue;
+
+        result.shape = std::move(*one);
+        ++result.built;
+        present.Clear();
+        TopExp::MapShapes(result.shape, TopAbs_EDGE, present);
+    }
+    if (result.built == 0) return std::nullopt;
+    return result;
+}
+
+} // namespace
+
+Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius, std::size_t* unbuilt) {
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    if (unbuilt) *unbuilt = 0;
+    auto result = FilletOnce(body, edges, radius);
+    if (result || !std::isfinite(radius) || radius <= 1e-6) return result;
+    if (unbuilt && edges.size() > 1) {
+        if (auto partial = TryFilletSeparately(body, edges, radius)) {
+            *unbuilt = edges.size() - partial->built;
+            return std::move(partial->shape);
+        }
+        return result;
+    }
+    if (edges.size() != 1) return result;
+
+    // Suggest only a displayed radius that rebuilt the same edge on the original body.
+    // The suggestion is optional: never publish trial geometry or delay an already slow failure.
+    double candidate = radius;
+    for (int attempt = 0; attempt < 3 && Clock::now() - started < std::chrono::milliseconds(500); ++attempt) {
+        candidate = std::floor(candidate * 50) / 100;
+        if (!std::isfinite(candidate) || candidate < 0.01) break;
+        bool built = false;
+        if (!guard::RunGuarded([&] { built = static_cast<bool>(FilletOnce(body, edges, candidate)); })) break;
+        if (built)
+            return Error{std::format("{} На этом ребре проверен меньший радиус: {:.2f} мм.", result.GetError().message, candidate)};
+    }
+    return result;
 }
 
 Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance) {

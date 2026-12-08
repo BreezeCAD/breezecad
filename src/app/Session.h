@@ -115,8 +115,8 @@ public:
     /// restores `before`.
     void CommitInPlaceEdit(std::unique_ptr<doc::Feature> before, std::string label);
 
-    /// Rebuilds geometry if the document changed since the last rebuild.
-    /// Returns true when it did.
+    /// Updates the shown result for the current document and preview stop.
+    /// Returns true once the update is complete, not while it is in progress.
     bool RebuildIfNeeded();
     /// The same, to the end at once (before reading the result: a commit,
     /// an export).
@@ -151,28 +151,52 @@ public:
     /// (`last`, a feature index); the rest follows when editing ends.
     /// `showAtLast`: show the part right after it (an operation's preview).
     void LimitRebuild(std::optional<std::size_t> last, bool showAtLast) {
-        myRebuildLimit = last;
-        myShowAtLimit = showAtLast;
+        myRebuildTarget = {
+            last.value_or(static_cast<std::size_t>(-1)),
+            last && showAtLast ? kernel::Model::Stopped::ShowAtStop : kernel::Model::Stopped::KeepShown,
+        };
     }
 
 private:
+    friend class Workspace;
+    struct PartInput {
+        std::filesystem::path file;
+        std::string recipe;
+        std::uint64_t revision;
+    };
+    struct PartBuild {
+        PartInput input;
+        doc::Document rebuilt;
+        kernel::Model model;
+        double rebuildSeconds;
+    };
+    std::optional<PartInput> myPartInput;
+    void RememberPartInput(const std::filesystem::path& file);
+    bool HasReusablePart() const;
+    PartBuild TakePartBuild();
+    void ReusePart(PartBuild&& previous);
+
+    struct RebuildTarget {
+        std::size_t last = static_cast<std::size_t>(-1);
+        kernel::Model::Stopped shown = kernel::Model::Stopped::KeepShown;
+        bool operator==(const RebuildTarget&) const = default;
+    };
+
     struct Background;
     /// A long rebuild runs on another thread, on copies of the document
     /// and of the shapes it starts from; the window keeps showing the part
     /// as it was until it is done.
     std::unique_ptr<Background> myBackground;
-    void StartBackground(std::size_t limit);
-    /// Waits for the background rebuild and takes its result. True when
-    /// it was made for the document as it is now.
-    bool FinishBackground();
-    /// FinishBackground and what follows it in the session's own books.
-    void AdoptBackground();
+    void StartBackground();
+    /// Joins the worker and publishes only a completed result. False means
+    /// the unfinished fork was discarded and must be rebuilt separately.
+    bool AdoptBackground();
     std::string myWaitingFor;
 
-    std::optional<std::size_t> myRebuildLimit;
+    RebuildTarget              myRebuildTarget;
+    RebuildTarget              myBuiltTarget;  ///< target of the last completed rebuild
     bool                       myRebuilding = false;
     bool                       Rebuild(double budgetMs);
-    bool                       myShowAtLimit = false;
     int                        myMeshQuality = 1;
     bool                       myBackgroundAllowed = true;
     std::uint64_t myBuiltRevision = static_cast<std::uint64_t>(-1);

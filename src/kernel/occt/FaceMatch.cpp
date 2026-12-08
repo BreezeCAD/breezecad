@@ -93,13 +93,16 @@ std::optional<Vec3> NormalAt(const TopoDS_Face& face, const Vec3& around) {
     return ToVec(n.XYZ()).Normalized();
 }
 
-std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::FaceReference& ref) {
+namespace {
+
+std::optional<TopoDS_Face> NearestFace(const TopoDS_Shape& body, const doc::FaceReference& ref, bool curvedOnly) {
     if (!ref.IsSet()) return std::nullopt;
     const TopoDS_Vertex probe = BRepBuilderAPI_MakeVertex(gp_Pnt(ref.point.x, ref.point.y, ref.point.z));
     std::optional<TopoDS_Face> best;
     double bestDistance = 1e300;
     for (TopExp_Explorer e(body, TopAbs_FACE); e.More(); e.Next()) {
         const TopoDS_Face& face = TopoDS::Face(e.Current());
+        if (curvedOnly && PlanarNormal(face)) continue;
         BRepExtrema_DistShapeShape distance(probe, face);
         if (!distance.IsDone() || distance.Value() >= bestDistance) continue;
         const std::optional<Vec3> normal = NormalAt(face, ref.point);
@@ -108,6 +111,16 @@ std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::F
         bestDistance = distance.Value();
     }
     return best;
+}
+
+} // namespace
+
+std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::FaceReference& ref) {
+    return NearestFace(body, ref, false);
+}
+
+std::optional<TopoDS_Face> ResolveCurvedFace(const TopoDS_Shape& body, const doc::FaceReference& ref) {
+    return NearestFace(body, ref, true);
 }
 
 std::optional<TopoDS_Face> ResolveFace(const TopoDS_Shape& body, const doc::FaceReference& ref) {

@@ -27,7 +27,9 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class CrashActivity extends Activity {
-    static final String EXTRA_HANG = "hang", EXTRA_PID = "pid", ACTION_WAIT = "io.github.mikeverx.breezecad.WAIT";
+    static final String EXTRA_HANG = "hang", EXTRA_PID = "pid", EXTRA_REPORT = "report";
+    static final String EXTRA_STARTED_AT = "startedAt", EXTRA_LAST_BEAT = "lastBeat";
+    static final String ACTION_WAIT = "io.github.mikeverx.breezecad.WAIT";
 
     static {
         try {
@@ -49,13 +51,31 @@ public class CrashActivity extends Activity {
         }
         boolean hang = getIntent().getBooleanExtra(EXTRA_HANG, false);
         int pid = getIntent().getIntExtra(EXTRA_PID, 0);
-        File report = newest(hang ? "hang-" : "crash-");
+        File report;
         if (hang) {
+            Watchdog.Session session = new Watchdog.Session(pid, getIntent().getLongExtra(EXTRA_STARTED_AT, 0));
+            long lastBeat = getIntent().getLongExtra(EXTRA_LAST_BEAT, 0);
+            if (!Watchdog.currentHang(this, session, lastBeat)) {
+                finish();
+                return;
+            }
+            report = nativeHangReport(new File(getFilesDir(), "reports"), pid, lastBeat);
             if (report == null) report = writeHangReport();
-            if (pid > 0) android.os.Process.killProcess(pid);   // "Закрыть и отправить отчёт"
+            if (!Watchdog.closeIfStillHung(this, session, lastBeat)) {
+                finish();
+                return;
+            }
             getSystemService(NotificationManager.class).cancel(Watchdog.HANG_NOTICE);
+        } else {
+            report = confirmedReport(getIntent().getStringExtra(EXTRA_REPORT));
         }
         String text = report != null ? read(report) : "";
+        // A notification from an earlier app version, or a report already
+        // cleaned up, is not a reason to show an empty crash screen.
+        if (!hang && text.isEmpty()) {
+            finish();
+            return;
+        }
         String code;
         try {
             code = nativeErrorCode(text);
@@ -65,15 +85,30 @@ public class CrashActivity extends Activity {
         show(hang, code, text, report);
     }
 
-    private File newest(String prefix) {
-        File[] files = new File(getFilesDir(), "reports").listFiles();
+    private File confirmedReport(String name) {
+        if (name == null || !name.equals(new File(name).getName()) ||
+                !name.startsWith("crash-") || !name.endsWith(".txt")) return null;
+        File report = new File(new File(getFilesDir(), "reports"), name);
+        return report.isFile() ? report : null;
+    }
+
+    static File nativeHangReport(File directory, int pid, long lastBeat) {
+        File[] files = directory.listFiles();
+        if (files == null) return null;
         File best = null;
-        if (files != null)
-            for (File f : files)
-                if (f.getName().startsWith(prefix) && f.getName().endsWith(".txt") && (best == null || f.lastModified() > best.lastModified()))
-                    best = f;
-        // Only a report of this run: an hour old is someone else's story.
-        return best != null && System.currentTimeMillis() - best.lastModified() < 3_600_000 ? best : null;
+        long newest = lastBeat;
+        // CrashGuard names native Android reports hang-<start>-<pid>.txt.
+        // A report predating this stall may belong to a prior one in the same process.
+        String suffix = "-" + pid + ".txt";
+        for (File file : files) {
+            String name = file.getName();
+            long written = file.lastModified();
+            if (written >= newest && file.isFile() && name.startsWith("hang-") && name.endsWith(suffix)) {
+                newest = written;
+                best = file;
+            }
+        }
+        return best;
     }
 
     private File writeHangReport() {
@@ -82,6 +117,7 @@ public class CrashActivity extends Activity {
         try (FileOutputStream out = new FileOutputStream(f)) {
             out.write("BreezeCAD hang report\nHang: no response (seen by the watchdog)\n".getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
+            return null;
         }
         return f;
     }

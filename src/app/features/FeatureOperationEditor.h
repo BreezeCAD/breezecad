@@ -57,7 +57,7 @@ protected:
     /// The feature being edited (nullptr when it vanished).
     doc::Feature* Edited(Session& session) const;
     /// Marks the feature changed so the model rebuilds.
-    void Changed(Session& session) const;
+    void Changed(Session& session);
 
     void Section(AppContext& app, const char* label) const;
     void Gap(AppContext& app) const;

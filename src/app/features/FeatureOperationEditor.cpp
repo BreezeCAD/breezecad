@@ -33,7 +33,8 @@ bool HasSolidBefore(const doc::Document& d, std::size_t index) {
 
 doc::Feature* FeatureOperationEditor::Edited(Session& session) const { return session.doc.Find(myFeature); }
 
-void FeatureOperationEditor::Changed(Session& session) const {
+void FeatureOperationEditor::Changed(Session& session) {
+    myNextAfterApply = false;
     const int index = session.doc.IndexOf(myFeature);
     if (index >= 0) session.doc.MarkChanged(static_cast<std::size_t>(index));
 }
@@ -104,6 +105,7 @@ void FeatureOperationEditor::Apply(AppContext& app, Session& session) {
     if (!Commit(app, session)) return;
     Reset();
     StartNext(app, session, *previous);
+    // StartNext may call Changed while copying defaults. Arm the flag after it returns.
     myNextAfterApply = IsOpen() && myIsNew;
 }
 
@@ -119,8 +121,7 @@ bool FeatureOperationEditor::ShowStatus(const doc::Feature& feature) const {
 }
 
 void FeatureOperationEditor::Done(AppContext& app, Session& session) {
-    // The next one after «Применить», still not buildable (nothing picked for
-    // it): «Готово» closes it — the applied one is already in the part.
+    // Done dismisses an untouched, unbuildable preview opened by Apply.
     if (myNextAfterApply && myIsNew) {
         session.RebuildNow();
         if (const doc::Feature* f = Edited(session); f && f->status.state == doc::FeatureState::Error) {

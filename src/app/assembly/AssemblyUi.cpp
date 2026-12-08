@@ -1242,11 +1242,17 @@ bool TakeConstraintPick(AppContext& app, Session& session, const assembly::Geome
         return true;
     }
 
+    const int slot = std::min(creating.picked, required - 1);
+    if (slot == 1 && constraint.first.component == g.component) {
+        app.notes.Info(Tr("Вторую выберите на другом компоненте"));
+        return true;
+    }
+
     // Once all supports are chosen, a click replaces the last one. Check it again
     // for that slot, and restore the old preview if it does not fit there.
     if (creating.picked >= required) {
         DropPreview(st);
-        creating.picked = required - 1;
+        creating.picked = slot;
         if (const char* why = Unfit(type, g, &constraint.first, creating.picked)) {
             app.notes.Info(Tr(why));
             ShowPreview(app, st);
@@ -1254,11 +1260,6 @@ bool TakeConstraintPick(AppContext& app, Session& session, const assembly::Geome
             return true;
         }
     }
-    if (creating.picked == 1 && constraint.first.component == g.component) {
-        app.notes.Info(Tr("Вторую выберите на другом компоненте"));
-        return true;
-    }
-
     if (creating.picked == 0) {
         constraint.first = g;
     } else if (creating.picked == 1) {

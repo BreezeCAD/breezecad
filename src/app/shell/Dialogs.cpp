@@ -1187,6 +1187,33 @@ void DrawGeneralSettings(AppContext& app, float width) {
     }
 }
 
+static void ApplyCapturedShortcut(AppContext& app, ImGuiKeyChord chord) {
+    const std::string taken = app.actions.SetChord(app.shell.captureShortcut, chord);
+    app.shell.shortcutNote.clear();
+    if (!taken.empty())
+        if (const Action* other = app.actions.Find(taken))
+            app.shell.shortcutNote = Trf("{} было у «{}» — снято оттуда", ActionRegistry::ChordText(chord), other->Label());
+    app.shell.captureShortcut.clear();
+    app.settings.shortcutsCustom = true;
+    StoreShortcuts(app);
+}
+
+static void UpdateShortcutCapture(AppContext& app) {
+    if (app.shell.captureShortcut.empty()) return;
+
+    // Capture the first chord pressed, ignoring lone modifiers.
+    for (ImGuiKeyChord chord : app.pressedChords) {
+        const auto key = static_cast<ImGuiKey>(chord & ~ImGuiMod_Mask_);
+        if (key == ImGuiKey_LeftCtrl || key == ImGuiKey_RightCtrl || key == ImGuiKey_LeftShift || key == ImGuiKey_RightShift ||
+            key == ImGuiKey_LeftAlt || key == ImGuiKey_RightAlt || key == ImGuiKey_LeftSuper || key == ImGuiKey_RightSuper)
+            continue;
+
+        if (key == ImGuiKey_Escape) app.shell.captureShortcut.clear();
+        else ApplyCapturedShortcut(app, key == ImGuiKey_Backspace ? 0 : chord);
+        return;
+    }
+}
+
 /// "Управление" → "Клавиатура": the set of shortcuts and each one.
 void DrawKeyboardSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
@@ -1219,29 +1246,7 @@ void DrawKeyboardSettings(AppContext& app, float width) {
     ImGui::Dummy({0, ui.S(4)});
     ui::TextField(ui, "##shortcut-filter", app.shell.shortcutFilter, width, Tr("Поиск команды"));
     ImGui::Dummy({0, ui.S(2)});
-    // Capturing: the first chord pressed (a lone modifier does not count).
-    if (!app.shell.captureShortcut.empty()) {
-        for (ImGuiKeyChord chord : app.pressedChords) {
-            const auto key = static_cast<ImGuiKey>(chord & ~ImGuiMod_Mask_);
-            if (key == ImGuiKey_LeftCtrl || key == ImGuiKey_RightCtrl || key == ImGuiKey_LeftShift || key == ImGuiKey_RightShift ||
-                key == ImGuiKey_LeftAlt || key == ImGuiKey_RightAlt || key == ImGuiKey_LeftSuper || key == ImGuiKey_RightSuper)
-                continue;
-            if (key == ImGuiKey_Escape) {
-                app.shell.captureShortcut.clear();
-                break;
-            }
-            const ImGuiKeyChord value = key == ImGuiKey_Backspace ? 0 : chord;
-            const std::string taken = app.actions.SetChord(app.shell.captureShortcut, value);
-            app.shell.shortcutNote.clear();
-            if (!taken.empty())
-                if (const Action* other = app.actions.Find(taken))
-                    app.shell.shortcutNote = Trf("{} было у «{}» — снято оттуда", ActionRegistry::ChordText(value), other->Label());
-            app.shell.captureShortcut.clear();
-            app.settings.shortcutsCustom = true;
-            StoreShortcuts(app);
-            break;
-        }
-    }
+    UpdateShortcutCapture(app);
     if (!app.shell.shortcutNote.empty()) {
         ui::FontScope font(ui.fonts.caption);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.warning));

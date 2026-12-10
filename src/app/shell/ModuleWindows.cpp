@@ -54,7 +54,11 @@ struct PanelState {
     std::string module, id, json;   ///< as in ModuleHost, `json` to see a change
     Json        panel;
     std::map<std::string, Choice> choices;
-    std::map<std::string, double> numbers;
+    struct NumericValue {
+        double sent;
+        double value;
+    };
+    std::map<std::string, NumericValue> numbers;
     std::vector<Vec3> polyline;
     const Session* assembly = nullptr;
     std::string assemblyKey;
@@ -123,7 +127,7 @@ void Notify(AppContext& app, std::string module, std::string eventJson) {
 void SendEvent(AppContext& app, const PanelState& p, const std::string& id) {
     Json values = Json::object();
     for (const auto& [key, c] : p.choices) values[key] = c.value;
-    for (const auto& [key, value] : p.numbers) values[key] = value;
+    for (const auto& [key, number] : p.numbers) values[key] = number.value;
     Notify(app, p.module, Json{{"panel", p.id}, {"id", id}, {"values", values}}.dump());
 }
 
@@ -211,7 +215,7 @@ void SyncPanels() {
             if (!p.panel.is_object()) p.panel = Json::object();
             // A choice the module sent anew takes over; one it did not change keeps the user's pick.
             std::map<std::string, Choice> choices;
-            p.numbers.clear();
+            std::map<std::string, PanelState::NumericValue> numbers;
             if (const auto items = p.panel.find("items"); items != p.panel.end() && items->is_array())
                 for (const Json& item : *items) {
                     const std::string id = Text(item, "id");
@@ -219,7 +223,11 @@ void SyncPanels() {
                     const std::string type = Text(item, "type");
                     if (type == "number") {
                         const auto value = item.find("value");
-                        p.numbers[id] = value != item.end() && value->is_number() ? value->get<double>() : 0.0;
+                        const double sent = value != item.end() && value->is_number() ? value->get<double>() : 0.0;
+                        auto number = PanelState::NumericValue{sent, sent};
+                        if (const auto was = p.numbers.find(id); was != p.numbers.end() && was->second.sent == sent)
+                            number.value = was->second.value;
+                        numbers[id] = number;
                     }
                     if (type != "choice") continue;
                     const int sent = static_cast<int>(Number(item, "value", 0));
@@ -228,6 +236,7 @@ void SyncPanels() {
                     choices[id] = c;
                 }
             p.choices = std::move(choices);
+            p.numbers = std::move(numbers);
             p.polyline.clear();
             if (const auto points = p.panel.find("polyline_xyz_mm"); points != p.panel.end() && points->is_array()) {
                 for (const Json& point : *points) {
@@ -511,8 +520,10 @@ bool DrawPanel(AppContext& app, PanelState& p) {
                 DrawChoice(app, p, item, index);
             } else if (type == "number") {
                 if (const auto field = p.numbers.find(Text(item, "id")); field != p.numbers.end()) {
+                    ImGui::PushID(index);
                     ImGui::SetNextItemWidth(ui.S(145));
-                    ImGui::InputDouble(Caption(item).c_str(), &field->second, 0, 0, "%.12g");
+                    ImGui::InputDouble(Caption(item).c_str(), &field->second.value, 0, 0, "%.12g");
+                    ImGui::PopID();
                 }
             } else if (type == "buttons") {
                 ImGui::Dummy({0, ui.S(4)});

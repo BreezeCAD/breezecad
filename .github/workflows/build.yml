@@ -43,6 +43,7 @@ concurrency:
 
 jobs:
   windows:
+    timeout-minutes: 90
     runs-on: windows-latest
     env:
       BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
@@ -311,6 +312,7 @@ jobs:
           retention-days: 3
 
   linux:
+    timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
     # same compiler): the package runs on distributions from 2019 on; the
@@ -604,6 +606,7 @@ jobs:
           retention-days: 7
 
   macos:
+    timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).
     runs-on: macos-15

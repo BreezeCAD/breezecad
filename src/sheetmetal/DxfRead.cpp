@@ -268,6 +268,18 @@ public:
 
     Expected<Drawing> Run() {
         if (myBad || myPairs.empty()) return Error{"Файл не похож на DXF (текстовый DXF ожидался)"};
+        ReadHeader();
+        ReadSections();
+        if (!myEntitiesAt) return Error{"В файле нет раздела ENTITIES — это не чертёж"};
+        ReadEntities(myEntitiesAt->first, myEntitiesAt->second, nullptr, 0, myDrawing.entities);
+        for (const Entity& e : myDrawing.entities)
+            if (!myDrawing.FindLayer(e.layer)) myDrawing.layers.push_back({e.layer, 7, true});
+        for (const auto& [kind, count] : mySkipped) myReport.skipped.emplace_back(kind, count);
+        return std::move(myDrawing);
+    }
+
+private:
+    void ReadHeader() {
         // HEADER first: the code page and units decide how the rest reads.
         for (std::size_t i = 0; i + 1 < myPairs.size(); ++i) {
             if (myPairs[i].code != 9) continue;
@@ -288,7 +300,9 @@ public:
             }
         }
         myReport.unitsToMm = myScale;
-        // Sections.
+    }
+
+    void ReadSections() {
         for (std::size_t i = 0; i + 1 < myPairs.size(); ++i) {
             if (myPairs[i].code != 0 || Trim(myPairs[i].value) != "SECTION" || myPairs[i + 1].code != 2) continue;
             const std::string_view name = Trim(myPairs[i + 1].value);
@@ -299,15 +313,8 @@ public:
             else if (name == "ENTITIES") myEntitiesAt = {i + 2, end};
             i = end;
         }
-        if (!myEntitiesAt) return Error{"В файле нет раздела ENTITIES — это не чертёж"};
-        ReadEntities(myEntitiesAt->first, myEntitiesAt->second, nullptr, 0, myDrawing.entities);
-        for (const Entity& e : myDrawing.entities)
-            if (!myDrawing.FindLayer(e.layer)) myDrawing.layers.push_back({e.layer, 7, true});
-        for (const auto& [kind, count] : mySkipped) myReport.skipped.emplace_back(kind, count);
-        return std::move(myDrawing);
     }
 
-private:
     std::string Text(std::string_view raw) const { return Decode(raw, myPage); }
     double Len(std::string_view v) const { return Number(v) * myScale; }
 

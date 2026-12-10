@@ -43,6 +43,7 @@ concurrency:
 
 jobs:
   windows:
+    timeout-minutes: 90
     runs-on: windows-latest
     env:
       BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
@@ -221,7 +222,11 @@ jobs:
           label="$number$suffix"
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then tag="v$(echo "$label" | tr '[:upper:]' '[:lower:]')"; else tag=next-build; fi
           modules=()
-          for m in build/windows-mingw/packages/*.bzmod; do modules+=(--module "$m"); cp "$m" release/; done
+          for m in build/windows-mingw/packages/*.bzmod; do
+            [ -f "$m" ] || continue
+            modules+=(--module "$m")
+            cp "$m" release/
+          done
           # Languages other than Russian and English: packs the installer downloads.
           python3 scripts/i18n/make-packs.py release
           for l in release/lang-*.zip; do [ -e "$l" ] && modules+=(--language "$l"); done
@@ -245,7 +250,15 @@ jobs:
           done
           reg.exe query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BreezeCAD' > /dev/null || { echo "::error title=Installer::no Apps & features entry"; fail=1; }
           reg.exe query 'HKCU\Software\Classes\.bzc' > /dev/null || { echo "::error title=Installer::.bzc is not registered"; fail=1; }
-          ls "$(cygpath -u "$APPDATA")/BreezeCAD/modules/"*.bzmod > /dev/null 2>&1 || { echo "::error title=Installer::the modules were not put in place"; fail=1; }
+          module_dir="$(cygpath -u "$APPDATA")/BreezeCAD/modules"
+          for m in release/*.bzmod; do
+            [ -f "$m" ] || continue
+            test -f "$module_dir/${m##*/}" || { echo "::error title=Installer::module missing: ${m##*/}"; fail=1; }
+          done
+          if compgen -G "$module_dir/bz-mcp-*.bzmod" > /dev/null; then
+            echo "::error title=Installer::MCP must be installed separately"
+            fail=1
+          fi
           cp "$dir/uninstall.exe" "$RUNNER_TEMP/bz-uninstall.exe"
           "$RUNNER_TEMP/bz-uninstall.exe" --uninstall --from-temp --dir "$target" --quiet
           test -e "$dir/breezecad.exe" && { echo "::error title=Installer::the program is still there after removal"; fail=1; }
@@ -293,7 +306,7 @@ jobs:
         with:
           name: modules-windows
           path: build/windows-mingw/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -311,6 +324,7 @@ jobs:
           retention-days: 3
 
   linux:
+    timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
     # same compiler): the package runs on distributions from 2019 on; the
@@ -593,7 +607,7 @@ jobs:
         with:
           name: modules-linux
           path: build/linux-release/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -604,6 +618,7 @@ jobs:
           retention-days: 7
 
   macos:
+    timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).
     runs-on: macos-15
@@ -766,7 +781,7 @@ jobs:
         with:
           name: modules-macos
           path: build/macos/packages/*.bzmod
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -906,7 +921,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ls packages/*.bzmod >/dev/null || { echo "::error::no module packages"; exit 1; }
+          if ! compgen -G "packages/*.bzmod" > /dev/null; then
+            if grep -Eq '^[[:space:]]*[^#[:space:]]' modules/list.txt; then
+              echo "::error::no module packages for the configured repositories"
+              exit 1
+            fi
+            echo "::notice title=Modules::No modules configured"
+            exit 0
+          fi
           python3 scripts/modules-page.py modules packages > notes.md
           if ! gh release view modules >/dev/null 2>&1; then
             gh release create modules --target "$GITHUB_SHA" --title "Модули BreezeCAD" --notes-file notes.md --latest=false

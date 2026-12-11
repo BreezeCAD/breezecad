@@ -127,6 +127,31 @@ fi
 # builds them with their dependencies.
 log "OCCT $OCCT_TAG ($PLATFORM): ${TOOLKITS[*]}"
 clone Open-Cascade-SAS/OCCT occt "$OCCT_TAG"
+# OCCT 8.0.1 allocates STEP parse-error pages in an arena. Destroy their
+# owning strings before resetting that arena, including on an early return.
+step_cleanup_patch=$(cat <<'PATCH'
+--- a/src/DataExchange/TKDESTEP/StepFile/StepFile_ReadData.cxx
++++ b/src/DataExchange/TKDESTEP/StepFile/StepFile_ReadData.cxx
+@@ -380,6 +380,14 @@
+     myCurRec   = nullptr;
+     myLastRec  = nullptr;
+     myCurScope = nullptr;
++    // Error pages live in the arena, but their message strings own heap storage.
++    while (myFirstError != nullptr)
++    {
++      ErrorsPage* aPage = myFirstError;
++      myFirstError = aPage->NextErrorPage();
++      aPage->~ErrorsPage();
++    }
++    myCurError = nullptr;
+     myOtherAlloc.Reset(true);
+   }
+   if (theMode & 2)
+PATCH
+)
+if ! printf '%s\n' "$step_cleanup_patch" | git -C "$SRC/occt" apply --reverse --check 2>/dev/null; then
+    printf '%s\n' "$step_cleanup_patch" | git -C "$SRC/occt" apply
+fi
 start=$(date +%s)
 cmake -S "$SRC/occt" -B "$SRC/occt/build-$PLATFORM" "${ARGS[@]}" ${FT_ARGS[@]+"${FT_ARGS[@]}"} \
     -DINSTALL_DIR="$(native "$PREFIX")" -DINSTALL_DIR_LAYOUT=Unix -DBUILD_LIBRARY_TYPE=$LIBTYPE \

@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Run the desktop Save As command against a configured Linux Ninja build."""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: run-assembly-save-as.py <build-directory>")
+    build = Path(sys.argv[1]).resolve()
+    source = Path(__file__).with_name("AssemblySaveAs.cpp").resolve()
+    commands = json.loads((build / "compile_commands.json").read_text())
+    entry = next(entry for entry in commands if entry["file"].endswith("/src/app/main.cpp"))
+    compile_args = shlex.split(entry["command"])
+    ninja_commands = subprocess.check_output(
+        ["ninja", "-t", "commands", "bin/breezecad"], cwd=build, text=True
+    )
+    link = next(line for line in ninja_commands.splitlines() if " -o bin/breezecad " in line)
+    link_args = shlex.split(link.split(" && ")[1])
+    link_args = [arg for arg in link_args if not arg.startswith("-Wl,--dependency-file=")]
+
+    with tempfile.TemporaryDirectory(prefix="bz-save-as-") as temp:
+        root = Path(temp)
+        object_file = str(root / "test.o")
+        executable = root / "test"
+        compile_args[compile_args.index(entry["file"])] = str(source)
+        compile_args[compile_args.index("-o") + 1] = object_file
+        subprocess.run(compile_args, cwd=entry["directory"], check=True)
+        link_args[link_args.index("src/app/CMakeFiles/breezecad.dir/main.cpp.o")] = object_file
+        link_args[link_args.index("-o") + 1] = str(executable)
+        subprocess.run(link_args, cwd=build, check=True)
+
+        # Drive the native dialog adapter through its normal executable. The
+        # filesystem failures are real directories, independent of the code.
+        dialog = root / "zenity"
+        dialog.write_text('#!/bin/sh\n[ -n "$BZ_TEST_SAVE_PATH" ] || exit 1\nprintf "%s\\n" "$BZ_TEST_SAVE_PATH"\n')
+        dialog.chmod(0o755)
+        env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
+                   XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
+        failed = []
+        scenario_timeout = 60
+        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused",
+                         "context", "undo", "changed-depth", "pending-change"):
+            print(f"{scenario}: RUN", flush=True)
+            try:
+                result = subprocess.run([executable, scenario, root / scenario],
+                                        env=env, timeout=scenario_timeout)
+            except subprocess.TimeoutExpired:
+                status = f"TIMEOUT after {scenario_timeout}s"
+            except OSError as error:
+                status = f"FAILED to start ({error})"
+            else:
+                status = f"FAILED (exit {result.returncode})" if result.returncode else "PASS"
+            print(f"{scenario}: {status}", flush=True)
+            if status != "PASS":
+                failed.append(scenario)
+        if failed:
+            raise SystemExit("Failed: " + ", ".join(failed))
+
+
+if __name__ == "__main__":
+    main()

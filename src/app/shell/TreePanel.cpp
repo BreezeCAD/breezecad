@@ -655,7 +655,7 @@ void DrawAssemblyTree(AppContext& app, Session& session, float width) {
     assembly::Assembly& a = st.assembly;
     // A constraint or a new part being made: its panel on top, the tree under
     // it to pick origin planes and work geometry from (as Inventor's browser).
-    const bool picking = st.creating.active || st.newPart.active;
+    const bool picking = st.creating.active || st.newPart.active || st.clampPick.Active();
     // A constraint has its own tab (LeftTab::Mate); the tree stays to pick planes from.
     if (st.newPart.active) DrawCreatePartPanel(app, session, width);
     app.shell.hoveredElement = {};

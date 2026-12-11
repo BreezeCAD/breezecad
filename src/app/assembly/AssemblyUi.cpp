@@ -24,6 +24,7 @@
 #include "ui/Menus.h"
 #include "ui/Widgets.h"
 #include "kernel/Model.h"
+#include "modules/ModuleHost.h"
 
 #include <algorithm>
 #include <array>
@@ -1272,8 +1273,59 @@ bool TakeJointPick(AppContext& app, Session& session, ObjectId joint) {
     return true;
 }
 
+namespace {
+
+void TakeClampPick(AppContext& app, AssemblyState& st, const assembly::GeometryRef& ref,
+                   const doc::FaceReference* face = nullptr) {
+    auto& p = st.clampPick;
+    using Status = AssemblyState::ClampPick::Status;
+    using Kind = assembly::GeometryKind;
+    if (!p.Active()) return;
+    if (p.revision != st.assembly.Revision()) {
+        p.status = Status::Stale;
+        return;
+    }
+    const Placement placement = st.assembly.PlacementOf(ref.component);
+    const Vec3 direction = placement.Direction(ref.direction).Normalized();
+    constexpr double kAngle = 0.0174524;     // sin(1 degree)
+    constexpr double kParallel = 0.9998477;  // cos(1 degree)
+    if (p.step == 0) {
+        if (ref.kind != Kind::Cylinder || !face || ref.radius <= 0.0 || direction.Length() < 0.5) {
+            app.notes.Info(Tr("Выберите наружную цилиндрическую поверхность"));
+            return;
+        }
+        const Vec3 fromAxis = face->point - placement.Point(ref.origin);
+        const Vec3 radial = fromAxis - direction * fromAxis.Dot(direction);
+        if (radial.Length() < 1e-8 || radial.Normalized().Dot(face->normal) <= 0.5) {
+            app.notes.Info(Tr("Выберите наружную, а не внутреннюю поверхность"));
+            return;
+        }
+    } else {
+        const auto& cylinder = p.refs[0];
+        const Vec3 axis = st.assembly.PlacementOf(cylinder.component).Direction(cylinder.direction).Normalized();
+        const double alignment = std::abs(axis.Dot(direction));
+        if (ref.kind != Kind::Plane || direction.Length() < 0.5 ||
+            (p.step == 1 ? alignment > kAngle : alignment < kParallel)) {
+            app.notes.Info(p.step == 1 ? Tr("Выберите плоскость, нормаль которой поперёк оси цилиндра")
+                                       : Tr("Выберите плоскость поперёк оси цилиндра"));
+            return;
+        }
+    }
+    p.refs[p.step++] = ref;
+    if (p.step == p.refs.size()) {
+        p.status = Status::Ready;
+        modules::HostApi()->request_main();
+    }
+}
+
+} // namespace
+
 bool TakeElementPick(AppContext& app, Session& session, ObjectId component, ObjectId element) {
     AssemblyState& st = *session.assembly;
+    if (st.clampPick.Active()) {
+        if (const auto ref = st.geometry.ElementGeometry(component, element)) TakeClampPick(app, st, *ref);
+        return true;
+    }
     if (st.newPart.active) return CreatePartPickElement(app, session, component, element);
     if (!st.creating.active) return false;
     const std::optional<assembly::GeometryRef> g = st.geometry.ElementGeometry(component, element);
@@ -1489,6 +1541,10 @@ void ToggleGrounded(AppContext& app) {
 bool AssemblyEscape(AppContext& app, Session& session) {
     (void)app;
     AssemblyState& st = *session.assembly;
+    if (st.clampPick.Active() || st.clampPick.status == AssemblyState::ClampPick::Status::Ready) {
+        st.clampPick.status = AssemblyState::ClampPick::Status::Cancelled;
+        return true;
+    }
     if (st.pickingAxis) {
         st.pickingAxis = {};
         return true;
@@ -1660,6 +1716,52 @@ void DrawAssemblyViewport(AppContext& app, Session& session, const ViewportFrame
     if (vf.hovered && !drag.moving) hit = app.viewport.Pick(pixel);
     const ObjectId hovered = hit ? hit->body : ObjectId{};
     app.viewport.SetHoveredBody(drag.moving ? drag.component : hovered ? hovered : st.selected);
+    if (auto& pick = st.clampPick; pick.Active()) {
+        if (pick.revision != st.assembly.Revision()) {
+            pick.status = AssemblyState::ClampPick::Status::Stale;
+            return;
+        }
+        for (std::size_t i = 0; i < pick.step; ++i) DrawGeometryMark(app, vf, st, pick.refs[i], true);
+        Prompt(ui, vf, pick.step == 0 ? Tr("Хомут: выберите наружный цилиндр")
+                        : pick.step == 1 ? Tr("Хомут: выберите плоскость направления шпильки")
+                                         : Tr("Хомут: выберите плоскость установки вдоль оси"));
+        if (vf.hovered && hovered && hit->face && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (const auto ref = st.geometry.GeometryAt(st.assembly, hovered, hit->point,
+                                                        kernel::AssemblyPick::Face, PickTolerance(vf)))
+                TakeClampPick(app, st, *ref, &*hit->face);
+        }
+        return;
+    }
+    if (const auto& pick = st.clampPick; pick.status == AssemblyState::ClampPick::Status::Ready &&
+                                        pick.revision == st.assembly.Revision()) {
+        const auto& c = pick.refs[0];
+        const auto& face = pick.refs[1];
+        const auto& plane = pick.refs[2];
+        const auto cPose = st.assembly.PlacementOf(c.component);
+        const auto fPose = st.assembly.PlacementOf(face.component);
+        const auto pPose = st.assembly.PlacementOf(plane.component);
+        const Vec3 axis = cPose.Direction(c.direction).Normalized();
+        const Vec3 origin = cPose.Point(c.origin);
+        const Vec3 n = pPose.Direction(plane.direction).Normalized();
+        const Vec3 d = fPose.Direction(face.direction);
+        const double along = axis.Dot(n);
+        if (std::abs(along) > 0.99) {
+            const Vec3 center = origin + axis * ((pPose.Point(plane.origin) - origin).Dot(n) / along + pick.offset);
+            const Vec3 stud = (d - axis * d.Dot(axis)).Normalized() * (pick.flipped ? -1.0 : 1.0);
+            const Vec3 side = axis.Cross(stud);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const auto ink = ui::ToU32(ui.C().accent);
+            constexpr int segments = 48;
+            const auto ringPoint = [&](int i) {
+                const double angle = (2 * kPi * i) / segments;
+                return vf.Project(center + (stud * std::cos(angle) + side * std::sin(angle)) * c.radius);
+            };
+            for (int i = 0; i < segments; ++i) dl->AddLine(ringPoint(i), ringPoint(i + 1), ink, ui.S(2));
+            const Vec3 at = center + stud * c.radius;
+            const Vec3 tip = at + stud * std::max(5.0, c.radius * 0.4);
+            dl->AddLine(vf.Project(at), vf.Project(tip), ink, ui.S(2));
+        }
+    }
     DrawOffer(app, session, vf);
 
     // An element pointed at in the tree, and what the constraint being made has picked so far.

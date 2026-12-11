@@ -618,9 +618,72 @@ Json CreatePartCommand(AppContext& app, const Json& args) {
                      "assembly.return_to_assembly."}};
 }
 
+using ClampPickStatus = AssemblyState::ClampPick::Status;
+
+Json ClampPickPoll(AppContext& app, const Json&) {
+    AssemblyState& st = *ActiveAssembly(app).assembly;
+    auto& p = st.clampPick;
+    if ((p.Active() || p.status == ClampPickStatus::Ready) && p.revision != st.assembly.Revision())
+        p.status = ClampPickStatus::Stale;
+    switch (p.status) {
+        case ClampPickStatus::Idle:      return {{"status", "idle"}};
+        case ClampPickStatus::Cancelled: return {{"status", "cancelled"}};
+        case ClampPickStatus::Stale:     return {{"status", "stale"}};
+        case ClampPickStatus::Picking:   return {{"status", "picking"}, {"step", p.step + 1}};
+        case ClampPickStatus::Ready:     break;
+    }
+    const auto world = [&st](const assembly::GeometryRef& r) -> Json {
+        const auto at = st.assembly.PlacementOf(r.component);
+        return {{"component", r.component.value}, {"point", ToJson3(at.Point(r.origin))},
+                {"direction", ToJson3(at.Direction(r.direction).Normalized())}, {"radius", r.radius}};
+    };
+    return {{"status", "ready"}, {"cylinder", world(p.refs[0])}, {"stud_plane", world(p.refs[1])},
+            {"station_plane", world(p.refs[2])}, {"offset_mm", p.offset}, {"flipped", p.flipped}};
+}
+
+Json ClampPickBegin(AppContext& app, const Json& args) {
+    Session& s = ActiveAssembly(app);
+    Solved(s);
+    AssemblyState& st = *s.assembly;
+    if (st.clampPick.Active() || st.creating.active || st.newPart.active || st.dropping.active ||
+        st.pickingAxis || st.drag.moving)
+        Fail("Завершите текущую команду сборки");
+    st.drag = {};
+    st.clampPick = {};
+    st.clampPick.status = ClampPickStatus::Picking;
+    st.clampPick.revision = st.assembly.Revision();
+    return ClampPickPoll(app, args);
+}
+
+Json ClampPickAdjust(AppContext& app, const Json& args) {
+    auto& p = ActiveAssembly(app).assembly->clampPick;
+    const auto state = ClampPickPoll(app, args);
+    if (p.status != ClampPickStatus::Ready) return state;
+    const double offset = Number(args, "offset_mm", p.offset);
+    if (!std::isfinite(offset) || std::abs(offset) > 10000) Fail("Недопустимое смещение хомута");
+    p.offset = offset;
+    p.flipped = Flag(args, "flipped", p.flipped);
+    return ClampPickPoll(app, args);
+}
+
+Json ClampPickCancel(AppContext& app, const Json&) {
+    auto& p = ActiveAssembly(app).assembly->clampPick;
+    p = {};
+    p.status = ClampPickStatus::Cancelled;
+    return {{"status", "cancelled"}};
+}
+
 } // namespace
 
 void AddAssemblyCommands(Commands& out) {
+    out.push_back({"assembly.pick_clamp_begin", "Запросить выбор цилиндра и двух плоскостей для хомута.",
+                   Schema(), false, &ClampPickBegin});
+    out.push_back({"assembly.pick_clamp_poll", "Состояние выбора опор хомута, результат в координатах сборки.",
+                   Schema(), false, &ClampPickPoll});
+    out.push_back({"assembly.pick_clamp_adjust", "Настроить направление шпильки и смещение предпросмотра хомута.",
+                   Schema({{"offset_mm", NumberArg("Абсолютное смещение в мм.")}, {"flipped", BoolArg("Развернуть шпильку.")}}),
+                   false, &ClampPickAdjust});
+    out.push_back({"assembly.pick_clamp_cancel", "Отменить выбор опор хомута.", Schema(), false, &ClampPickCancel});
     out.push_back({"assembly.new", "Новая пустая сборка (становится активной).", Schema(), true, &New});
     out.push_back({"assembly.components",
                    "Компоненты активной сборки (id, файл, положение, закреплён, оставшиеся свободы, габарит) и зависимости "

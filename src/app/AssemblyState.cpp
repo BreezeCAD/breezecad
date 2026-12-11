@@ -175,6 +175,7 @@ void AssemblyState::RollBack(const Mark& mark) {
     drag = {};
     offer = {};
     pickingAxis = {};
+    clampPick = {};
     newPart = {};
     if (assembly.Revision() != mark.revision || assembly.LookRevision() != mark.lookRevision) {
         Restore(mark.json);

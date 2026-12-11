@@ -911,7 +911,6 @@
     "Направление 1": "Richtung 1",
     "Направление 2": "Richtung 2",
     "Нарисована по другим деталям этой сборки: стоит на месте, зависимости двигают те, что с ней связаны": "Aus anderen Bauteilen dieser Baugruppe abgeleitet: bleibt an ihrem Platz, Abhängigkeiten bewegen die mit ihr verbundenen",
-    "Нарисована по другим деталям этой сборки: стоит на месте, зависимости её не двигают": "Aus anderen Bauteilen dieser Baugruppe abgeleitet: bleibt an ihrem Platz, Abhängigkeiten bewegen sie nicht",
     "Нарисуйте в эскизе осевую линию и щёлкните её — вокруг неё навивается пружина": "Zeichnen Sie in der Skizze eine Mittellinie und klicken Sie darauf – um sie wird die Feder gewickelt",
     "Нарисуйте в эскизе осевую линию и щёлкните её — это ось вращения": "Zeichnen Sie in der Skizze eine Mittellinie und klicken Sie darauf – das ist die Drehachse",
     "Нарисуйте траекторию в другом эскизе.": "Zeichnen Sie den Pfad in einer anderen Skizze.",
@@ -2476,6 +2475,13 @@
     "Предпросмотр результата": "Ergebnisvorschau",
     "Синий призрак — что добавится, красный — что уйдёт. Снимите флажок, чтобы видеть тело до операции": "Blauer Geist — was hinzukommt, roter — was entfernt wird. Häkchen entfernen, um den Körper vor der Operation zu sehen",
     "Чёткие грани": "Klare Kanten",
-    "Рёбра детали тёмной линией поверх живого вида: тени и объём остаются.": "Bauteilkanten als dunkle Linie über der Live-Ansicht: Schatten und Tiefe bleiben."
+    "Рёбра детали тёмной линией поверх живого вида: тени и объём остаются.": "Bauteilkanten als dunkle Linie über der Live-Ansicht: Schatten und Tiefe bleiben.",
+    "Адаптивна: нарисована по другим деталям этой сборки и следует за ними, зависимости её не двигают. Щелчок — снять адаптивность": "",
+    "Адаптивность снята: деталь больше не следует за другими": "",
+    "Деталь перестанет следовать за другими: её эскизы останутся как сейчас": "",
+    "Сначала примите эскиз этой детали": "",
+    "Снять": "",
+    "Снять адаптивность": "",
+    "Снять адаптивность?": ""
   }
 }

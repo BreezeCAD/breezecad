@@ -1056,7 +1056,6 @@
     "Направление 1": "Direction 1",
     "Направление 2": "Direction 2",
     "Нарисована по другим деталям этой сборки: стоит на месте, зависимости двигают те, что с ней связаны": "Drawn from other parts of this assembly: stays put, constraints move the parts tied to it",
-    "Нарисована по другим деталям этой сборки: стоит на месте, зависимости её не двигают": "Drawn from other parts of this assembly: stays put, constraints do not move it",
     "Нарисуйте в эскизе осевую линию и щёлкните её — вокруг неё навивается пружина": "Draw a centerline in the sketch and click it — the coil winds around it",
     "Нарисуйте в эскизе осевую линию и щёлкните её — это ось вращения": "Draw a centerline in the sketch and click it — it is the axis of revolution",
     "Нарисуйте траекторию в другом эскизе.": "Draw the path in another sketch.",
@@ -2908,13 +2907,20 @@
     "Чертёж выводится в PDF или DXF": "A drawing is exported to PDF or DXF",
     "Экспорт\nв DXF": "Export\nto DXF",
     "Экспорт в DXF": "Export to DXF",
-    "дхф автокад чпу вывод": "dxf autocad cnc output"
+    "дхф автокад чпу вывод": "dxf autocad cnc output",
+    "Адаптивна: нарисована по другим деталям этой сборки и следует за ними, зависимости её не двигают. Щелчок — снять адаптивность": "Adaptive: drawn from other parts of this assembly and follows them; constraints do not move it. Click to turn adaptivity off",
+    "Адаптивность снята: деталь больше не следует за другими": "Adaptivity turned off: the part no longer follows the others",
+    "Деталь перестанет следовать за другими: её эскизы останутся как сейчас": "The part will stop following the others: its sketches stay as they are now",
+    "Сначала примите эскиз этой детали": "Accept this part's sketch first",
+    "Снять": "Turn off",
+    "Снять адаптивность": "Turn off adaptivity",
+    "Снять адаптивность?": "Turn off adaptivity?"
   },
-    "Глубина выдавливания недоступна": "Extrusion depth is unavailable",
-    "В формуле можно использовать глубину выдавливания только выше по дереву": "A formula can only use the depth of an extrusion above it in the tree",
-    "Фактическая глубина": "Actual depth",
-    "Параметр для формул: {}": "Formula parameter: {}",
-    "Из геометрии": "From geometry",
-    "Фактическая глубина берётся из геометрии": "Actual depth is measured from geometry",
-    "Это не поверхность полного вращения": "This surface does not span a full revolution"
+  "Глубина выдавливания недоступна": "Extrusion depth is unavailable",
+  "В формуле можно использовать глубину выдавливания только выше по дереву": "A formula can only use the depth of an extrusion above it in the tree",
+  "Фактическая глубина": "Actual depth",
+  "Параметр для формул: {}": "Formula parameter: {}",
+  "Из геометрии": "From geometry",
+  "Фактическая глубина берётся из геометрии": "Actual depth is measured from geometry",
+  "Это не поверхность полного вращения": "This surface does not span a full revolution"
 }

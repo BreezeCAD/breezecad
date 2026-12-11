@@ -8,6 +8,7 @@
 #include "document/Recompute.h"
 #include "document/WorkPlaneFeature.h"
 #include "kernel/AssemblyModel.h"
+#include "document/EdgeFeature.h"
 #include "kernel/ContextProjection.h"
 #include "kernel/Model.h"
 #include "kernel/occt/ModelImpl.h"
@@ -19,6 +20,9 @@
 #include <cmath>
 #include <filesystem>
 #include <map>
+
+// The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
+TEST_SUITE_BEGIN("fast");
 
 using namespace bz;
 using namespace bz::assembly;
@@ -88,7 +92,7 @@ ObjectId ProjectInto(Bench& b, MemoryPart& part, ObjectId target, ObjectId sourc
     REQUIRE(sk);
     const std::optional<doc::EdgeReference> edge = b.m.EdgeNear(b.a, source, worldPoint, 1.0);
     REQUIRE(edge);
-    doc::ContextProjection link{"Узел", source, *edge, {}, true};
+    doc::ContextProjection link{"Узел", source, *edge, {}, true, {}};
     const Expected<kernel::ProjectedCurve> pc = b.m.ProjectSourceEdge(b.a, target, link, sk->placement.frame);
     REQUIRE(pc);
     IdGenerator& ids = part.doc.Ids();
@@ -320,6 +324,66 @@ TEST_CASE("a part projected from its neighbour follows it: the plate changes, th
     CHECK(sk->sketch.PositionOf(c->center).y == Approx(25).epsilon(1e-6));
 }
 
+TEST_CASE("проекция с соседней детали переживает скругление и фаску своего ребра на той детали") {
+    Bench b;
+    MemoryPart cover;
+    test::AddSketch(cover.doc);
+    const ObjectId coverId = b.AddMemoryPart(cover, "Крышка", {Rotation{}, {0, 0, 10}});
+    // The plate's top back edge (y 40), projected into the cover's sketch.
+    const ObjectId curve = ProjectInto(b, cover, coverId, b.plate, {20, 40, 10});
+    cover.Rebuild();
+    b.m.Update(b.a, b.file);
+    const std::string name = "Узел";
+    CHECK(kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, name).lost == 0);
+    auto* sk = dynamic_cast<doc::SketchFeature*>(cover.doc.Features()[0].get());
+    REQUIRE(sk->contextProjections.front().source.IsSet());   // learnt: the plate's rectangle line
+
+    const auto lineAt = [&](double y, double x0, double x1) {
+        const sketch::Line* l = sk->sketch.FindLine(curve);
+        REQUIRE(l);
+        const Vec2 p = sk->sketch.PositionOf(l->start), q = sk->sketch.PositionOf(l->end);
+        CHECK(p.y == Approx(y));
+        CHECK(q.y == Approx(y));
+        CHECK(std::min(p.x, q.x) == Approx(x0));
+        CHECK(std::max(p.x, q.x) == Approx(x1));
+    };
+    lineAt(40, 0, 40);
+
+    for (const bool chamfer : {false, true}) {
+        CAPTURE(chamfer);
+        // The plate gets a fillet (a chamfer) on that very edge.
+        MemoryPart plate{Plate(), {}};
+        plate.Rebuild();
+        const std::optional<doc::EdgeReference> edge = b.m.EdgeNear(b.a, b.plate, {20, 40, 10}, 1.0);
+        REQUIRE(edge);
+        std::unique_ptr<doc::EdgeFeature> op;
+        if (chamfer) {
+            auto c = std::make_unique<doc::ChamferFeature>();
+            c->distance.expression = "3";
+            op = std::move(c);
+        } else {
+            auto f = std::make_unique<doc::FilletFeature>();
+            f->radius.expression = "3";
+            op = std::move(f);
+        }
+        op->id = plate.doc.Ids().Next();
+        op->name = "Операция";
+        op->edges = {*edge};
+        doc::EdgeFeature* raw = op.get();
+        plate.doc.Insert(std::move(op), plate.doc.FeatureCount());
+        plate.Rebuild();
+        REQUIRE(raw->status.state == doc::FeatureState::Ok);
+        b.m.UsePartInMemory(b.dir / "plate.bzc", &plate.doc, &plate.model);
+        b.m.Update(b.a, b.file);
+        const kernel::AdaptResult r = kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, name);
+        CHECK(r.lost == 0);
+        CHECK(sk->lostContextProjections.empty());
+        lineAt(40, 0, 40);   // the line stays the plate's back line
+        b.m.ForgetPartInMemory(b.dir / "plate.bzc");
+        b.m.Update(b.a, b.file);
+    }
+}
+
 TEST_CASE("a lost source edge keeps its curve where it was; a deleted source component too") {
     Bench b;
     MemoryPart cover;
@@ -344,6 +408,51 @@ TEST_CASE("a lost source edge keeps its curve where it was; a deleted source com
     b.a.RemoveComponent(b.plate);
     b.m.Update(b.a, b.file);
     CHECK(kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, "Узел").lost == 1);
+}
+
+TEST_CASE("projections of two parts sharing a corner that the parts pull apart: kept as they were, handed to the author") {
+    Bench b;
+    // A block beside the plate; the cover on both, its sketch with the
+    // plate's back edge and the block's left edge, one corner shared.
+    MemoryPart block{Plate(), {}};
+    const ObjectId blockId = b.AddMemoryPart(block, "Брус", {Rotation{}, {40, 0, 0}});
+    MemoryPart cover;
+    test::AddSketch(cover.doc);
+    const ObjectId coverId = b.AddMemoryPart(cover, "Крышка", {Rotation{}, {0, 0, 10}});
+    const ObjectId back = ProjectInto(b, cover, coverId, b.plate, {20, 40, 10});
+    const ObjectId side = ProjectInto(b, cover, coverId, blockId, {40, 20, 10});
+    auto* sk = dynamic_cast<doc::SketchFeature*>(cover.doc.Features()[0].get());
+    sketch::Line* l1 = sk->sketch.FindLine(back);
+    sketch::Line* l2 = sk->sketch.FindLine(side);
+    REQUIRE(l1);
+    REQUIRE(l2);
+    const auto nearCorner = [&](ObjectId pt) { return (sk->sketch.PositionOf(pt) - Vec2{40, 40}).Length() < 1e-6; };
+    const ObjectId corner = nearCorner(l1->start) ? l1->start : l1->end;
+    REQUIRE(nearCorner(corner));
+    (nearCorner(l2->start) ? l2->start : l2->end) = corner;
+    cover.doc.MarkChanged(0);
+    const std::string name = "Узел";
+    CHECK(kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, name).moved == 0);
+
+    // The block moves 5 mm away: the corner cannot be on both edges.
+    const sketch::Sketch was = sk->sketch;
+    b.a.FindComponent(blockId)->placement.translation.x = 45;
+    b.a.Touch();
+    b.m.Update(b.a, b.file);
+    const kernel::AdaptResult r = kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, name);
+    CHECK(r.moved == 0);
+    CHECK(r.conflicting > 0);
+    REQUIRE(r.conflicts.size() == 1);
+    CHECK(r.conflicts[0].sketch == sk->id);
+    CHECK(std::ranges::find(r.conflicts[0].curves, side) != r.conflicts[0].curves.end());
+    CHECK(sk->sketch.PositionOf(corner).x == Approx(40).epsilon(1e-9));   // the sketch as it was
+    CHECK(sk->sketch.points.size() == was.points.size());
+
+    // «Игнорировать»: those curves stop following, nothing disagrees any more.
+    CHECK(kernel::IgnoreSourceChange(cover.doc, name, r.conflicts) == static_cast<int>(r.conflicts[0].curves.size()));
+    const kernel::AdaptResult again = kernel::AdaptContextProjections(b.m, b.a, coverId, cover.doc, name);
+    CHECK(again.conflicting == 0);
+    CHECK(again.conflicts.empty());
 }
 
 TEST_CASE("projections that would make parts follow each other round in a circle are refused") {
@@ -453,8 +562,8 @@ TEST_CASE("context projections survive saving the part") {
     e.curve = doc::CurveKind::Circle;
     e.radius = 3;
     e.middle = {4, 2, 0};
-    sk.contextProjections.push_back({"Узел", ObjectId{7}, e, c, true});
-    sk.contextProjections.push_back({"Узел 2", ObjectId{9}, e, c, false});
+    sk.contextProjections.push_back({"Узел", ObjectId{7}, e, c, true, {}});
+    sk.contextProjections.push_back({"Узел 2", ObjectId{9}, e, c, false, {}});
     const std::filesystem::path file = std::filesystem::temp_directory_path() / "bz_context_projection.bzc";
     REQUIRE(doc::SaveBzc(d, file, "tests"));
     Expected<doc::Document> back = doc::LoadBzc(file);
@@ -577,3 +686,5 @@ TEST_CASE("an extrusion up to a face is a link like a projection: a circle of th
     CHECK(kernel::WouldCycle(b.m, b.a, postId, b.plate, "Узел"));
     CHECK_FALSE(kernel::WouldCycle(b.m, b.a, b.plate, postId, "Узел"));
 }
+
+TEST_SUITE_END();

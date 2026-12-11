@@ -1,7 +1,9 @@
+#include "app/Import.h"
 #include "app/mobile/PhoneHome.h"
 
 #include "app/Operations.h"
 #include "app/assembly/AssemblyUi.h"
+#include "app/shell/FilePreviews.h"
 #include "app/shell/Shell.h"
 #include "core/I18n.h"
 #include "core/Log.h"
@@ -23,8 +25,8 @@
 #include <fstream>
 #include <map>
 
-#if defined(__ANDROID__)
-#include "platform/Android.h"
+#if defined(BZ_MOBILE)
+#include "platform/Mobile.h"
 #endif
 
 namespace bz::app::mobile {
@@ -188,6 +190,10 @@ void DrawHero(AppContext& app, ImVec2 pos, ImVec2 size) {
     if (WideButton(ui, "##home-new", "ui-plus", Tr("Создать…"), {tileW, bh})) app.Later([&app] { OpenNewDocumentDialog(app); });
     ImGui::SetCursorScreenPos({x + tileW + gap, y});
     if (WideButton(ui, "##home-open", "ui-open", Tr("Открыть…"), {tileW, bh})) app.Later([&app] { OpenDocument(app); });
+    // STEP and STL picked through the system's file picker (SAF): a new part.
+    y += bh + gap;
+    ImGui::SetCursorScreenPos({x, y});
+    if (WideButton(ui, "##home-import", "ui-import", Tr("Импорт STEP / STL…"), {tileW * 2 + gap, bh})) app.Later([&app] { StartImport(app); });
 
     // At the bottom: settings and the like, small.
     const float fy = pos.y + size.y - ui.S(38);
@@ -251,15 +257,15 @@ float DrawRecovery(AppContext& app, ImVec2 at, float width) {
 std::vector<Card> Projects(AppContext& app, bool byName, bool& noFolder) {
     std::vector<Card> cards;
     noFolder = false;
-#if defined(__ANDROID__)
-    const std::string folder = platform::android::ProjectsFolder();
+#if defined(BZ_MOBILE)
+    const std::string folder = platform::mobile::ProjectsFolder();
     noFolder = folder.empty();
     // Read again now and then, not every frame (the system answers slowly).
-    static std::vector<platform::android::FolderEntry> entries;
+    static std::vector<platform::mobile::FolderEntry> entries;
     static double readAt = -100;
     static std::string readFrom;
     if (folder != readFrom || app.now - readAt > 5.0) {
-        entries = folder.empty() ? std::vector<platform::android::FolderEntry>{} : platform::android::ListProjects();
+        entries = folder.empty() ? std::vector<platform::mobile::FolderEntry>{} : platform::mobile::ListProjects();
         readAt = app.now;
         readFrom = folder;
     }
@@ -285,9 +291,9 @@ std::vector<Card> Projects(AppContext& app, bool byName, bool& noFolder) {
 }
 
 void Open(AppContext& app, const Card& card) {
-#if defined(__ANDROID__)
+#if defined(BZ_MOBILE)
     app.Later([&app, card] {
-        if (const auto local = platform::android::Import(card.uri, card.name); !local.empty()) OpenDocument(app, local);
+        if (const auto local = platform::mobile::Import(card.uri, card.name); !local.empty()) OpenDocument(app, local);
     });
 #else
     app.Later([&app, card] { OpenDocument(app, card.path); });
@@ -319,6 +325,13 @@ void DrawCard(AppContext& app, const Card& card, ImVec2 p, ImVec2 size) {
         }
         const ImVec2 a{p.x + 1 + (aw - w) / 2, p.y + 1 + (ah - h) / 2};
         dl->AddImage(static_cast<ImTextureID>(tex), a, {a.x + w, a.y + h});
+    } else if (const FilePreview pic = card.path.empty() ? FilePreview{} : FilePreviewOf(card.path); pic.texture && pic.width > 0) {
+        // The picture saved in the file itself (the desktop's recent files).
+        const float aw = size.x - ui.S(12), ah = thumbH - ui.S(10);
+        const float k = std::min(aw / static_cast<float>(pic.width), ah / static_cast<float>(pic.height));
+        const float w = static_cast<float>(pic.width) * k, h = static_cast<float>(pic.height) * k;
+        const ImVec2 a{p.x + (size.x - w) / 2, p.y + (thumbH - h) / 2};
+        dl->AddImage(static_cast<ImTextureID>(pic.texture), a, {a.x + w, a.y + h});
     } else {
         const float is = ui.S(34);
         ui.icons.Draw(dl, card.assembly ? "tree-assembly" : "tree-part", {p.x + (size.x - is) / 2, p.y + (thumbH - is) / 2}, is,
@@ -342,10 +355,12 @@ void DrawCard(AppContext& app, const Card& card, ImVec2 p, ImVec2 size) {
 void DrawProjects(AppContext& app, ImVec2 pos, ImVec2 size) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    BeginArea("##home-projects", pos, size, c.appBackground);
+    // Scrolls (a finger's drag up or down is the wheel here: mobile/TouchInput);
+    // everything is placed in screen coordinates, so the scroll moves it.
+    BeginArea("##home-projects", pos, size, c.appBackground, true);
     const float pad = ui.S(16);
     const float x = pos.x + pad, inner = size.x - 2 * pad;
-    float y = pos.y + ui.S(12);
+    float y = pos.y - ImGui::GetScrollY() + ui.S(12);
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // The header: "Проекты", the folder, recent or all, search.
@@ -366,13 +381,13 @@ void DrawProjects(AppContext& app, ImVec2 pos, ImVec2 size) {
     const float segW = ui.S(190);
     ImGui::SetCursorScreenPos({right - rowH - ui.S(8) - segW, y});
     order = ui::Segmented(ui, "home-order", orders, order, 2, segW);
-#if defined(__ANDROID__)
+#if defined(BZ_MOBILE)
     // The folder, as a chip: its name and "сменить".
     {
         const std::string folderName = app.settings.mobile.projectsFolderName.empty()
-                                           ? std::string(platform::android::ProjectsFolder().empty() ? Tr("Папка не выбрана") : Tr("Папка проектов"))
+                                           ? std::string(platform::mobile::ProjectsFolder().empty() ? Tr("Папка не выбрана") : Tr("Папка проектов"))
                                            : app.settings.mobile.projectsFolderName;
-        const std::string change = platform::android::ProjectsFolder().empty() ? Tr("выбрать") : Tr("сменить");
+        const std::string change = platform::mobile::ProjectsFolder().empty() ? Tr("выбрать") : Tr("сменить");
         const float room = right - rowH - ui.S(16) - segW - hx;
         if (room > ui.S(110)) {
             const ImVec2 ns = ui.fonts.bodySmall->CalcTextSizeA(ui.S(12), FLT_MAX, 0, folderName.c_str());
@@ -388,7 +403,7 @@ void DrawProjects(AppContext& app, ImVec2 pos, ImVec2 size) {
             ui::FittedText(dl, ui.fonts.bodySmall, ui.S(12), {tx, y + (rowH - ns.y) / 2}, cx - ui.S(8), ui::ToU32(c.textSecondary),
                            folderName.c_str());
             dl->AddText(ui.fonts.bodySmall, ui.S(12), {cx, y + (rowH - cs.y) / 2}, ui::ToU32(c.selection), change.c_str());
-            if (clicked) platform::android::ChooseProjectsFolder();
+            if (clicked) platform::mobile::ChooseProjectsFolder();
         }
     }
 #else
@@ -419,12 +434,12 @@ void DrawProjects(AppContext& app, ImVec2 pos, ImVec2 size) {
                                                             : Tr("Проектов пока нет. Самое время творить!"));
         ImGui::PopStyleColor();
         ImGui::PopTextWrapPos();
-#if defined(__ANDROID__)
+#if defined(BZ_MOBILE)
         if (noFolder) {
             ImGui::Dummy({0, ui.S(8)});
             ImGui::SetCursorScreenPos({x, ImGui::GetCursorScreenPos().y});
             if (ui::PrimaryButton(ui, "##home-choose-folder", Tr("Выбрать папку…"), nullptr, ui.S(170, 40)))
-                platform::android::ChooseProjectsFolder();
+                platform::mobile::ChooseProjectsFolder();
         }
 #endif
     } else {

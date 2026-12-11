@@ -9,6 +9,7 @@
 #include "kernel/occt/AssemblyModelImpl.h"
 #include "kernel/occt/EdgeMatch.h"
 #include "kernel/occt/Project.h"
+#include "kernel/occt/SketchSource.h"
 
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -84,7 +85,7 @@ std::optional<doc::EdgeReference> AssemblyModel::SourceEdge(const assembly::Asse
         // on the source in its own coordinates.
         const TopLoc_Location where(ToTrsf(Relative(a, target, source)));
         const TopoDS_Shape placed = part->shape.Moved(where);
-        const std::optional<TopoDS_Edge> edge = occt::ResolveEdges({inTarget}, placed).front();
+        const std::optional<TopoDS_Edge> edge = occt::ResolveEdges({inTarget}, placed, nullptr, nullptr, true).front();
         if (!edge) return std::nullopt;
         const TopoDS_Edge own = TopoDS::Edge(edge->Moved(where.Inverted()));
         return occt::DescribeEdge(own, part->shape);
@@ -122,14 +123,22 @@ std::optional<doc::EdgeReference> AssemblyModel::EdgeNear(const assembly::Assemb
 
 Expected<ProjectedCurve> AssemblyModel::ProjectSourceEdge(const assembly::Assembly& a, ObjectId target,
                                                           const doc::ContextProjection& link, const Frame& plane,
-                                                          doc::EdgeReference* now) const {
+                                                          doc::EdgeReference* now, doc::SketchSource* sourceNow) const {
     const Impl::Part* part = myImpl->PartFor(link.component);
     if (!a.FindComponent(link.component)) return Error{"Компонент-источник удалён из сборки"};
     if (!part || part->shape.IsNull()) return Error{"У компонента-источника нет тела"};
     try {
-        const std::optional<TopoDS_Edge> edge = occt::ResolveEdges({link.edge}, part->shape).front();
+        // The source part's profile first (see occt::FollowProjection): a
+        // fillet or chamfer on the other part does not lose the projection.
+        doc::EdgeReference ref = link.edge;
+        doc::SketchSource source = link.source;
+        bool onBody = true;
+        const std::optional<TopoDS_Edge> edge = occt::FollowProjection(
+            part->shape, occt::ResolveEdges({link.edge}, part->shape, nullptr, nullptr, true).front(), part->Doc(), static_cast<std::size_t>(-1), ref,
+            source, &onBody);
         if (!edge) return Error{"Ребро детали-источника не найдено"};
-        if (now) *now = occt::DescribeEdge(*edge, part->shape);
+        if (now) *now = onBody ? occt::DescribeEdge(*edge, part->shape) : ref;
+        if (sourceNow) *sourceNow = source;
         const TopLoc_Location where(ToTrsf(Relative(a, target, link.component)));
         return occt::ProjectEdge(TopoDS::Edge(edge->Moved(where)), plane);
     } catch (const Standard_Failure& f) {
@@ -220,6 +229,10 @@ std::uint64_t ContextKey(const AssemblyModel& geometry, const assembly::Assembly
     return h;
 }
 
+/// A projected curve this far off its edge after its neighbours were placed
+/// was pushed off by them (the solver itself lands far closer).
+constexpr double kConflictTolerance = 1e-5;
+
 AdaptResult AdaptContextProjections(const AssemblyModel& geometry, const assembly::Assembly& a, ObjectId target, doc::Document& doc,
                                     std::string_view assembly) {
     AdaptResult result;
@@ -249,26 +262,73 @@ AdaptResult AdaptContextProjections(const AssemblyModel& geometry, const assembl
         const sketch::Sketch before = sk->sketch;
         sk->lostContextProjections.clear();
         bool moved = false;
+        std::vector<std::pair<ObjectId, ProjectedCurve>> place;   // placed together: lines share their ends
+        std::vector<std::pair<ObjectId, ProjectedCurve>> found_now;   // every curve's projection now
         for (doc::ContextProjection& p : sk->contextProjections) {
             if (!Matches(p, assembly)) continue;
             doc::EdgeReference found = p.edge;
-            const Expected<ProjectedCurve> now = geometry.ProjectSourceEdge(a, target, p, sk->placement.frame, &found);
+            doc::SketchSource source = p.source;
+            const Expected<ProjectedCurve> now = geometry.ProjectSourceEdge(a, target, p, sk->placement.frame, &found, &source);
             if (!now) {
                 ++result.lost;   // the curve stays where it was, drawn red
                 sk->lostContextProjections.insert(p.curve);
                 continue;
             }
+            p.source = source;   // learnt or refreshed: not a change of the sketch by itself
+            found_now.emplace_back(p.curve, *now);
             if (CurveMatches(sk->sketch, p.curve, *now, 1e-7)) continue;
-            if (PlaceProjectedCurve(sk->sketch, p.curve, *now)) {
-                p.edge = found;   // followed from where it is now
+            p.edge = found;   // followed from where it is now
+            place.emplace_back(p.curve, *now);
+        }
+        const std::vector<bool> placed = PlaceProjectedCurves(sk->sketch, place);
+        for (std::size_t k = 0; k < place.size(); ++k) {
+            if (placed[k]) {
                 moved = true;
                 ++result.moved;
             } else {
                 ++result.lost;   // projects as another kind of curve now
-                sk->lostContextProjections.insert(p.curve);
+                sk->lostContextProjections.insert(place[k].first);
             }
         }
-        if (moved) doc::SolveSketch(*sk);   // what is tied to the curves follows them
+        if (moved) {
+            doc::SolveSketch(*sk);   // what is tied to the curves follows them
+            // Did that put another projected curve off its edge? Then they
+            // share a point their edges put in two places (a corner trimmed
+            // differently on each): no placing satisfies both, and the next
+            // round would move the other back. The sketch stays as the user
+            // left it, the curves that disagree drawn red.
+            std::vector<ObjectId> off;
+            for (const auto& [curve, now] : found_now)
+                if (!sk->lostContextProjections.contains(curve) && !CurveMatches(sk->sketch, curve, now, kConflictTolerance))
+                    off.push_back(curve);
+            if (!off.empty()) {
+                sk->sketch = before;
+                std::vector<ObjectId> clash;   // the curves that disagree
+                for (std::size_t k = 0; k < place.size(); ++k)
+                    if (placed[k]) {
+                        --result.moved;
+                        ++result.conflicting;
+                        sk->lostContextProjections.insert(place[k].first);
+                        clash.push_back(place[k].first);
+                    }
+                for (ObjectId curve : off)
+                    if (sk->lostContextProjections.insert(curve).second) {
+                        ++result.conflicting;
+                        clash.push_back(curve);
+                    }
+                AffectedSketch hit{sk->id, sk->name, {}, {}, {}};
+                for (const doc::ContextProjection& p : sk->contextProjections) {
+                    if (!Matches(p, assembly) || std::find(clash.begin(), clash.end(), p.curve) == clash.end()) continue;
+                    if (hit.curves.empty()) {
+                        hit.sourceComponent = p.component;
+                        hit.sourceSketch = p.source.sketch;
+                    }
+                    hit.curves.push_back(p.curve);
+                }
+                result.conflicts.push_back(std::move(hit));
+                moved = false;
+            }
+        }
         sk->NoteProjectionsUpdated(before, wasBroken);
         if (moved) first = std::min(first, i);
     }

@@ -13,6 +13,9 @@
 #include <TopoDS.hxx>
 #include <doctest.h>
 
+// The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
+TEST_SUITE_BEGIN("fast");
+
 using namespace bz;
 using namespace bz::test;
 using doc::FeatureState;
@@ -57,7 +60,7 @@ struct Cylinder {
         s.FindPoint(centre)->projected = true;
         circle = s.AddCircle(ids, centre, pc->radius);
         s.FindCircle(circle)->projected = true;
-        sk->projections.push_back({rim, circle});
+        sk->projections.push_back({rim, circle, {}});
         start = s.AddPoint(ids, {10, 0});
         end = s.AddPoint(ids, {30, 0});
         s.AddLine(ids, start, end);
@@ -172,3 +175,5 @@ TEST_CASE("сломанная проекция: эскиз без проекци
     CHECK_FALSE(sk.RestoreBeforeBreak(d.Ids()));
     CHECK(sk.sketch.lines.size() == 4);
 }
+
+TEST_SUITE_END();

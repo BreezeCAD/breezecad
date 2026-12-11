@@ -13,6 +13,8 @@
 #include "core/Monitor.h"
 #include "core/Profile.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <format>
 
@@ -209,25 +211,44 @@ void AssemblyState::RollBack(const Mark& mark) {
     ForgetAdaptState();
 }
 
-bool AssemblyState::Undo() {
-    if (myUndo.empty()) return false;
-    myRedo.push_back({assembly::AssemblyToJson(assembly), myUndo.back().label, {}});
-    Restore(myUndo.back().json);
-    // The parts that followed because of that step, as they were (their
-    // sketches too: solving them again where the sources are back would not
-    // bring the free geometry back where it was).
-    for (const auto& [file, json] : myUndo.back().partsBefore) {
+std::vector<std::pair<std::filesystem::path, std::string>>
+AssemblyState::SwapParts(const std::vector<std::pair<std::filesystem::path, std::string>>& parts) {
+    std::vector<std::pair<std::filesystem::path, std::string>> now;
+    for (const auto& [file, json] : parts) {
         PartEdit* edit = EditOf(file);
         if (!edit || !edit->session) continue;
         Expected<doc::Document> was = doc::DocumentFromJson(json);
         if (!was) continue;
+        now.emplace_back(file, doc::DocumentToJson(edit->session->doc));
         edit->session->doc = std::move(*was);
         edit->session->doc.MarkChanged(0);
         edit->session->RebuildNow();
         edit->session->history.MarkUnsaved();
     }
-    if (!myUndo.back().partsBefore.empty()) ForgetAdaptState();
+    if (!parts.empty()) ForgetAdaptState();
+    return now;
+}
+
+std::string AssemblyState::Snapshot() const { return assembly::AssemblyToJson(assembly); }
+
+void AssemblyState::RecordPartEdit(std::string label, std::string assemblyBefore, const std::filesystem::path& file,
+                                   std::string partBefore) {
+    mon::Action("assembly", label);
+    myUndo.push_back({std::move(assemblyBefore), std::move(label), {{file, std::move(partBefore)}}});
+    if (myUndo.size() > kMaxUndo) myUndo.erase(myUndo.begin());
+    myRedo.clear();
+    myAdaptRounds = 0;
+    myAdaptStopped = false;
+}
+
+bool AssemblyState::Undo() {
+    if (myUndo.empty()) return false;
+    Step step = std::move(myUndo.back());
     myUndo.pop_back();
+    Step redo{assembly::AssemblyToJson(assembly), step.label, {}};
+    Restore(step.json);
+    redo.partsBefore = SwapParts(step.partsBefore);   // redo puts them as they are now
+    myRedo.push_back(std::move(redo));
     myAdaptRounds = 0;
     myAdaptStopped = false;
     return true;
@@ -241,9 +262,14 @@ bool AssemblyState::Discard() {
 
 bool AssemblyState::Redo() {
     if (myRedo.empty()) return false;
-    myUndo.push_back({assembly::AssemblyToJson(assembly), myRedo.back().label, {}});
-    Restore(myRedo.back().json);
+    Step step = std::move(myRedo.back());
     myRedo.pop_back();
+    Step undo{assembly::AssemblyToJson(assembly), step.label, {}};
+    Restore(step.json);
+    undo.partsBefore = SwapParts(step.partsBefore);
+    myUndo.push_back(std::move(undo));
+    myAdaptRounds = 0;
+    myAdaptStopped = false;
     return true;
 }
 
@@ -292,6 +318,17 @@ const doc::Look& AssemblyState::ShownLook() {
     return myShownLook;
 }
 
+namespace {
+/// A component's name without its instance number: «Короб:2» is the part «Короб».
+std::string PartName(const std::string& component) {
+    const std::size_t colon = component.rfind(':');
+    if (colon == std::string::npos || colon + 1 == component.size()) return component;
+    for (std::size_t i = colon + 1; i < component.size(); ++i)
+        if (component[i] < '0' || component[i] > '9') return component;
+    return component.substr(0, colon);
+}
+} // namespace
+
 bool AssemblyState::Adapt(const std::filesystem::path& file, std::string_view name) {
     if (name.empty() || drag.moving) return false;   // a drag: the parts follow on release
     if (myAdaptStopped) return false;
@@ -309,11 +346,33 @@ bool AssemblyState::Adapt(const std::filesystem::path& file, std::string_view na
 
         PartEdit* edit = EditOf(partFile);
         if (edit && edit->session && edit->session->mode != EditMode::Model) continue;   // its sketch is open: after
+
+        // Its source sketch changed (not a fillet, not a move): the author
+        // decides in the window, once no part is edited in place any more.
+        if (std::any_of(changes.begin(), changes.end(), [&](const SourceChange& ch) { return ch.partFile == partFile; })) continue;
+        kernel::SourcePrints prints = kernel::SourcePrintsOf(geometry, *part, name);
+        if (const auto was = mySourcePrints.find(key); was != mySourcePrints.end()) {
+            std::vector<kernel::AffectedSketch> hit = kernel::FindAffectedSketches(*part, name, was->second, prints);
+            if (!hit.empty()) {
+                if (inPlace) continue;   // the edit of the source is not over yet
+                SourceChange change{partFile, c.id, PartName(c.name), {}, {}, std::move(hit), std::move(prints)};
+                if (const assembly::Component* from = assembly.FindComponent(change.sketches.front().sourceComponent)) {
+                    change.source = PartName(from->name);
+                    if (const doc::Document* fromPart = geometry.PartOf(from->id))
+                        if (const doc::Feature* f = fromPart->Find(change.sketches.front().sourceSketch)) change.sourceSketch = f->name;
+                }
+                mon::Action("assembly", std::format("изменение источника: {} ({} эскизов)", c.name, change.sketches.size()));
+                changes.push_back(std::move(change));
+                continue;
+            }
+        }
         kernel::AdaptResult r;
         std::string before;
+        kernel::SourcePrints learnt;
         if (edit) {
             before = doc::DocumentToJson(edit->session->doc);
             r = kernel::AdaptContextProjections(geometry, assembly, c.id, edit->session->doc, name);
+            learnt = kernel::SourcePrintsOf(geometry, edit->session->doc, name);
         } else {
             // Read from its file: tried on a copy first. Only when something
             // really moves does the part become an edit in memory (saved with
@@ -323,7 +382,8 @@ bool AssemblyState::Adapt(const std::filesystem::path& file, std::string_view na
             doc::Document copy = part->Clone();
             before = doc::DocumentToJson(copy);
             r = kernel::AdaptContextProjections(geometry, assembly, c.id, copy, name);
-            if (r.changed() || r.lost > 0) {
+            learnt = kernel::SourcePrintsOf(geometry, copy, name);   // its sources learnt, even if it stays on disk
+            if (r.changed() || r.lost > 0 || r.conflicting > 0) {
                 auto session = std::make_unique<Session>();
                 session->doc = std::move(copy);
                 session->path = partFile;
@@ -334,9 +394,22 @@ bool AssemblyState::Adapt(const std::filesystem::path& file, std::string_view na
             }
         }
         myAdaptKeys[key] = now;
+        mySourcePrints[key] = std::move(learnt);
         if (r.lost > 0)
             problems.push_back(std::format("{}: {} рёбер других деталей не найдено — их проекции остались на месте",
                                            c.name, r.lost));
+        if (r.conflicting > 0 && (inPlace || r.conflicts.empty()))
+            problems.push_back(std::format("{}: {} проецированных кривых не могут встать по рёбрам сразу — у них общая точка, "
+                                           "которую рёбра ставят в разные места. Эскиз оставлен как был, кривые отмечены красным",
+                                           c.name, r.conflicting));
+        else if (r.conflicting > 0) {
+            // The author decides, in the window: let them go or edit the sketch.
+            SourceChange change{partFile, c.id, PartName(c.name), {}, {}, std::move(r.conflicts), {}, true};
+            if (const assembly::Component* from = assembly.FindComponent(change.sketches.front().sourceComponent))
+                change.source = PartName(from->name);
+            mon::Action("assembly", std::format("спорящие проекции: {} ({} кривых)", c.name, r.conflicting));
+            changes.push_back(std::move(change));
+        }
         if (r.changed() && edit) {
             RememberPartBefore(partFile, std::move(before));
             // The part changed: it is written with the assembly at the next save.
@@ -435,6 +508,103 @@ bool AssemblyState::DropAdaptivity(const std::filesystem::path& file, ObjectId c
     return true;
 }
 
+Expected<int> AssemblyState::Apply(const SourceChange& change, kernel::ChangeChoice choice, double gap, doc::Document& doc,
+                                   std::string_view contextName) const {
+    switch (choice) {
+        case kernel::ChangeChoice::Ignore:
+            return kernel::IgnoreSourceChange(doc, contextName, change.sketches);
+        case kernel::ChangeChoice::Mimic:
+            return kernel::MimicSourceChange(geometry, assembly, change.component, doc, contextName, change.sketches, gap);
+        case kernel::ChangeChoice::Adapt:
+        case kernel::ChangeChoice::Manual:
+            return kernel::AdaptContextProjections(geometry, assembly, change.component, doc, contextName).moved;
+    }
+    return 0;
+}
+
+Expected<doc::Document> AssemblyState::TryChange(std::size_t index, kernel::ChangeChoice choice, double gap,
+                                                  std::string_view contextName) const {
+    if (index >= changes.size()) return Error{"Нет такого изменения"};
+    const doc::Document* part = geometry.PartOf(changes[index].component);
+    if (!part) return Error{"Деталь не найдена"};
+    doc::Document copy = part->Clone();
+    if (const Expected<int> done = Apply(changes[index], choice, gap, copy, contextName); !done) return done.GetError();
+    return copy;
+}
+
+std::string AssemblyState::ResolveChange(std::size_t index, kernel::ChangeChoice choice, double gap, bool rollback,
+                                         const std::filesystem::path& file, std::string_view contextName) {
+    if (index >= changes.size()) return "Нет такого изменения";
+    const SourceChange change = changes[index];
+    const doc::Document* part = geometry.PartOf(change.component);
+    if (!part) return "Деталь не найдена";
+    doc::Document copy = part->Clone();
+    const std::string before = doc::DocumentToJson(copy);
+    if (const Expected<int> done = Apply(change, choice, gap, copy, contextName); !done) return done.GetError().message;
+
+    static constexpr std::array<const char*, 4> kLabels{"Игнорировать изменения", "Автоматическое адаптирование",
+                                                         "Мимикрирование с зазором", "Ручное редактирование"};
+    return FinishChange(index, copy, before, std::format("{}: {}", change.part, kLabels[static_cast<std::size_t>(choice)]),
+                        choice, rollback, file, contextName);
+}
+
+std::string AssemblyState::RestoreChange(std::size_t index, const std::filesystem::path& file, std::string_view contextName) {
+    if (index >= changes.size()) return "Нет такого изменения";
+    const SourceChange change = changes[index];
+    const doc::Document* part = geometry.PartOf(change.component);
+    if (!part) return "Деталь не найдена";
+    doc::Document copy = part->Clone();
+    const std::string before = doc::DocumentToJson(copy);
+    int first = -1;
+    for (const kernel::AffectedSketch& hit : change.sketches) {
+        const auto* sk = copy.FindAs<doc::SketchFeature>(hit.sketch);
+        if (!sk) continue;
+        std::unique_ptr<doc::Feature> edited = sk->Clone();
+        auto* restored = static_cast<doc::SketchFeature*>(edited.get());
+        if (!restored->RestoreBeforeBreak(copy.Ids())) continue;
+        const int at = copy.IndexOf(hit.sketch);
+        copy.Replace(std::move(edited));
+        first = first < 0 ? at : std::min(first, at);
+    }
+    if (first < 0) return "Восстанавливать нечего: ни в одном эскизе нет проекций";
+    copy.MarkChanged(static_cast<std::size_t>(first));
+    return FinishChange(index, copy, before, std::format("«{}»: вернуть как было", change.part), kernel::ChangeChoice::Ignore,
+                        false, file, contextName);
+}
+
+std::string AssemblyState::FinishChange(std::size_t index, doc::Document& copy, const std::string& before, std::string_view label,
+                                        kernel::ChangeChoice choice, bool rollback, const std::filesystem::path& file,
+                                        std::string_view contextName) {
+    const SourceChange change = changes[index];
+    Checkpoint(std::string(label));
+    PartEdit* edit = EditOf(change.partFile);
+    if (edit && edit->session) {
+        edit->session->doc = std::move(copy);
+    } else {
+        // Read from its file: an edit in memory from now on, saved with the assembly.
+        auto session = std::make_unique<Session>();
+        session->doc = std::move(copy);
+        session->path = change.partFile;
+        parts.push_back({change.partFile, std::move(session), false});
+        edit = &parts.back();
+        geometry.UsePartInMemory(change.partFile, &edit->session->doc, &edit->session->model);
+    }
+    RememberPartBefore(change.partFile, before);
+    edit->session->doc.MarkChanged(0);
+    edit->session->history.MarkUnsaved();
+    edit->session->RebuildNow();
+    const std::string key = ToUtf8(change.partFile);
+    mySourcePrints[key] = kernel::SourcePrintsOf(geometry, edit->session->doc, contextName);
+    myAdaptKeys.erase(key);   // looked at afresh: what is left follows quietly
+    changes.erase(changes.begin() + static_cast<std::ptrdiff_t>(index));
+    if (choice == kernel::ChangeChoice::Manual) {
+        manual = {change.component, {}, rollback};
+        for (const kernel::AffectedSketch& s : change.sketches) manual.sketches.push_back(s.sketch);
+    }
+    geometry.Update(assembly, file);
+    return {};
+}
+
 std::vector<AssemblyState::Issue> AssemblyState::Issues() const {
     std::vector<Issue> out;
     for (const assembly::Component& c : assembly.components) {
@@ -445,7 +615,11 @@ std::vector<AssemblyState::Issue> AssemblyState::Issues() const {
     }
     for (const assembly::Constraint& c : assembly.constraints) {
         if (c.suppressed) continue;
-        if (c.state == assembly::ConstraintState::Failed)
+        if (c.lostReference)
+            out.push_back({Issue::Kind::FailedConstraint, c.id, c.name,
+                           "Потеряна ссылка: грани или кромки, на которую она наложена, в детали больше нет. "
+                           "Укажите её заново (ПКМ → Переопределить) или удалите зависимость"});
+        else if (c.state == assembly::ConstraintState::Failed)
             out.push_back({Issue::Kind::FailedConstraint, c.id, c.name, "Зависимость не выполняется: детали нельзя поставить так, как она требует"});
         else if (c.state == assembly::ConstraintState::Redundant)
             out.push_back({Issue::Kind::RedundantConstraint, c.id, c.name, "Лишняя зависимость: повторяет то, что уже задают другие"});

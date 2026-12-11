@@ -8,10 +8,14 @@
 #include <regex>
 #include <string>
 
+// The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
+TEST_SUITE_BEGIN("fast");
+
 namespace {
 
 /// Lines of our sources (comments and strings stripped roughly) matching `pattern`.
 std::string Offenders(const std::regex& pattern) {
+    static const std::regex kStringLiteral(R"("([^"\\]|\\.)*")");
     std::string out;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::path(BZ_SOURCE_DIR) / "src")) {
         const auto ext = entry.path().extension();
@@ -20,7 +24,7 @@ std::string Offenders(const std::regex& pattern) {
         std::string line;
         for (int n = 1; std::getline(in, line); ++n) {
             if (const auto c = line.find("//"); c != std::string::npos) line.erase(c);
-            line = std::regex_replace(line, std::regex(R"("([^"\\]|\\.)*")"), "\"\"");
+            line = std::regex_replace(line, kStringLiteral, "\"\"");
             if (std::regex_search(line, pattern)) out += entry.path().filename().string() + ":" + std::to_string(n) + " " + line + "\n";
         }
     }
@@ -35,3 +39,5 @@ TEST_CASE("no identifiers that windows.h turns into macros") {
     // Win32 API names that are macros (…A / …W): a function of ours by that name breaks.
     CHECK(Offenders(std::regex(R"(\b(LoadImage|DrawText|CreateWindow|GetObject|SendMessage|CreateFont)\s*\()")) == "");
 }
+
+TEST_SUITE_END();

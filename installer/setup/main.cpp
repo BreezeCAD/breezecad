@@ -1215,7 +1215,7 @@ void PageProgress() {
         waiting = W.work.waitingForProgram;
         error = W.work.error;
     }
-    if (finished) W.screen = Screen::Done;
+    if (finished && W.dialog == Dialog::Cancel) W.dialog = Dialog::None;
     if (cancelled) {
         W.screen = Screen::Options;
         W.dialog = Dialog::None;
@@ -1228,7 +1228,7 @@ void PageProgress() {
 
     // The engineer's pain, one story every 7 seconds.
     const double now = ImGui::GetTime();
-    if (now - W.slideStart > 7.0) {
+    if (!finished && now - W.slideStart > 7.0) {
         W.slide = (W.slide + 1) % 4;
         W.slideStart = now;
     }
@@ -1281,23 +1281,30 @@ void PageProgress() {
         ImGui::PopID();
         ImGui::SameLine(0, S(6));
     }
-    // The bar, what is happening, Cancel.
+    // The bar and the action available for the current installation state.
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 o = ImGui::GetWindowPos();
     const float top = ImGui::GetWindowHeight() - S(86);
     dl->AddLine({o.x + S(kRail), o.y + top}, {o.x + ImGui::GetWindowWidth(), o.y + top}, P.line);
     const float x0 = o.x + S(kRail) + S(18), x1 = o.x + ImGui::GetWindowWidth() - S(18);
     const std::string pct = std::format("{:.0f} %", fraction * 100);
-    dl->AddText(F.small, F.small->FontSize, {x0, o.y + top + S(12)}, P.text, (status + "…").c_str());
+    const std::string caption = finished ? Tr("step.6") : status + "…";
+    dl->AddText(F.small, F.small->FontSize, {x0, o.y + top + S(12)}, P.text, caption.c_str());
     const float pw = F.mono->CalcTextSizeA(F.mono->FontSize, FLT_MAX, 0, pct.c_str()).x;
     dl->AddText(F.mono, F.mono->FontSize, {x1 - pw, o.y + top + S(12)}, P.muted, pct.c_str());
     const float by = o.y + top + S(34);
     dl->AddRectFilled({x0, by}, {x1, by + S(6)}, P.line, S(3));
     dl->AddRectFilled({x0, by}, {x0 + (x1 - x0) * std::clamp(fraction, 0.0f, 1.0f), by + S(6)}, P.accent, S(3));
-    dl->AddText(F.small, S(11.5f), {x0, o.y + top + S(54)}, P.muted, Tr("hint"));
-    const char* cancel = Tr("cancel");
-    ImGui::SetCursorScreenPos({x1 - ButtonWidth(cancel), o.y + top + S(46)});
-    if (Button(cancel, Kind::Ghost, fraction < (Offline() ? 0.15f : 0.70f))) W.dialog = Dialog::Cancel;
+    if (finished) {
+        const char* next = Tr("next");
+        ImGui::SetCursorScreenPos({x1 - ButtonWidth(next, true), o.y + top + S(46)});
+        if (Button(next, Kind::Primary)) W.screen = Screen::Done;
+    } else {
+        dl->AddText(F.small, S(11.5f), {x0, o.y + top + S(54)}, P.muted, Tr("hint"));
+        const char* cancel = Tr("cancel");
+        ImGui::SetCursorScreenPos({x1 - ButtonWidth(cancel), o.y + top + S(46)});
+        if (Button(cancel, Kind::Ghost, fraction < (Offline() ? 0.15f : 0.70f))) W.dialog = Dialog::Cancel;
+    }
 }
 
 void PageDone() {
@@ -1323,7 +1330,7 @@ void PageDone() {
     Bar(true, [] {}, [&] {
         if (Button(finish, Kind::Primary)) {
             if (W.runAfter) Launch(W.choices.dir);
-            if (W.newsAfter && m) OpenUrl(L"https://github.com/MikeVerx/breezecad/releases/tag/" + Wide(m->tag));
+            if (W.newsAfter && m) OpenUrl(L"https://github.com/BreezeCAD/breezecad/releases/tag/" + Wide(m->tag));
             W.quit = true;
         }
     }, ButtonWidth(finish, true));
@@ -1485,10 +1492,13 @@ void Frame() {
     if (gCloseAsked) {
         gCloseAsked = false;
         if (W.screen == Screen::Progress) {
-            if (W.dialog == Dialog::None) W.dialog = Dialog::Cancel;
-        } else {
-            W.quit = true;
+            std::lock_guard lock(W.work.m);
+            if (!W.work.finished) {
+                if (W.dialog == Dialog::None) W.dialog = Dialog::Cancel;
+                return;
+            }
         }
+        W.quit = true;
     }
 }
 

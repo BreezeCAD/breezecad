@@ -33,6 +33,7 @@ add_executable(bz_tests
     assembly/ProjectPackTests.cpp
     assembly/RotationAnglesTests.cpp
     assembly/SolverTests.cpp
+    core/ArabicTextTests.cpp
     core/CrashCodeTests.cpp
     core/MathTests.cpp
     core/ExpressionTests.cpp
@@ -66,6 +67,7 @@ add_executable(bz_tests
     kernel/MeasureTests.cpp
     kernel/ExtrudeToFaceTests.cpp
     kernel/ExtrudeToCurvedTests.cpp
+    kernel/RegressionOpenTests.cpp
     kernel/ModelTests.cpp
     kernel/PatternTests.cpp
     kernel/ProjectionTests.cpp
@@ -105,6 +107,7 @@ if(TARGET bz_render AND NOT ANDROID AND NOT IOS)   # the app's pieces: desktop o
     # The assembly as the program runs it (solving, adaptivity, undo): its
     # state and the part sessions in it, without a window.
     target_sources(bz_tests PRIVATE app/AssemblyAdaptTests.cpp app/ChangeQueueTests.cpp app/DrawingSessionTests.cpp
+        render/FloorShadowTests.cpp
         ${PROJECT_SOURCE_DIR}/src/app/AssemblyState.cpp
         ${PROJECT_SOURCE_DIR}/src/app/Session.cpp
         ${PROJECT_SOURCE_DIR}/src/app/drawing/DrawingState.cpp
@@ -138,3 +141,13 @@ else()
 endif()
 bz_set_warnings(bz_tests)
 add_test(NAME bz_tests COMMAND bz_tests)
+
+# Headless-диагностика медленного открытия: каждый файл из
+# tests/data/regression загружается и пересчитывается без отрисовки,
+# печатаются времена операций и топ-20. Не часть bz_tests: запускается
+# вручную (scripts/dev/check.sh) — зависание здесь не должно вешать CI.
+if(NOT ANDROID AND NOT IOS)
+    add_executable(bz_openbench openbench.cpp)
+    target_link_libraries(bz_openbench PRIVATE bz::core bz::document bz::assembly bz::kernel)
+    bz_set_warnings(bz_openbench)
+endif()

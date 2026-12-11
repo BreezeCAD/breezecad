@@ -24,6 +24,7 @@
 #include "core/Profile.h"
 #include "core/PathText.h"
 #include "kernel/TextGeometry.h"
+#include "kernel/occt/BooleanBudget.h"
 #include "render/Viewport.h"
 #include "ui/ViewCube.h"
 #include "platform/Paths.h"
@@ -171,6 +172,7 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
 
     mySettings = Settings::Load(config / "settings.json");
     if (!mySettings.loadProblem.empty()) myNotes.Error(Tr(mySettings.loadProblem));
+    kernel::occt::SetBooleanBudgetMs(mySettings.opTimeouts ? kernel::occt::kDefaultBooleanBudgetMs : 0.0);
     if (const std::string problem = ApplyLanguage(mySettings); !problem.empty())
         myNotes.Error(Tr(problem));
     // The splash while the rest starts; the main window appears when ready.
@@ -272,7 +274,8 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
     myIcons.SetScale(framebufferScale);
 
     progress(Tr("Загрузка ядра геометрии…"));
-    if (!myViewport.Init(myWindow.NativeSurface())) return false;
+    const NativeGlSurface nativeSurface = myWindow.NativeSurface();
+    if (!myViewport.Init(nativeSurface)) return false;
 
     myUi = std::make_unique<ui::Ui>(ui::Ui{myTheme, myFonts, myIcons, myScale});
     ApplyTheme(true);
@@ -284,6 +287,7 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
                                                         myViewport, mySketch, myOps, myShell, myDeferred, 0.0, {}, {}, {}});
     myContext->recovery = &myRecovery;
     myContext->keepAlive = [this] { return KeepAlive(); };
+    myContext->nativeWindow = nativeSurface.window;
     myWorkspace.previewMaker = [this] { return DocumentPreview(myViewport); };
     RegisterActions(*myContext);
     LoadStandardPacks(*myContext);
@@ -347,7 +351,9 @@ void Application::ApplyTheme(bool force) {
     // Test hook: a flat background of a given colour (renders keyed out
     // against black and white for the splash picture, scripts/splash).
     if (const char* bg = std::getenv("BZ_VIEW_BG")) top = bottom = Color::Hex(static_cast<std::uint32_t>(std::strtoul(bg, nullptr, 16)));
-    myViewport.SetColors({top, bottom, c.body, c.bodyEdges, c.hoverHighlight, c.selection, c.danger, c.previewAdd, c.previewCut, bg.radial});
+    render::ViewportColors viewColors{top, bottom, c.body, c.bodyEdges, c.hoverHighlight, c.selection, c.danger, c.previewAdd, c.previewCut, bg.radial};
+    viewColors.floorShadow = c.floorShadow;
+    myViewport.SetColors(viewColors);
     if (pictureChanged) {
         if (mySettings.background == kPictureBackground && !mySettings.backgroundPicture.empty()) {
             if (const auto image = ReadImageFile(PathFromUtf8(mySettings.backgroundPicture))) {
@@ -512,7 +518,8 @@ void Application::StartModules() {
     modules::SetWakeHandler(&platform::Window::PostEmptyEvent);
     const std::u8string generic = config.generic_u8string();
     modules::SetConfigDir(std::string(generic.begin(), generic.end()));
-    modules::SetCommandHandler([this](std::string_view request) { return scripting::Run(*myContext, request); });
+    modules::SetCommandHandler([this](std::string_view request) { return scripting::Run(*myContext, request); },
+                               &scripting::HasBuiltinToolName);
     modules::HostInfo host = modules::HostInfo::Detect();
     host.openGL            = myWindow.OpenGLVersion();
     myModules->Discover(platform::AssetsDir().parent_path() / "modules", host);
@@ -929,6 +936,7 @@ void Application::UpdateDocument(AppContext& app) {
     bool rebuilt = false;
     s->SetMeshQuality(mySettings.graphics);
     s->AllowBackground(mySettings.backgroundRebuild);
+    if (s->assembly) s->assembly->geometry.SetParallelPartLoad(mySettings.parallelPartLoad);
     {
         prof::Scope scope("rebuild");
         rebuilt = s->RebuildIfNeeded();

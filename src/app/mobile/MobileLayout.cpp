@@ -1358,13 +1358,8 @@ void DrawSaveAsk(AppContext& app) {
     if (save) {
 #if defined(BZ_MOBILE)
         const std::filesystem::path local = platform::mobile::CreateInProjects(file);
-        bool taken = false;
-        for (const auto& other : app.workspace.sessions)
-            if (other.get() != session && !other->path.empty() && other->path == local) taken = true;
         if (local.empty()) {
             app.notes.Error(Tr("Не удалось создать файл в папке проектов"));
-        } else if (taken) {
-            app.notes.Error(Trf("«{}» открыт в другой вкладке: закройте её или выберите другое имя", file));
         } else if (app.workspace.SaveTo(*session, local, app.notes, app.settings)) {
             app.autosave.Discard(*session);
             SaveThumbnail(app, *session);

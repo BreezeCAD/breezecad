@@ -44,9 +44,21 @@ def main():
         env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", XDG_CURRENT_DESKTOP="GNOME",
                    XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
         failed = []
-        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused", "context", "undo"):
-            print(scenario, flush=True)
-            if subprocess.run([executable, scenario, root / scenario], env=env).returncode != 0:
+        scenario_timeout = 60
+        for scenario in ("same-folder", "write-refused", "cross-folder", "second-refused",
+                         "context", "undo", "changed-depth", "pending-change"):
+            print(f"{scenario}: RUN", flush=True)
+            try:
+                result = subprocess.run([executable, scenario, root / scenario],
+                                        env=env, timeout=scenario_timeout)
+            except subprocess.TimeoutExpired:
+                status = f"TIMEOUT after {scenario_timeout}s"
+            except OSError as error:
+                status = f"FAILED to start ({error})"
+            else:
+                status = f"FAILED (exit {result.returncode})" if result.returncode else "PASS"
+            print(f"{scenario}: {status}", flush=True)
+            if status != "PASS":
                 failed.append(scenario)
         if failed:
             raise SystemExit("Failed: " + ", ".join(failed))

@@ -26,4 +26,4 @@ while IFS= read -r repo; do
     rm -rf "$tmp"
     count=$((count + 1))
 done < modules/list.txt
-echo "Modules for $system: $count repositories → $(ls "$dest"/*.bzmod | xargs -n1 basename | tr '\n' ' ')"
+echo "Modules for $system: $count repositories"

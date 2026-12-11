@@ -3,4 +3,3 @@
 # BreezeCAD/bz-module-template) and publishes its .bzmod packages in releases.
 # CI takes the latest release of each (scripts/fetch-modules.sh) for the
 # installer and the release page "modules".
-BreezeCAD/bz-module-mcp

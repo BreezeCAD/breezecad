@@ -101,7 +101,8 @@ int main(int argc, char** argv) {
         const fs::path root = argv[2];
         fs::create_directories(root);
         const std::string scenario = argv[1];
-        const bool otherFolder = scenario == "cross-folder" || scenario == "undo";
+        const bool pendingChange = scenario == "pending-change";
+        const bool otherFolder = scenario == "cross-folder" || scenario == "undo" || pendingChange;
         const bool useContext = scenario == "context";
         const bool depthChanged = scenario == "changed-depth";
         Fixture f(root);
@@ -116,7 +117,7 @@ int main(int argc, char** argv) {
         const fs::path partFile = from / "part.bzc";
         const fs::path untouchedFile = from / "base.bzc";
         const bool secondRefused = scenario == "second-refused";
-        const fs::path target = to / "destination.bza";
+        const fs::path target = to / (pendingChange ? original.filename() : fs::path("destination.bza"));
         fs::path obstruction = target;
         if (scenario == "write-refused") obstruction += ".saving";
         if (secondRefused) obstruction = to / "part - destination.bzc.saving";
@@ -166,15 +167,26 @@ int main(int argc, char** argv) {
         const auto editDoc = doc::DocumentToJson(edited.doc);
         const auto componentPath = assembly.assembly->assembly.FindComponent(id)->path;
         const auto inPlaceSnapshot = assembly.assembly->inPlaceStart.part;
+        auto& changes = assembly.assembly->changes;
+        if (pendingChange) {
+            AssemblyState::SourceChange change{};
+            change.partFile = partFile;
+            change.component = id;
+            changes.push_back(std::move(change));
+        }
 
         // Exercise cancellation through the registered action and native-dialog adapter.
         unsetenv("BZ_TEST_SAVE_PATH");
         Require(f.actions.Run("file.saveAs"), "run registered Save As for cancellation");
         Require(assembly.path == original && edited.path == partFile && edited.IsModified(), "cancel retains document paths and edit");
         Require(Bytes(original) == source && Bytes(partFile) == details, "cancel retains source bytes");
+        Require(!pendingChange || (changes.size() == 1 && changes.front().partFile == partFile),
+                "cancel retains pending change for the original part");
 
         setenv("BZ_TEST_SAVE_PATH", target.c_str(), 1);
         Require(f.actions.Run("file.saveAs"), "run registered Save As for failure");
+        Require(!pendingChange || (changes.size() == 1 && changes.front().partFile == partFile),
+                "failure retains pending change for the original part");
         const bool sourceBytesOk = Bytes(original) == source && Bytes(partFile) == details && Bytes(untouchedFile) == untouched;
         const bool linksOk = assembly.path == original && edited.path == partFile &&
             assembly.assembly->assembly.FindComponent(id)->path == componentPath && assembly.assembly->InPlaceSession() == &edited;
@@ -219,6 +231,17 @@ int main(int argc, char** argv) {
             const bool hadRedo = hadUndo && assembly.assembly->Redo();
             std::cout << "undo: available=" << hadUndo << " keeps path=" << undoPath << " redo=" << hadRedo << '\n';
             if (!hadUndo || !undoPath || !hadRedo) return 1;
+        }
+
+        if (pendingChange) {
+            Require(changes.size() == 1 && changes.front().partFile == finalPart,
+                    "successful Save As moves pending change to the new part");
+            assembly.assembly->geometry.Update(assembly.assembly->assembly, assembly.path);
+            Require(assembly.assembly->ResolveChange(0, kernel::ChangeChoice::Ignore, 0.0, false,
+                                                     assembly.path, assembly.ContextName()).empty(),
+                    "apply pending change after Save As");
+            Require(changes.empty() && edited.IsModified() && !assembly.assembly->EditOf(partFile),
+                    "pending change modifies the new edit without reopening the original part");
         }
 
         auto subsequent = edited.doc.info;

@@ -299,6 +299,9 @@ void AssemblyState::RebaseHistory(const std::filesystem::path& from, const std::
         rebaseAssembly(inPlaceStart.assembly);
         rebasePart(inPlaceStart.file, inPlaceStart.part);
     }
+    // Pending adaptation decisions must be applied to the copy kept by this assembly.
+    for (SourceChange& change : changes)
+        if (const auto mapped = paths.find(change.partFile); mapped != paths.end()) change.partFile = mapped->second;
 }
 
 bool AssemblyState::Undo() {

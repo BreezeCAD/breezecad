@@ -115,6 +115,9 @@ bool Workspace::IsOpen(const Session* s) const {
 
 void Workspace::Activate(int index) {
     if (index < 0 || index >= static_cast<int>(sessions.size())) return;
+    if (myActive != index)
+        if (Session* previous = ActiveTab(); previous && previous->assembly)
+            previous->assembly->clampPick = {};
     myActive = index;
     myShowHome = false;
 }

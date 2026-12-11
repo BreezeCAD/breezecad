@@ -106,6 +106,19 @@ public:
     /// A circular pattern waits for a click on a round face for its axis.
     ObjectId pickingAxis;
 
+    /// A module's transient pick: cylinder, stud-direction plane, station plane.
+    /// Never serialized and never part of undo.
+    struct ClampPick {
+        enum class Status { Idle, Picking, Ready, Cancelled, Stale };
+        Status status = Status::Idle;
+        std::uint64_t revision = 0;
+        std::size_t step = 0;
+        std::array<assembly::GeometryRef, 3> refs{};
+        double offset = 0.0;
+        bool flipped = false;
+        bool Active() const { return status == Status::Picking; }
+    } clampPick;
+
     /// "Создать": a new part waits for the face or plane its sketch starts on.
     struct NewPart {
         bool        active = false;

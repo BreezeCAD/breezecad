@@ -191,6 +191,108 @@ jobs:
           path: shots
           retention-days: 14
 
+  smoke-api37:
+    name: smoke (Android 17 API 37 x86_64)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BreezeCAD-android-x86_64
+          path: apk
+      - name: Verify SDK image and enable KVM
+        run: |
+          mkdir -p api37
+          sdkmanager --list --channel=0 > api37/sdk-packages.log 2>&1
+          grep -F 'system-images;android-37;google_apis;x86_64 ' api37/sdk-packages.log
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare smoke commands
+        run: |
+          cat > api37-smoke.sh <<'BASH'
+          set -euo pipefail
+          out=api37
+          apk=apk/BreezeCAD-android-x86_64.apk
+          package=io.github.mikeverx.breezecad
+          activity=$package/.BreezeActivity
+
+          diagnostics() {
+            status=$?
+            trap - EXIT
+            adb logcat -d -v threadtime -b main -b system -b crash -b events > "$out/logcat.txt" 2>&1 || true
+            adb shell dumpsys activity activities > "$out/activities.txt" 2>&1 || true
+            adb shell dumpsys activity exit-info "$package" > "$out/exit-info.txt" 2>&1 || true
+            adb shell ps -A > "$out/processes.txt" 2>&1 || true
+            if [ "$status" -ne 0 ]; then
+              adb exec-out screencap -p > "$out/failure.png" || true
+            fi
+            exit "$status"
+          }
+          trap diagnostics EXIT
+
+          sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+          abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+          printf 'checkout=%s api=%s abi=%s\n' "$GITHUB_SHA" "$sdk" "$abi"
+          sha256sum "$apk"
+          test "$sdk" = 37
+          test "$abi" = x86_64
+          adb shell grep MemTotal /proc/meminfo
+          adb install "$apk"
+          adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+          adb shell dumpsys package "$package" | grep -E 'primaryCpuAbi=|versionCode=|versionName='
+          adb logcat -c
+
+          launch() {
+            local result
+            result=$(adb shell am start -W -n "$activity")
+            printf '%s\n' "$result"
+            grep -q '^Status: ok' <<< "$result"
+          }
+          observe() {
+            local stage=$1 state pid
+            state=$(adb shell dumpsys activity activities)
+            printf '%s\n' "$state" > "$out/$stage-activities.txt"
+            pid=$(adb shell pidof "$package" | tr -d '\r' || true)
+            adb exec-out screencap -p > "$out/$stage.png"
+            printf '%s pid=%s\n' "$stage" "$pid"
+            if grep -E '(topResumedActivity|mResumedActivity|ResumedActivity:).*\.CrashActivity' <<< "$state"; then
+              echo "$stage: BreezeCAD error activity is in the foreground"
+              return 1
+            fi
+            if [ -z "$pid" ]; then
+              echo "$stage: main process absent; see exit-info.txt for OS evidence"
+              return 1
+            fi
+            grep -E '(topResumedActivity|mResumedActivity|ResumedActivity:).* io\.github\.mikeverx\.breezecad/[^ ]*BreezeActivity' <<< "$state"
+          }
+          launch
+          sleep 20
+          observe cold
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          launch
+          sleep 10
+          observe resume
+          echo 'Smoke passed on Android API 37'
+          BASH
+      - name: Start and resume BreezeCAD
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 37
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader -memory 4096 -noaudio -no-boot-anim -no-snapshot
+          script: bash -o pipefail -c 'bash api37-smoke.sh 2>&1 | tee api37/smoke.log'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-api37-smoke
+          path: api37
+          retention-days: 14
+
   publish:
     # A push or manual run refreshes the pre-release "android-build" as soon
     # as the phone APK is built (the author installs it at once; 2026-10-16).

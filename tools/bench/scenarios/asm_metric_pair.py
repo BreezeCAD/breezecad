@@ -43,7 +43,9 @@ def run(new):
 
             def overlap():
                 b.settle()
-                return sum(c["volume_mm3"] for c in b.run("assembly.clashes")["clashes"])
+                report = b.run("assembly.clashes")
+                check(report["unchecked_pairs"] == 0 and not report["cosmetic_threads"], "incomplete pair check")
+                return sum(c["volume_mm3"] for c in report["clashes"])
 
             if name == "nut":
                 check(overlap() < 1e-4, "matched threads interfere")

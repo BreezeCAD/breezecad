@@ -2193,27 +2193,49 @@ const std::vector<Interference>& Model::Interferences() const {
     if (m.interferenceRevision == m.revision) return m.interferences;
     m.interferences.clear();
     m.overlaps.clear();
-    m.interferenceRevision = m.revision;
+    m.interferenceLimits = {};
+    // Assembly components may carry an empty compound of decorations.
+    for (const auto& entry : m.decorations)
+        if (!entry.second.IsNull() && TopExp_Explorer(entry.second, TopAbs_EDGE).More()) {
+            m.interferenceLimits.cosmeticThreads = true;
+            break;
+        }
     std::vector<Bnd_Box> boxes(m.bodies.size());
     for (std::size_t i = 0; i < m.bodies.size(); ++i) BRepBndLib::Add(m.bodies[i].shape, boxes[i]);
     for (std::size_t i = 0; i < m.bodies.size(); ++i)
         for (std::size_t j = i + 1; j < m.bodies.size(); ++j) {
-            if (m.bodies[i].mesh || m.bodies[j].mesh) continue;   // a mesh has no inside to share
             if (boxes[i].IsOut(boxes[j])) continue;
+            if (m.bodies[i].mesh || m.bodies[j].mesh) {
+                ++m.interferenceLimits.uncheckedPairs;
+                continue;
+            }
             try {
                 BRepAlgoAPI_Common common(m.bodies[i].shape, m.bodies[j].shape);
-                if (!common.IsDone()) continue;
+                if (!common.IsDone() || common.Shape().IsNull()) {
+                    ++m.interferenceLimits.uncheckedPairs;
+                    continue;
+                }
                 GProp_GProps props;
                 BRepGProp::VolumeProperties(common.Shape(), props);
+                if (!std::isfinite(props.Mass()) || props.Mass() < -1e-6) {
+                    ++m.interferenceLimits.uncheckedPairs;
+                    continue;
+                }
                 if (props.Mass() < 1e-6) continue;   // only touching
                 const gp_Pnt c = props.CentreOfMass();
                 m.interferences.push_back({i, j, props.Mass(), {c.X(), c.Y(), c.Z()}});
                 m.overlaps.push_back(common.Shape());
             } catch (const Standard_Failure&) {
-                // a pair OCCT cannot intersect is left out rather than failing the check
+                ++m.interferenceLimits.uncheckedPairs;
             }
         }
+    m.interferenceRevision = m.revision;
     return m.interferences;
+}
+
+InterferenceCoverage Model::InterferenceLimits() const {
+    Interferences();
+    return myImpl->interferenceLimits;
 }
 
 ObjectId Model::FeatureAt(Vec3 point, const doc::Document& doc, std::size_t beforeIndex) const {

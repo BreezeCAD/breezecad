@@ -520,7 +520,12 @@ Json Clashes(AppContext& app, const Json&) {
     Json out = Json::array();
     for (const kernel::ComponentClash& c : s.assembly->geometry.Clashes())
         out.push_back({{"components", {c.first.value, c.second.value}}, {"volume_mm3", c.volume}, {"centre", ToJson3(c.centre)}});
-    return {{"clashes", std::move(out)}, {"note", "Пересечения тел компонентов (касание не считается)."}};
+    const auto limits = s.model.InterferenceLimits();
+    std::string note = "Пересечения тел компонентов (касание не считается).";
+    if (limits.cosmeticThreads) note += " Условные резьбы проверены как гладкие цилиндры.";
+    if (limits.uncheckedPairs) note += " Часть пар проверить не удалось.";
+    return {{"clashes", std::move(out)}, {"note", std::move(note)}, {"unchecked_pairs", limits.uncheckedPairs},
+            {"cosmetic_threads", limits.cosmeticThreads}};
 }
 
 Json GeomSchema(const char* what) {

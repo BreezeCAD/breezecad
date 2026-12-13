@@ -185,6 +185,7 @@ TEST_CASE("a chosen standard size wins over the shaft, a cosmetic thread cuts no
         kernel::Model model;
         model.Rebuild(d);
         REQUIRE(thread.status.state == FeatureState::Ok);
+        CHECK(model.InterferenceLimits().cosmeticThreads == cosmetic);
         return model.Volume();
     };
     const double m8 = threaded(4, 0, false);

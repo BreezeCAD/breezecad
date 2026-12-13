@@ -468,7 +468,13 @@ void ToggleInterference(AppContext& app) {
         return;
     }
     const std::vector<kernel::Interference>& found = s->model.Interferences();
+    const auto limits = s->model.InterferenceLimits();
+    if (limits.uncheckedPairs)
+        app.notes.Info(Trf("Не удалось проверить пар тел: {}", limits.uncheckedPairs));
+    if (limits.cosmeticThreads)
+        app.notes.Info(Tr("Условные резьбы проверены как гладкие цилиндры. Для проверки витков нужна настоящая резьба."));
     if (found.empty()) {
+        if (limits.uncheckedPairs || limits.cosmeticThreads) return;
         app.notes.Success(Tr(s->assembly ? "Компоненты не пересекаются" : "Тела не пересекаются"));
         return;
     }

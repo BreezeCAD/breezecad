@@ -61,6 +61,7 @@ struct Model::Impl {
 
     /// Interferences of `bodies` and the shared solids, computed for `interferenceRevision`.
     std::vector<Interference> interferences;
+    InterferenceCoverage      interferenceLimits;
     std::vector<TopoDS_Shape> overlaps;
     std::uint64_t             interferenceRevision = ~std::uint64_t{0};
 

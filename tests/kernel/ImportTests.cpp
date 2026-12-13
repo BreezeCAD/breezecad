@@ -547,6 +547,11 @@ TEST_CASE("mesh body is a reference: solids next to it are not merged into it") 
     CHECK_FALSE(m.GetImpl().bodies[1].mesh);
     CHECK(kernel::occt::MeasureMesh(m.GetImpl().bodies[0].shape).triangles > 0);
 
+    CHECK(m.Interferences().empty());
+    CHECK(m.InterferenceLimits().uncheckedPairs == 1);
+    CHECK(m.Interferences().empty());
+    CHECK(m.InterferenceLimits().uncheckedPairs == 1);   // cached query cannot count the same pair twice
+
     // A cut with only the mesh in the part is an error, not a crash.
     doc::Document only;
     AddImported(only, Imported(path));

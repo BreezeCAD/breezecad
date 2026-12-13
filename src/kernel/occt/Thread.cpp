@@ -115,6 +115,7 @@ namespace {
 struct Layout {
     Site   site;
     double pitch = 0, depth = 0;
+    double halfMouth = 0;     ///< half the groove width at the cylinder
     double crest = 0;          ///< radius the thread is made at: the major (shaft) or minor (hole) radius
     double begin = 0, end = 0; ///< along `axis` from the face's axis point
     Vec3   axis, across;
@@ -180,7 +181,12 @@ Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     // An open end (the tip of a shaft, the mouth of a hole): the groove
     // runs out past it. A closed one (a shoulder, the bottom of a blind
     // hole): the groove stops short of it rather than cutting into it.
-    const double half = (l.depth + kOvershoot * l.pitch) * std::tan(kPi / 6);
+    // At the common pitch plane a tooth and its gap are each P/2 wide.
+    // The shaft has a P/8 crest, the bore a P/4 crest. Start the bore groove
+    // opposite the shaft groove so aligned starts put crests against roots.
+    l.halfMouth = f.legacyProfile ? l.depth * std::tan(kPi / 6) : (s.external ? 7.0 / 16 : 3.0 / 8) * l.pitch;
+    if (!f.legacyProfile && !s.external) l.across = -l.across;
+    const double half = l.halfMouth + kOvershoot * l.pitch * std::tan(kPi / 6);
     const auto open = [&](double along, double outward) {
         const Vec3 p = s.axisPoint + axis * (along + outward * std::min(0.2 * l.pitch, 0.5)) + l.across * (s.radius + l.side * l.depth / 2);
         return !Inside(body, p, axis, l.across);
@@ -230,21 +236,26 @@ Expected<TopoDS_Shape> ThreadTool(const TopoDS_Shape& body, const doc::ThreadFea
         const Expected<TopoDS_Wire> helix = Helix(l, l.crest, f.leftHanded);
         if (!helix) return helix.GetError();
 
-        // The 60° groove in the plane through the axis at the helix start:
-        // its base a little outside the surface, its tip `depth` into the material.
+        // Section in the axial plane. Continue the flanks outside the stock.
         const double over = kOvershoot * l.pitch;
-        const double half = (l.depth + over) * std::tan(kPi / 6);
+        const double half = l.halfMouth + over * std::tan(kPi / 6);
+        const double root = l.halfMouth - l.depth * std::tan(kPi / 6);
         const Vec3 origin = l.site.axisPoint + l.axis * l.begin;
         const auto at = [&](double radial, double along) {
             const Vec3 p = origin + l.across * (l.crest + radial) + l.axis * along;
             return gp_Pnt(p.x, p.y, p.z);
         };
-        BRepBuilderAPI_MakePolygon triangle(at(-l.side * over, -half), at(-l.side * over, half), at(l.side * l.depth, 0), true);
-        if (!triangle.IsDone()) return Error{"Резьба: не удалось построить профиль"};
+        BRepBuilderAPI_MakePolygon profile;
+        profile.Add(at(-l.side * over, -half));
+        profile.Add(at(-l.side * over, half));
+        profile.Add(at(l.side * l.depth, root));
+        if (!f.legacyProfile) profile.Add(at(l.side * l.depth, -root));
+        profile.Close();
+        if (!profile.IsDone()) return Error{"Резьба: не удалось построить профиль"};
 
         BRepOffsetAPI_MakePipeShell sweep(*helix);
         sweep.SetMode(gp_Dir(l.axis.x, l.axis.y, l.axis.z));
-        sweep.Add(triangle.Wire(), false, false);
+        sweep.Add(profile.Wire(), false, false);
         sweep.Build();
         if (!sweep.IsDone() || !sweep.MakeSolid()) return Error{"Резьба не строится с такими размерами"};
         TopoDS_Shape tool = sweep.Shape();

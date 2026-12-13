@@ -53,6 +53,7 @@ void ThreadFeature::SaveFields(Json& out) const {
     out["leftHanded"] = leftHanded;
     if (size > 0) out["size"] = size;
     if (cosmetic) out["cosmetic"] = true;
+    if (!legacyProfile) out["profile"] = "metric60";
 }
 
 Status ThreadFeature::LoadFields(const Json& in) {
@@ -70,6 +71,10 @@ Status ThreadFeature::LoadFields(const Json& in) {
         t.radius = (*it)["radius"].get<double>();
         f = t;
     }
+    const auto profile = in.find("profile");
+    if (profile != in.end() && *profile != "metric60")
+        return Error{"Резьба: неизвестный профиль"};
+    legacyProfile = profile == in.end();
     face = f;
     pitch = std::move(p);
     length = std::move(l);

@@ -75,6 +75,24 @@ TEST_CASE("an internal thread cuts into the hole wall") {
     CHECK(doc::StandardSize(7) == 7);
 }
 
+TEST_CASE("a thread with no material at its requested size cannot succeed") {
+    for (bool external : {true, false}) {
+        CAPTURE(external);
+        doc::Document d;
+        auto& sk = AddSketch(d);
+        if (!external) AddRect(d, sk, {-10, -10}, {10, 10});
+        AddCircle(d, sk, {0, 0}, 4);
+        AddExtrude(d, sk.id, "5");
+        auto& thread = AddThread(d, 4, "1.25");
+        thread.size = external ? 12 : 6;
+        kernel::Model model;
+        model.Rebuild(d);
+        CHECK(thread.status.state == FeatureState::Error);
+        const double area = external ? 16 * kPi : 400 - 16 * kPi;
+        CHECK(model.Volume() == doctest::Approx(area * 5));
+    }
+}
+
 TEST_CASE("a thread without a cylinder reports it") {
     doc::Document d;
     auto& sk = AddSketch(d);

@@ -557,9 +557,19 @@ void ApplyThread(doc::ThreadFeature& thread, Model::Impl& impl, std::vector<Body
         return;
     }
     const Expected<TopoDS_Shape> tool = occt::ThreadTool(target->shape, thread);
-    Expected<TopoDS_Shape> result = tool ? occt::ApplyBoolean(target->shape, *tool, doc::BooleanOp::Cut) : tool;
+    if (!tool) {
+        thread.status = {FeatureState::Error, tool.GetError().message};
+        return;
+    }
+    occt::BooleanNote cut;
+    const auto result = occt::ApplyBoolean(target->shape, *tool, doc::BooleanOp::Cut, &cut);
     if (!result) {
         thread.status = {FeatureState::Error, result.GetError().message};
+        return;
+    }
+    if (!cut.touched || cut.partial) {
+        thread.status = {FeatureState::Error, !cut.touched ? N_("Резьба не пересекает материал детали")
+                                                          : N_("Резьба вырезана не полностью")};
         return;
     }
     impl.tools[thread.id] = {*tool, doc::BooleanOp::Cut, {}};

@@ -7,9 +7,13 @@
 
 namespace bz::kernel::occt {
 
-/// `body` with the holes of `feature` drilled. The face is found again on
-/// `body` by its normal and point (doc::FaceReference).
-Expected<TopoDS_Shape> DrillHoles(const TopoDS_Shape& body, const doc::HoleFeature& feature);
+struct DrilledHole {
+    TopoDS_Shape body;
+    TopoDS_Shape tool;   ///< copied by patterns only if this operation removed material
+};
+
+/// Drill on the resolved face. A cut that misses the body is an error.
+Expected<DrilledHole> DrillHoles(const TopoDS_Shape& body, const doc::HoleFeature& feature);
 
 /// Moves the centres held on an axis (feature.concentric) to where that axis,
 /// found again on `body`, crosses the hole's face now; the references follow
@@ -17,9 +21,5 @@ Expected<TopoDS_Shape> DrillHoles(const TopoDS_Shape& body, const doc::HoleFeatu
 /// centres stay where they were). An edge on `previousPlane` stays on the
 /// current hole plane even if the support face moved during the rebuild.
 std::size_t FollowAxes(const TopoDS_Shape& body, doc::HoleFeature& feature, const Frame& previousPlane);
-
-/// The cutting tools of all holes of `feature` on `body`, fused (what
-/// DrillHoles cuts out; patterns copy it).
-Expected<TopoDS_Shape> HoleTools(const TopoDS_Shape& body, const doc::HoleFeature& feature);
 
 } // namespace bz::kernel::occt

@@ -26,6 +26,8 @@
 #include <TopoDS_Compound.hxx>
 #include <TopExp_Explorer.hxx>
 #include <map>
+#include <span>
+#include <unordered_map>
 #include <AIS_ColoredDrawer.hxx>
 #include <AIS_ColoredShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -423,7 +425,8 @@ private:
 /// The same for a plain AIS_Shape (the bodies picked "as they were").
 class PickShape : public AIS_Shape {
 public:
-    using AIS_Shape::AIS_Shape;
+    PickShape(const kernel::Body& picked, ObjectId id) : AIS_Shape(picked.shape), body(id) {}
+    const ObjectId body;
     void ComputeSelection(const Handle(SelectMgr_Selection)& selection, const Standard_Integer mode) override {
         AIS_Shape::ComputeSelection(selection, mode);
         PickCurvedFacesByMesh(selection);
@@ -2707,16 +2710,20 @@ void Viewport::BeginPickingOriginal(const kernel::Model& model, std::size_t feat
     o.targets.clear();
     o.bodies.clear();
     const auto& after = model.GetImpl().bodiesAfter;
-    if (featureIndex > 0 && featureIndex <= after.size())
-        for (const kernel::Body& body : after[featureIndex - 1]) o.bodies.push_back(body.shape);
+    const std::span<const kernel::Body> bodies = featureIndex > 0 && featureIndex <= after.size()
+        ? std::span<const kernel::Body>{after[featureIndex - 1]} : std::span<const kernel::Body>{};
+    std::unordered_map<ObjectId, std::size_t> bodyCounts;
+    for (const kernel::Body& body : bodies) ++bodyCounts[body.id];
     const int mode = AIS_Shape::SelectionMode(target == PickTarget::Faces      ? TopAbs_FACE
                                               : target == PickTarget::Vertices ? TopAbs_VERTEX
                                                                                : TopAbs_EDGE);
-    for (const TopoDS_Shape& body : o.bodies) {
+    for (const kernel::Body& body : bodies) {
+        o.bodies.push_back(body.shape);
         // Shaded (a wireframe presentation is never found by the selector),
         // but with fully transparent faces: only its edges show, over the
         // preview, in the edge colour.
-        Handle(AIS_Shape) ais = new PickShape(body);
+        // One import operation can produce multiple bodies with the same ID.
+        Handle(AIS_Shape) ais = new PickShape(body, bodyCounts.at(body.id) == 1 ? body.id : ObjectId{});
         m.ApplyStyle(ais, false);
         Handle(Prs3d_Drawer) drawer = ais->Attributes();
         drawer->SetFaceBoundaryDraw(true);
@@ -2728,7 +2735,7 @@ void Viewport::BeginPickingOriginal(const kernel::Model& model, std::size_t feat
             m.context->Activate(ais, AIS_Shape::SelectionMode(TopAbs_VERTEX));
         // A mesh (STL) has no vertices or edges to pick: any point on its
         // triangles is one (a work plane through three points of a scan).
-        if (target != PickTarget::Faces && target != PickTarget::EdgesAndFaces && kernel::occt::IsMesh(body))
+        if (target != PickTarget::Faces && target != PickTarget::EdgesAndFaces && kernel::occt::IsMesh(body.shape))
             m.context->Activate(ais, AIS_Shape::SelectionMode(TopAbs_FACE));
         o.targets.push_back(ais);
     }
@@ -2865,6 +2872,11 @@ bool Viewport::OriginalUnder(Vec2 pixel) {
 }
 
 std::optional<doc::FaceReference> Viewport::PickFace(Vec2 pixel, bool curvedToo) {
+    if (const auto pick = PickOriginalFace(pixel, curvedToo)) return pick->face;
+    return std::nullopt;
+}
+
+std::optional<SelectedFace> Viewport::PickOriginalFace(Vec2 pixel, bool curvedToo) {
     Impl& m = *myImpl;
     if (!m.original.active) return std::nullopt;
     const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));
@@ -2877,11 +2889,13 @@ std::optional<doc::FaceReference> Viewport::PickFace(Vec2 pixel, bool curvedToo)
         if (m.IsContextShape(owner->Selectable())) continue;   // another part's face (PickContextFace)
         const TopoDS_Face& face = TopoDS::Face(owner->Shape());
         const Vec3 point = ToVec(selector->PickedPoint(i).XYZ());
-        if (const std::optional<Vec3> normal = kernel::occt::PlanarNormal(face)) return doc::FaceReference{*normal, point};
+        const auto shape = Handle(PickShape)::DownCast(owner->Selectable());
+        const ObjectId body = shape.IsNull() ? ObjectId{} : shape->body;
+        if (const auto normal = kernel::occt::PlanarNormal(face)) return SelectedFace{body, {*normal, point}};
         if (!curvedToo) return std::nullopt;   // the nearest face is curved
         const std::optional<Vec3> normal = kernel::occt::NormalAt(face, point);
         if (!normal) return std::nullopt;
-        return doc::FaceReference{*normal, point, true};
+        return SelectedFace{body, {*normal, point, true}};
     }
     return std::nullopt;
 }

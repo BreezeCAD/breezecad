@@ -557,14 +557,41 @@ void ApplyThread(doc::ThreadFeature& thread, Model::Impl& impl, std::vector<Body
         return;
     }
     const Expected<TopoDS_Shape> tool = occt::ThreadTool(target->shape, thread);
-    Expected<TopoDS_Shape> result = tool ? occt::ApplyBoolean(target->shape, *tool, doc::BooleanOp::Cut) : tool;
+    if (!tool) {
+        thread.status = {FeatureState::Error, tool.GetError().message};
+        return;
+    }
+    occt::BooleanNote cut;
+    const auto result = occt::ApplyBoolean(target->shape, *tool, doc::BooleanOp::Cut, &cut);
     if (!result) {
         thread.status = {FeatureState::Error, result.GetError().message};
+        return;
+    }
+    if (!cut.touched || cut.partial) {
+        thread.status = {FeatureState::Error, !cut.touched ? N_("Резьба не пересекает материал детали")
+                                                          : N_("Резьба вырезана не полностью")};
         return;
     }
     impl.tools[thread.id] = {*tool, doc::BooleanOp::Cut, {}};
     target->shape = *result;
     thread.status = {FeatureState::Ok, {}};
+}
+
+/// Counts solid tools, not pattern positions: one source may contain several solids.
+doc::FeatureStatus CopyStatus(std::size_t looseAdds, std::size_t addCount, std::size_t skippedCuts, std::size_t cutCount,
+                              const std::string& lastBodyName) {
+    if (looseAdds > 0) {
+        if (skippedCuts > 0)
+            return {FeatureState::Warning, std::format("Отдельных добавленных кусков: {}. Пропущено частей выреза: {} из {}", looseAdds,
+                                                       skippedCuts, cutCount)};
+        return {FeatureState::Warning,
+                std::format("Копий не касается тела: {} — добавлены к «{}» отдельными кусками", looseAdds, lastBodyName)};
+    }
+    if (skippedCuts == 0) return {FeatureState::Ok, {}};
+    if (addCount == 0 && skippedCuts == cutCount)
+        return {FeatureState::Warning, "Ни одна копия выреза не задела тело — ничего не изменилось"};
+    return {FeatureState::Warning, std::format("Пропущено частей выреза: {} из {} — пересечение с телом не подтверждено", skippedCuts,
+                                               cutCount)};
 }
 
 /// Patterns and mirrors: the tools of the source operations, moved by each
@@ -644,13 +671,7 @@ void ApplyCopies(const doc::CopyFeature& f, const std::vector<gp_Trsf>& placemen
             }
             bodies[i].shape = *result;
         }
-    if (loose > 0)
-        status = {FeatureState::Warning, std::format("Копий не касается тела: {} — добавлены к «{}» отдельными кусками", loose,
-                                                     bodies.back().name)};
-    else if (missed > 0 && missed == cuts.size())
-        status = {FeatureState::Warning, "Ни одна копия выреза не задела тело — ничего не изменилось"};
-    else
-        status = {FeatureState::Ok, {}};
+    status = CopyStatus(loose, joins.size(), missed, cuts.size(), bodies.back().name);
 }
 
 /// Placements of a pattern's copies.
@@ -680,6 +701,43 @@ std::optional<Frame> PlaneOf(ObjectId id, const doc::Document& doc) {
     if (const auto origin = doc::origin::PlaneFrame(id)) return origin;
     if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(id); wp && wp->frame) return wp->frame;
     return std::nullopt;
+}
+
+struct ExtrusionStop {
+    std::optional<Frame> plane;
+    std::optional<TopoDS_Face> curvedFace;
+};
+
+Expected<ExtrusionStop> ResolveExtrusionStop(doc::ExtrudeFeature& feature,
+                                           const doc::Document& doc, const std::vector<Body>& bodies) {
+    if (feature.extent != doc::ExtentType::ToPlane) return ExtrusionStop{};
+    if (feature.toContext) return ExtrusionStop{feature.toContext->plane, {}};
+    if (feature.toPlane) return ExtrusionStop{PlaneOf(feature.toPlane, doc), {}};
+    if (!feature.toFace.IsSet()) return ExtrusionStop{};
+
+    // Legacy files have no body id. Only a single matching owner can be
+    // carried forward. An explicit owner must never fall back to a neighbour.
+    const Body* owner = nullptr;
+    ExtrusionStop stop;
+    for (const Body& body : bodies) {
+        if (feature.toFaceBody && body.id != feature.toFaceBody) continue;
+        ExtrusionStop match;
+        if (feature.toFace.curved)
+            match.curvedFace = occt::ResolveAnyFace(body.shape, feature.toFace, true);
+        else
+            match.plane = occt::ResolvePlaneFrame(body.shape, feature.toFace);
+        if (!match.plane && !match.curvedFace) continue;
+        if (owner || !body.id)
+            return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+        owner = &body;
+        stop = std::move(match);
+    }
+    if (!owner) return Error{N_("Грань «до» не найдена: выберите её заново")};
+    // One import operation can own several bodies, even if only one matched.
+    if (std::ranges::count(bodies, owner->id, &Body::id) != 1)
+        return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+    feature.toFaceBody = owner->id;
+    return stop;
 }
 
 /// Points picked for a plane or an axis, moved to where they are now: work
@@ -1628,20 +1686,10 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
             } else if (auto* ex = extrusion) {
                 ApplySketchSolid(*ex, impl, bodies, ex->status, doc,
                                  [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame) {
-                                     std::optional<Frame> target;
-                                     std::optional<TopoDS_Face> until;
-                                     if (ex->extent == doc::ExtentType::ToPlane) {
-                                         if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
-                                         else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
-                                         else if (ex->toFace.IsSet() && ex->toFace.curved) {
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
-                                                 until = occt::ResolveAnyFace(it->shape, ex->toFace);
-                                             if (!until) return Expected<TopoDS_Shape>(Error{"Грань «до» не найдена: выберите её заново"});
-                                         } else if (ex->toFace.IsSet())
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !target; ++it)
-                                                 target = occt::ResolvePlaneFrame(it->shape, ex->toFace);
-                                     }
-                                     auto tool = occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame), target, until);
+                                     const auto stop = ResolveExtrusionStop(*ex, doc, bodies);
+                                     if (!stop) return Expected<TopoDS_Shape>(stop.GetError());
+                                     auto tool = occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame),
+                                                                     stop->plane, stop->curvedFace);
                                      if (tool && ex->UsesComputedDepth())
                                          ex->computedDepth = MeasureExtrusionDepth(*ex, *tool, bodies, frame);
                                      return tool;
@@ -1687,10 +1735,10 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                     // where that axis is now.
                                     if (occt::FollowAxes(body, *hole, previousPlane) > 0)
                                         return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
-                                    const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
-                                    if (!tools) return tools.GetError();
-                                    impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
-                                    return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
+                                    const auto drilled = occt::DrillHoles(body, *hole);
+                                    if (!drilled) return drilled.GetError();
+                                    impl.tools[hole->id] = {drilled->tool, doc::BooleanOp::Cut, {}};
+                                    return drilled->body;
                                 });
             } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
                 if (shell->thickness.HasError()) {
@@ -2145,27 +2193,49 @@ const std::vector<Interference>& Model::Interferences() const {
     if (m.interferenceRevision == m.revision) return m.interferences;
     m.interferences.clear();
     m.overlaps.clear();
-    m.interferenceRevision = m.revision;
+    m.interferenceLimits = {};
+    // Assembly components may carry an empty compound of decorations.
+    for (const auto& entry : m.decorations)
+        if (!entry.second.IsNull() && TopExp_Explorer(entry.second, TopAbs_EDGE).More()) {
+            m.interferenceLimits.cosmeticThreads = true;
+            break;
+        }
     std::vector<Bnd_Box> boxes(m.bodies.size());
     for (std::size_t i = 0; i < m.bodies.size(); ++i) BRepBndLib::Add(m.bodies[i].shape, boxes[i]);
     for (std::size_t i = 0; i < m.bodies.size(); ++i)
         for (std::size_t j = i + 1; j < m.bodies.size(); ++j) {
-            if (m.bodies[i].mesh || m.bodies[j].mesh) continue;   // a mesh has no inside to share
             if (boxes[i].IsOut(boxes[j])) continue;
+            if (m.bodies[i].mesh || m.bodies[j].mesh) {
+                ++m.interferenceLimits.uncheckedPairs;
+                continue;
+            }
             try {
                 BRepAlgoAPI_Common common(m.bodies[i].shape, m.bodies[j].shape);
-                if (!common.IsDone()) continue;
+                if (!common.IsDone() || common.Shape().IsNull()) {
+                    ++m.interferenceLimits.uncheckedPairs;
+                    continue;
+                }
                 GProp_GProps props;
                 BRepGProp::VolumeProperties(common.Shape(), props);
+                if (!std::isfinite(props.Mass()) || props.Mass() < -1e-6) {
+                    ++m.interferenceLimits.uncheckedPairs;
+                    continue;
+                }
                 if (props.Mass() < 1e-6) continue;   // only touching
                 const gp_Pnt c = props.CentreOfMass();
                 m.interferences.push_back({i, j, props.Mass(), {c.X(), c.Y(), c.Z()}});
                 m.overlaps.push_back(common.Shape());
             } catch (const Standard_Failure&) {
-                // a pair OCCT cannot intersect is left out rather than failing the check
+                ++m.interferenceLimits.uncheckedPairs;
             }
         }
+    m.interferenceRevision = m.revision;
     return m.interferences;
+}
+
+InterferenceCoverage Model::InterferenceLimits() const {
+    Interferences();
+    return myImpl->interferenceLimits;
 }
 
 ObjectId Model::FeatureAt(Vec3 point, const doc::Document& doc, std::size_t beforeIndex) const {

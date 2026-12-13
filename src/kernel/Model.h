@@ -60,6 +60,12 @@ struct Interference {
     Vec3        centre;                  ///< its centre, mm
 };
 
+/// Limits of the latest material-intersection test.
+struct InterferenceCoverage {
+    std::size_t uncheckedPairs = 0;  ///< overlapping bounds but no reliable solid test
+    bool cosmeticThreads = false;    ///< the displayed model includes uncut threaded faces
+};
+
 /// Mesh quality for STL and 3MF export.
 struct MeshQuality {
     double chordal = 0.02;   ///< max distance between mesh and surface, mm
@@ -138,6 +144,7 @@ public:
     /// Every pair of bodies that share material (touching does not count).
     /// Computed on demand and kept until the geometry changes.
     const std::vector<Interference>& Interferences() const;
+    InterferenceCoverage InterferenceLimits() const;
 
     /// The operation (before feature number `beforeIndex`) whose added or
     /// cut material has its surface at `point`: what a click on the model

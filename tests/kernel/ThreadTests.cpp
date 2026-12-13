@@ -39,10 +39,13 @@ TEST_CASE("an external thread cuts a groove along the shaft") {
     model.Rebuild(d);
     REQUIRE(thread.status.state == FeatureState::Ok);
     const double shaft = kPi * 16 * 20;
-    // Groove: a 60° triangle 0.6134P deep, about 0.22 P² in section, 16 turns.
+    // Integrate r² over the pitch. A P/8 crest, a P/6 flat root, and two
+    // linear flanks give the first and second moments of the radial depth.
+    constexpr double h = 1.25 * 17 * 0.8660254037844386 / 24;
     const double cut = shaft - model.Volume();
-    CHECK(cut > 80);
-    CHECK(cut < 180);
+    const double expected = kPi * 20 * (8 * h * (7.0 / 8 + 1.0 / 6) / 2 -
+                                       h * h * (7.0 / 8 + 2.0 / 6) / 3);
+    CHECK(cut == doctest::Approx(expected).epsilon(0.005));
 
     thread.fullLength = false;
     thread.length.expression = "10";
@@ -50,6 +53,26 @@ TEST_CASE("an external thread cuts a groove along the shaft") {
     model.Rebuild(d);
     REQUIRE(thread.status.state == FeatureState::Ok);
     CHECK(shaft - model.Volume() == doctest::Approx(cut / 2).epsilon(0.15));
+}
+
+TEST_CASE("a legacy thread retains its sharp groove across save and open") {
+    doc::Document d;
+    auto& sk = AddSketch(d);
+    AddCircle(d, sk, {0, 0}, 4);
+    AddExtrude(d, sk.id, "20");
+    auto& thread = AddThread(d, 4, "1.25");
+    thread.legacyProfile = true;
+    const auto opened = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(opened);
+    const auto* old = opened->FindAs<doc::ThreadFeature>(thread.id);
+    REQUIRE(old);
+    CHECK(old->legacyProfile);
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(thread.status.state == FeatureState::Ok);
+    const double cut = kPi * 16 * 20 - model.Volume();
+    CHECK(cut > 80);
+    CHECK(cut < 180);
 }
 
 TEST_CASE("an internal thread cuts into the hole wall") {
@@ -73,6 +96,24 @@ TEST_CASE("an internal thread cuts into the hole wall") {
     CHECK(thread.site->nominal == 8);
     CHECK(doc::StandardSize(7.97) == 8);
     CHECK(doc::StandardSize(7) == 7);
+}
+
+TEST_CASE("a thread with no material at its requested size cannot succeed") {
+    for (bool external : {true, false}) {
+        CAPTURE(external);
+        doc::Document d;
+        auto& sk = AddSketch(d);
+        if (!external) AddRect(d, sk, {-10, -10}, {10, 10});
+        AddCircle(d, sk, {0, 0}, 4);
+        AddExtrude(d, sk.id, "5");
+        auto& thread = AddThread(d, 4, "1.25");
+        thread.size = external ? 12 : 6;
+        kernel::Model model;
+        model.Rebuild(d);
+        CHECK(thread.status.state == FeatureState::Error);
+        const double area = external ? 16 * kPi : 400 - 16 * kPi;
+        CHECK(model.Volume() == doctest::Approx(area * 5));
+    }
 }
 
 TEST_CASE("a thread without a cylinder reports it") {
@@ -144,6 +185,7 @@ TEST_CASE("a chosen standard size wins over the shaft, a cosmetic thread cuts no
         kernel::Model model;
         model.Rebuild(d);
         REQUIRE(thread.status.state == FeatureState::Ok);
+        CHECK(model.InterferenceLimits().cosmeticThreads == cosmetic);
         return model.Volume();
     };
     const double m8 = threaded(4, 0, false);
@@ -162,6 +204,7 @@ TEST_CASE("a chosen standard size wins over the shaft, a cosmetic thread cuts no
     const auto* t = dynamic_cast<const doc::ThreadFeature*>(loaded->Features()[2].get());
     REQUIRE(t);
     CHECK(t->size == 8);
+    CHECK_FALSE(t->legacyProfile);
     CHECK(t->cosmetic);
     CHECK(doc::StandardSizes().size() == 22);
 }

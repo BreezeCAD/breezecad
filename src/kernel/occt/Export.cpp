@@ -33,6 +33,26 @@
 namespace bz::kernel {
 namespace {
 
+/// Preserve component names through XML attribute decoding and whitespace normalisation.
+std::string XmlAttribute(std::string_view value) {
+    std::string out;
+    for (char c : value) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\t': out += "&#9;"; break;
+            case '\n': out += "&#10;"; break;
+            case '\r': out += "&#13;"; break;
+            default:
+                if (static_cast<unsigned char>(c) >= 0x20) out += c;
+                else out += "\xEF\xBF\xBD";   // forbidden XML 1.0 control character
+        }
+    }
+    return out;
+}
+
 struct Triangle {
     std::array<Vec3, 3> v;
 };
@@ -184,7 +204,7 @@ Status Model::Export3mf(const std::filesystem::path& path, MeshQuality quality) 
         for (const Triangle& t : triangles)
             tris += std::format("<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n", vertexIndex(t.v[0]),
                                 vertexIndex(t.v[1]), vertexIndex(t.v[2]));
-        model += std::format("<object id=\"{}\" name=\"{}\" type=\"model\"><mesh><vertices>\n", objectId, body.name);
+        model += std::format("<object id=\"{}\" name=\"{}\" type=\"model\"><mesh><vertices>\n", objectId, XmlAttribute(body.name));
         for (const Vec3& v : vertices) model += std::format("<vertex x=\"{:.6f}\" y=\"{:.6f}\" z=\"{:.6f}\"/>\n", v.x, v.y, v.z);
         model += "</vertices><triangles>\n" + tris + "</triangles></mesh></object>\n";
         build += std::format("<item objectid=\"{}\"/>\n", objectId);

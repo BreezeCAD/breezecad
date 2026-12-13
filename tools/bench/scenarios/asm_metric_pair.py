@@ -15,8 +15,18 @@ def make_thread(b, folder, name, female, left=False, pitch="1.25"):
     result = b.run("feature.thread", axis_point=[0, 0, 0], diameter=diameters[-1],
                    pitch=pitch, left_handed=left, cosmetic=False)
     check(result["thread"]["external"] == (not female), f"wrong surface: {result}")
+    check(result["state"] == "ok", f"failed thread: {result}")
+    fields = b.run("part.feature", id=result["id"])["fields"]
+    check(fields.get("profile") == "metric60", "new thread retained a legacy V groove")
+    check(fields["leftHanded"] == left and result["thread"]["pitch_mm"] == float(pitch),
+          "thread hand or pitch changed")
     path = str(folder / (name + ".bzc"))
     b.run("doc.save", path=path)
+    b.run("doc.close", discard_changes=True)
+    b.run("app.open", path=path)
+    b.settle()
+    restored = b.run("part.feature", id=result["id"])["fields"]
+    check(restored["profile"] == "metric60" and restored["leftHanded"] == left, "saved profile changed")
     b.run("doc.close", discard_changes=True)
     return path
 
@@ -37,7 +47,10 @@ def run(new):
 
             if name == "nut":
                 check(overlap() < 1e-4, "matched threads interfere")
-                b.run("assembly.move", component=cid, rotate={"axis": [0, 0, 1], "angle": 90}, to=[0, 0, 1.25/4])
+                pose = b.run("assembly.move", component=cid, rotate={"axis": [0, 0, 1], "angle": 90},
+                             to=[0, 0, 1.25 / 4])["placement"]
+                check(abs(pose["origin"][2] - 1.25 / 4) < 1e-7 and abs(pose["x_axis"][1] - 1) < 1e-7,
+                      f"move did not apply translation and rotation: {pose}")
                 check(overlap() < 1e-4, "quarter turn plus quarter pitch interferes")
                 b.run("assembly.move", component=cid, to=[0, 0, 0])
                 check(overlap() > 1, "wrong phase went undetected")

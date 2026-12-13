@@ -682,6 +682,43 @@ std::optional<Frame> PlaneOf(ObjectId id, const doc::Document& doc) {
     return std::nullopt;
 }
 
+struct ExtrusionStop {
+    std::optional<Frame> plane;
+    std::optional<TopoDS_Face> curvedFace;
+};
+
+Expected<ExtrusionStop> ResolveExtrusionStop(doc::ExtrudeFeature& feature,
+                                           const doc::Document& doc, const std::vector<Body>& bodies) {
+    if (feature.extent != doc::ExtentType::ToPlane) return ExtrusionStop{};
+    if (feature.toContext) return ExtrusionStop{feature.toContext->plane, {}};
+    if (feature.toPlane) return ExtrusionStop{PlaneOf(feature.toPlane, doc), {}};
+    if (!feature.toFace.IsSet()) return ExtrusionStop{};
+
+    // Legacy files have no body id. Only a single matching owner can be
+    // carried forward. An explicit owner must never fall back to a neighbour.
+    const Body* owner = nullptr;
+    ExtrusionStop stop;
+    for (const Body& body : bodies) {
+        if (feature.toFaceBody && body.id != feature.toFaceBody) continue;
+        ExtrusionStop match;
+        if (feature.toFace.curved)
+            match.curvedFace = occt::ResolveAnyFace(body.shape, feature.toFace, true);
+        else
+            match.plane = occt::ResolvePlaneFrame(body.shape, feature.toFace);
+        if (!match.plane && !match.curvedFace) continue;
+        if (owner || !body.id)
+            return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+        owner = &body;
+        stop = std::move(match);
+    }
+    if (!owner) return Error{N_("Грань «до» не найдена: выберите её заново")};
+    // One import operation can own several bodies, even if only one matched.
+    if (std::ranges::count(bodies, owner->id, &Body::id) != 1)
+        return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+    feature.toFaceBody = owner->id;
+    return stop;
+}
+
 /// Points picked for a plane or an axis, moved to where they are now: work
 /// points where they were placed, vertices found again by an edge ending
 /// there. False (with `error`) when a work point is missing or not placed.
@@ -1628,20 +1665,10 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
             } else if (auto* ex = extrusion) {
                 ApplySketchSolid(*ex, impl, bodies, ex->status, doc,
                                  [&](const std::vector<TopoDS_Face>& faces, const doc::SketchFeature&, const Frame& frame) {
-                                     std::optional<Frame> target;
-                                     std::optional<TopoDS_Face> until;
-                                     if (ex->extent == doc::ExtentType::ToPlane) {
-                                         if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
-                                         else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
-                                         else if (ex->toFace.IsSet() && ex->toFace.curved) {
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
-                                                 until = occt::ResolveAnyFace(it->shape, ex->toFace);
-                                             if (!until) return Expected<TopoDS_Shape>(Error{"Грань «до» не найдена: выберите её заново"});
-                                         } else if (ex->toFace.IsSet())
-                                             for (auto it = bodies.rbegin(); it != bodies.rend() && !target; ++it)
-                                                 target = occt::ResolvePlaneFrame(it->shape, ex->toFace);
-                                     }
-                                     auto tool = occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame), target, until);
+                                     const auto stop = ResolveExtrusionStop(*ex, doc, bodies);
+                                     if (!stop) return Expected<TopoDS_Shape>(stop.GetError());
+                                     auto tool = occt::MakeExtrusion(faces, *ex, frame, ThroughAllLength(bodies, frame),
+                                                                     stop->plane, stop->curvedFace);
                                      if (tool && ex->UsesComputedDepth())
                                          ex->computedDepth = MeasureExtrusionDepth(*ex, *tool, bodies, frame);
                                      return tool;

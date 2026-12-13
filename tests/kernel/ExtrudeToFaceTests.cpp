@@ -1,4 +1,5 @@
 #include "../Fixtures.h"
+#include "document/BzcFile.h"
 #include "kernel/Model.h"
 
 #include <doctest.h>
@@ -122,6 +123,63 @@ TEST_CASE("extrude up to a cone, a torus and a sphere picked on the seam") {
         }
         CHECK(built[0] == doctest::Approx(built[1]));   // the same post wherever the face was picked
     }
+}
+
+TEST_CASE("extrude to face migrates only a unique legacy owner and retains its identity") {
+    doc::Document d;
+    auto& supportSketch = AddSketch(d);
+    AddRect(d, supportSketch, {20, 0}, {30, 10});
+    auto& support = AddExtrude(d, supportSketch.id, "13", BooleanOp::NewBody);
+    auto& otherSketch = AddSketch(d);
+    AddRect(d, otherSketch, {-30, 0}, {-20, 10});
+    auto& other = AddExtrude(d, otherSketch.id, "20", BooleanOp::NewBody);
+    auto& profile = AddSketch(d);
+    AddRect(d, profile, {0, 0}, {10, 10});
+    auto& post = AddExtrude(d, profile.id, "1", BooleanOp::NewBody);
+    post.extent = doc::ExtentType::ToPlane;
+    post.toFace = {.normal = {0, 0, 1}, .point = {25, 5, 13}};
+
+    SUBCASE("two possible owners cannot be chosen by iteration order") {
+        kernel::Model model;
+        model.Rebuild(d);
+        CHECK(post.status.state == FeatureState::Error);
+        CHECK_FALSE(post.toFaceBody);
+        CHECK(model.Volume() == doctest::Approx(3300));
+        return;
+    }
+    SUBCASE("old file with a single owner") {
+        other.suppressed = true;
+    }
+    SUBCASE("explicit owner before a taller body") { post.toFaceBody = support.id; }
+    SUBCASE("explicit owner after a taller body") {
+        d.Move(support.id, static_cast<std::size_t>(d.IndexOf(other.id)));
+        post.toFaceBody = support.id;
+    }
+    const double otherVolume = other.suppressed ? 0 : 2000;
+    auto opened = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(opened);
+    kernel::Model model;
+    model.Rebuild(*opened);
+    const auto* built = opened->FindAs<doc::ExtrudeFeature>(post.id);
+    REQUIRE(built);
+    REQUIRE(built->status.state == FeatureState::Ok);
+    CHECK(built->toFaceBody == support.id);
+    REQUIRE(built->computedDepth);
+    CHECK(*built->computedDepth == doctest::Approx(13));
+    CHECK(model.Volume() == doctest::Approx(2600 + otherVolume));
+
+    auto restored = doc::DocumentFromJson(doc::DocumentToJson(*opened));
+    REQUIRE(restored);
+    auto* removed = restored->FindAs<doc::ExtrudeFeature>(support.id);
+    REQUIRE(removed);
+    removed->suppressed = true;
+    kernel::Model after;
+    after.Rebuild(*restored);
+    const auto* failed = restored->FindAs<doc::ExtrudeFeature>(post.id);
+    REQUIRE(failed);
+    CHECK(failed->toFaceBody == support.id);
+    CHECK(failed->status.state == FeatureState::Error);
+    CHECK(after.Volume() == doctest::Approx(otherVolume));
 }
 
 TEST_SUITE_END();

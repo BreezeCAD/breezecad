@@ -46,13 +46,16 @@ public:
     bool UsesComputedDepth() const { return extent == ExtentType::ThroughAll || extent == ExtentType::ToPlane; }
 
     ObjectId      toPlane;   ///< ToPlane: an origin plane or a work plane
-    FaceReference toFace;    ///< ToPlane: a flat face of the body (when `toPlane` is not set)
+    FaceReference toFace;    ///< ToPlane: a face of a body in this part
+    ObjectId      toFaceBody; ///< operation that created that body; absent in legacy files
     std::optional<ContextPlane> toContext;   ///< ToPlane: a face of another part of an assembly (first when set)
 
     std::string_view Type() const override { return kType; }
     std::vector<ObjectId> Dependencies() const override {
         std::vector<ObjectId> out{sketch};
-        if (extent == ExtentType::ToPlane && toPlane) out.push_back(toPlane);
+        if (extent != ExtentType::ToPlane || toContext) return out;
+        if (toPlane) out.push_back(toPlane);
+        else if (toFace.IsSet() && toFaceBody) out.push_back(toFaceBody);
         return out;
     }
     void CollectParameters(std::vector<Parameter*>& out) override;

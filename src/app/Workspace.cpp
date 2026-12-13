@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <map>
 #include <optional>
 
 namespace bz::app {
@@ -40,6 +41,72 @@ std::string NothingToExport(const Session& session, ExportFormat format) {
     if (session.drawing) return N_("Чертёж выводится в PDF или DXF");
     if (!session.model.Bodies().empty()) return {};
     return session.assembly ? "В сборке ещё нет компонентов для экспорта" : "В детали ещё нет тел для экспорта";
+}
+
+/// Rebuild in isolation. The displayed model and its mass stay cosmetic.
+Status PrepareThreadedPart(const doc::Document& source, std::optional<kernel::LoadedPart>& real) {
+    bool needsCut = false;
+    for (std::size_t i = 0; i < source.EndMarker(); ++i) {
+        const auto* t = dynamic_cast<const doc::ThreadFeature*>(source.Features()[i].get());
+        if (!t || t->suppressed) continue;
+        if (t->status.state == doc::FeatureState::Error)
+            return Error{Trf("{}: резьба для файла не построилась — {}", t->name, Tr(t->status.message))};
+        needsCut |= t->cosmetic;
+    }
+    if (!needsCut) return Status::Ok();
+
+    real.emplace(kernel::LoadedPart{source.Clone(), kernel::Model{}});
+    auto& copy = real->doc;
+    for (const auto& f : copy.Features())
+        if (auto* t = dynamic_cast<doc::ThreadFeature*>(f.get())) t->cosmetic = false;
+    copy.MarkChanged(0);
+    real->model.Rebuild(copy);
+    for (std::size_t i = 0; i < copy.EndMarker(); ++i) {
+        const auto& f = copy.Features()[i];
+        if (f->suppressed) continue;
+        if (f->status.state == doc::FeatureState::Error)
+            return Error{Trf("Не удалось перестроить «{}» для экспорта: {}", f->name, Tr(f->status.message))};
+    }
+    return Status::Ok();
+}
+
+/// Copy each unique threaded part once. Reuse the normal assembly placement
+/// path so repeated instances retain their own names, positions and rotations.
+Status PrepareExportModel(const Session& session, std::optional<kernel::Model>& output) {
+    if (!session.assembly) {
+        std::optional<kernel::LoadedPart> part;
+        if (const Status s = PrepareThreadedPart(session.doc, part); !s) return s;
+        if (part) output.emplace(std::move(part->model));
+        return Status::Ok();
+    }
+    const auto& state = *session.assembly;
+    std::map<const doc::Document*, std::optional<kernel::LoadedPart>> parts;
+    kernel::AssemblyModel placed;
+    bool changed = false;
+    for (const auto& c : state.assembly.components) {
+        if (!c.visible) continue;
+        const auto* part = state.geometry.PartOf(c.id);
+        const auto* model = state.geometry.PartModelOf(c.id);
+        if (!part || !model)
+            return Error{Trf("Компонент «{}» недоступен для экспорта", c.name)};
+        auto [it, first] = parts.try_emplace(part);
+        if (first) {
+            if (const Status s = PrepareThreadedPart(*part, it->second); !s)
+                return Error{Trf("Компонент «{}»: {}", c.name, s.GetError().message)};
+        }
+        if (const auto& cut = it->second) {
+            part = &cut->doc;
+            model = &cut->model;
+            changed = true;
+        }
+        placed.UsePartInMemory(assembly::ResolvePartPath(session.path, c.path), part, model);
+    }
+    if (!changed) return Status::Ok();
+    auto copy = state.assembly;
+    std::erase_if(copy.components, [](const auto& c) { return !c.visible; });
+    placed.ShowIn(output.emplace());
+    placed.Update(copy, session.path);
+    return Status::Ok();
 }
 
 /// The font of the PDF's texts: the interface's, with Cyrillic; read once.
@@ -371,21 +438,11 @@ bool Workspace::ExportTo(Session& session, ExportFormat format, const std::files
     } busy;
 #endif
     session.RebuildNow();   // a rebuild may still be under way in slices
-    // Cosmetic threads are only drawn in the model; a file gets them cut.
     std::optional<kernel::Model> real;
-    if (std::ranges::any_of(session.doc.Features(), [](const auto& f) {
-            const auto* t = dynamic_cast<const doc::ThreadFeature*>(f.get());
-            return t && t->cosmetic && !t->suppressed;
-        })) {
-        doc::Document copy = session.doc.Clone();
-        for (const auto& f : copy.Features())
-            if (auto* t = dynamic_cast<doc::ThreadFeature*>(f.get())) t->cosmetic = false;
-        copy.MarkChanged(0);
-        real.emplace();
-        real->Rebuild(copy);
-        for (const auto& f : copy.Features())
-            if (f->status.state == doc::FeatureState::Error && dynamic_cast<const doc::ThreadFeature*>(f.get()))
-                notes.Error(Trf("{}: резьба для файла не построилась — {}", f->name, Tr(f->status.message)));
+    if (const Status prepared = PrepareExportModel(session, real); !prepared) {
+        if (error) *error = prepared.GetError().message;
+        notes.Error(prepared.GetError().message);
+        return false;
     }
     const kernel::Model& model = real ? *real : session.model;
     const Status status = format == ExportFormat::Step ? model.ExportStep(target)

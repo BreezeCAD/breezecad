@@ -36,7 +36,7 @@ namespace {
 /// Preserve component names through XML attribute decoding and whitespace normalisation.
 std::string XmlAttribute(std::string_view value) {
     std::string out;
-    for (unsigned char c : value) {
+    for (char c : value) {
         switch (c) {
             case '&': out += "&amp;"; break;
             case '<': out += "&lt;"; break;
@@ -46,7 +46,7 @@ std::string XmlAttribute(std::string_view value) {
             case '\n': out += "&#10;"; break;
             case '\r': out += "&#13;"; break;
             default:
-                if (c >= 0x20) out += static_cast<char>(c);
+                if (static_cast<unsigned char>(c) >= 0x20) out += c;
                 else out += "\xEF\xBF\xBD";   // forbidden XML 1.0 control character
         }
     }

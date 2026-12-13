@@ -1725,10 +1725,10 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                     // where that axis is now.
                                     if (occt::FollowAxes(body, *hole, previousPlane) > 0)
                                         return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
-                                    const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
-                                    if (!tools) return tools.GetError();
-                                    impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
-                                    return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
+                                    const auto drilled = occt::DrillHoles(body, *hole);
+                                    if (!drilled) return drilled.GetError();
+                                    impl.tools[hole->id] = {drilled->tool, doc::BooleanOp::Cut, {}};
+                                    return drilled->body;
                                 });
             } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
                 if (shell->thickness.HasError()) {

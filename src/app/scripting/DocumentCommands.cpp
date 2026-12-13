@@ -100,17 +100,23 @@ Json Save(AppContext& app, const Json& args) {
     return DescribeSession(s, app.workspace.ActiveIndex(), true);
 }
 
+// Keep the geometry and drawing entries in ExportFormat order. BZP is a project archive.
+const std::vector<std::string> kFormats = {"step", "stl", "3mf", "pdf", "dxf", "bzp"};
+
 Json Export(AppContext& app, const Json& args) {
     Session&                    s    = Active(app);
     const std::filesystem::path file = AbsolutePath(args, "path");
     std::string                 ext  = ToUtf8(file.extension());
     for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    static const std::vector<std::string> kFormats = {"step", "stl", "3mf", "bzp", "pdf"};
-    const std::size_t byExtension = ext == ".stl" ? 1 : ext == ".3mf" ? 2 : ext == ".bzp" ? 3 : ext == ".pdf" ? 4 : 0;
-    const std::size_t chosen      = Choice(args, "format", kFormats, byExtension);
+    std::size_t byExtension = 0;
+    if (!Has(args, "format") && !ext.empty() && ext != ".stp") {
+        while (byExtension < kFormats.size() && ext != "." + kFormats[byExtension]) ++byExtension;
+        if (byExtension == kFormats.size()) Fail(std::format("Неизвестное расширение «{}»: укажите формат экспорта", ext));
+    }
+    const auto chosen = Choice(args, "format", kFormats, byExtension);
     std::error_code   ec;
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-    if (chosen == 3) {   // the assembly with all its parts in one file, as «Экспорт проекта»
+    if (kFormats[chosen] == "bzp") {   // the assembly with all its parts in one file, as «Экспорт проекта»
         if (!s.assembly) Fail("Проект .bzp — только для сборки");
         app.ops.Commit(app, s);
         if (s.path.empty()) Fail("Сборка ещё ни разу не сохранялась — сначала doc.save с path");
@@ -125,7 +131,7 @@ Json Export(AppContext& app, const Json& args) {
         if (!r->missing.empty()) out["missing"] = r->missing;
         return out;
     }
-    const auto format = chosen == 4 ? ExportFormat::Pdf : static_cast<ExportFormat>(chosen);   // 4: a drawing's sheets
+    const auto format = static_cast<ExportFormat>(chosen);
     std::string error;
     if (!app.workspace.ExportTo(s, format, file, app.notes, &error)) Fail(error);
     return {{"path", ToUtf8(file)}, {"format", kFormats[chosen]},
@@ -166,9 +172,9 @@ void AddDocumentCommands(Commands& out) {
                    true, &OpenProjectCommand});
     out.push_back({"doc.export",
                    "Экспортирует тела активного документа в STEP, STL или 3MF; сборку — ещё и проектом .bzp (сборка со всеми "
-                   "деталями в одном файле, несохранённое сохраняется); чертёж — в PDF (лист — страница, в натуральную величину).",
+                   "деталями в одном файле, несохранённое сохраняется); чертёж — в PDF (лист — страница, в натуральную величину) или DXF.",
                    Schema({{"path", StringArg("Полный путь файла; папка создаётся при нужде.")},
-                           {"format", EnumArg("Формат; не задан — по расширению path.", {"step", "stl", "3mf", "bzp", "pdf"})}},
+                           {"format", EnumArg("Формат; не задан — по расширению path.", kFormats)}},
                           {"path"}),
                    true, &Export});   // "changes": it brings the geometry up to date, not while the user edits
     out.push_back({"doc.undo", "Отменяет последний шаг активного документа (как Ctrl+Z). Ответ: undone — что отменено, next_undo — что отменится следующим.", Schema(), true,

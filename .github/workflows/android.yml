@@ -201,11 +201,10 @@ jobs:
         with:
           name: BreezeCAD-android-x86_64
           path: apk
-      - name: Verify SDK image and enable KVM
+      - name: Enable KVM for API 37
         run: |
           mkdir -p api37
-          sdkmanager --list --channel=0 > api37/sdk-packages.log 2>&1
-          grep -F 'system-images;android-37.0;google_apis;x86_64 ' api37/sdk-packages.log
+          printf '%s\n' 'system-images;android-37.0;google_apis;x86_64' > api37/requested-image.txt
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm

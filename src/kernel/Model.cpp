@@ -567,6 +567,23 @@ void ApplyThread(doc::ThreadFeature& thread, Model::Impl& impl, std::vector<Body
     thread.status = {FeatureState::Ok, {}};
 }
 
+/// Counts solid tools, not pattern positions: one source may contain several solids.
+doc::FeatureStatus CopyStatus(std::size_t looseAdds, std::size_t addCount, std::size_t skippedCuts, std::size_t cutCount,
+                              const std::string& lastBodyName) {
+    if (looseAdds > 0) {
+        if (skippedCuts > 0)
+            return {FeatureState::Warning, std::format("Отдельных добавленных кусков: {}. Пропущено частей выреза: {} из {}", looseAdds,
+                                                       skippedCuts, cutCount)};
+        return {FeatureState::Warning,
+                std::format("Копий не касается тела: {} — добавлены к «{}» отдельными кусками", looseAdds, lastBodyName)};
+    }
+    if (skippedCuts == 0) return {FeatureState::Ok, {}};
+    if (addCount == 0 && skippedCuts == cutCount)
+        return {FeatureState::Warning, "Ни одна копия выреза не задела тело — ничего не изменилось"};
+    return {FeatureState::Warning, std::format("Пропущено частей выреза: {} из {} — пересечение с телом не подтверждено", skippedCuts,
+                                               cutCount)};
+}
+
 /// Patterns and mirrors: the tools of the source operations, moved by each
 /// of `placements`, joined to or cut from the bodies they reach.
 void ApplyCopies(const doc::CopyFeature& f, const std::vector<gp_Trsf>& placements, Model::Impl& impl,
@@ -644,13 +661,7 @@ void ApplyCopies(const doc::CopyFeature& f, const std::vector<gp_Trsf>& placemen
             }
             bodies[i].shape = *result;
         }
-    if (loose > 0)
-        status = {FeatureState::Warning, std::format("Копий не касается тела: {} — добавлены к «{}» отдельными кусками", loose,
-                                                     bodies.back().name)};
-    else if (missed > 0 && missed == cuts.size())
-        status = {FeatureState::Warning, "Ни одна копия выреза не задела тело — ничего не изменилось"};
-    else
-        status = {FeatureState::Ok, {}};
+    status = CopyStatus(loose, joins.size(), missed, cuts.size(), bodies.back().name);
 }
 
 /// Placements of a pattern's copies.

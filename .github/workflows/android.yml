@@ -238,7 +238,9 @@ jobs:
           test "$sdk" = 37
           test "$abi" = x86_64
           adb shell grep MemTotal /proc/meminfo
-          adb install "$apk"
+          df -h . "$ANDROID_HOME"
+          adb shell df -h /data
+          adb install --no-incremental "$apk"
           adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
           adb shell dumpsys package "$package" | grep -E 'primaryCpuAbi=|versionCode=|versionName='
           adb logcat -c
@@ -281,6 +283,7 @@ jobs:
         with:
           api-level: '37.0'
           ram-size: 4096M
+          disk-size: 8192M
           arch: x86_64
           target: google_apis
           disable-animations: true

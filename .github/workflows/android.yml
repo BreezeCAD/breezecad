@@ -204,7 +204,7 @@ jobs:
       - name: Enable KVM for API 37
         run: |
           mkdir -p api37
-          printf '%s\n' 'system-images;android-37.0;google_apis;x86_64' > api37/requested-image.txt
+          printf '%s\n' 'system-images;android-37.2;google_apis_ps16k;x86_64' > api37/requested-image.txt
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -281,13 +281,13 @@ jobs:
       - name: Start and resume BreezeCAD
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: '37.0'
+          api-level: '37.2'
           ram-size: 4096M
           disk-size: 8192M
           arch: x86_64
-          target: google_apis
+          target: google_apis_ps16k
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot
           script: bash -o pipefail -c 'bash api37-smoke.sh 2>&1 | tee api37/smoke.log'
       - uses: actions/upload-artifact@v4
         if: always()

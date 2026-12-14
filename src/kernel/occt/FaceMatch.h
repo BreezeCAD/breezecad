@@ -25,6 +25,10 @@ std::optional<TopoDS_Face> ResolveFace(const TopoDS_Shape& body, const doc::Face
 /// is not found.
 std::optional<Frame> ResolvePlaneFrame(const TopoDS_Shape& body, const doc::FaceReference& ref);
 
+/// Migration without a body ID requires a face at the saved point.
+std::optional<TopoDS_Face> ResolveFaceAtPoint(const TopoDS_Shape& body, const doc::FaceReference& ref, bool& ambiguous);
+Frame PlaneFrameOnFace(const TopoDS_Face& face, const doc::FaceReference& ref);
+
 /// Any face of `body` (curved too) the reference points at: the one nearest
 /// its point whose normal there does not turn away from the stored one.
 std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::FaceReference& ref, bool curvedOnly = false);

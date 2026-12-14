@@ -722,10 +722,19 @@ Expected<ExtrusionStop> ResolveExtrusionStop(doc::ExtrudeFeature& feature,
     for (const Body& body : bodies) {
         if (feature.toFaceBody && body.id != feature.toFaceBody) continue;
         ExtrusionStop match;
-        if (feature.toFace.curved)
+        if (!feature.toFaceBody) {
+            bool ambiguous = false;
+            const auto face = occt::ResolveFaceAtPoint(body.shape, feature.toFace, ambiguous);
+            if (ambiguous)
+                return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};
+            if (!face) continue;
+            if (feature.toFace.curved) match.curvedFace = *face;
+            else match.plane = occt::PlaneFrameOnFace(*face, feature.toFace);
+        } else if (feature.toFace.curved) {
             match.curvedFace = occt::ResolveAnyFace(body.shape, feature.toFace, true);
-        else
+        } else {
             match.plane = occt::ResolvePlaneFrame(body.shape, feature.toFace);
+        }
         if (!match.plane && !match.curvedFace) continue;
         if (owner || !body.id)
             return Error{N_("Тело для грани «до» неоднозначно: выберите другую грань или плоскость")};

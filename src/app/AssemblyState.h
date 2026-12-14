@@ -136,6 +136,7 @@ public:
 
     /// Remembers the assembly as it is, before a change (one undo step).
     void Checkpoint(std::string label);
+    void ToggleComponentVisibility(ObjectId id);
     bool Undo();
     /// A part edited in place (or changed by the change dialog) as one step:
     /// the assembly and the part as they were before it. Undo brings both back

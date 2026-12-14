@@ -73,6 +73,12 @@ void RegisterActions(AppContext& app) {
     a.Add({"assembly.ground", N_("Закрепить"), "ui-lock", 0, N_("Закрепить или освободить выбранный компонент"),
            [&app] { return InAssembly(app) && app.Doc()->assembly->assembly.FindComponent(app.Doc()->assembly->selected); },
            [&app] { ToggleGrounded(app); }});
+    a.Add({"assembly.visibility", N_("Скрыть или показать компонент"), "ui-eye", ImGuiMod_Alt | ImGuiKey_V, {},
+           [&app] { return InAssembly(app) && app.Doc()->assembly->assembly.FindComponent(app.Doc()->assembly->selected); },
+           [&app] {
+               AssemblyState& state = *app.Doc()->assembly;
+               state.ToggleComponentVisibility(state.selected);
+           }});
     a.Add({"assembly.pattern", N_("Массив"), "pattern-rect", 0,
            N_("Повторить выбранный компонент (с шайбами и гайками) во все такие же отверстия, рядами или по кругу"),
            [&app] { return CanPattern(app); }, [&app] { StartPattern(app); }});

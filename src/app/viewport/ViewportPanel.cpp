@@ -94,11 +94,12 @@ void ContextMenu(AppContext& app, Session& session) {
     ui::Ui& ui = app.ui;
     ui::MenuStyle style(ui);   // before Begin: must outlive the End call
     if (!ImGui::BeginPopup("##viewport-menu")) return;
-    const auto item = [&](const char* id) {
+    const auto item = [&](const char* id, const char* label = nullptr, const char* icon = nullptr) {
         const Action* a = app.actions.Find(id);
         if (!a) return;   // a command a build does not have: no row, never a crash
         const std::string sc = ActionRegistry::ChordText(a->chord);
-        if (ui::MenuItem(ui, a->Label(), sc.empty() ? nullptr : sc.c_str(), a->icon, false, a->IsEnabled())) {
+        if (ui::MenuItem(ui, label ? label : a->Label(), sc.empty() ? nullptr : sc.c_str(),
+                         icon ? std::string_view(icon) : a->icon, false, a->IsEnabled())) {
             const std::string action = id;
             app.Later([&app, action] { app.actions.Run(action); });
         }
@@ -127,6 +128,7 @@ void ContextMenu(AppContext& app, Session& session) {
             if (ui::MenuItem(ui, Tr("Открыть в папке"), nullptr, "ui-folder") && !platform::ShowInFolder(file))
                 app.notes.Error(Tr("Не удалось открыть папку"));
             item("assembly.ground");
+            item("assembly.visibility", c->visible ? Tr("Скрыть") : Tr("Показать"), c->visible ? "ui-eye-off" : "ui-eye");
             ImGui::Separator();
         }
         item("assembly.place");

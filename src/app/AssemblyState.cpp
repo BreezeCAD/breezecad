@@ -108,6 +108,14 @@ void AssemblyState::Checkpoint(std::string label) {
     myAdaptStopped = false;
 }
 
+void AssemblyState::ToggleComponentVisibility(ObjectId id) {
+    auto* component = assembly.FindComponent(id);
+    if (!component) return;
+    Checkpoint(component->visible ? N_("Скрыть") : N_("Показать"));
+    component->visible = !component->visible;
+    assembly.Touch();
+}
+
 void AssemblyState::RememberPartBefore(const std::filesystem::path& file, std::string json) {
     // Only right after an action (its own following, frames later), never an
     // old step: undoing that must not take back what was done in the part since.

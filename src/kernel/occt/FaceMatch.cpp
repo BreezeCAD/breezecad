@@ -17,6 +17,7 @@
 #include <TopoDS.hxx>
 #include <gp_Pln.hxx>
 
+#include <algorithm>
 #include <cmath>
 
 namespace bz::kernel::occt {
@@ -29,6 +30,7 @@ constexpr double kSameDirection = 0.999;   // cos of the largest angle still cou
 // окно по размеру детали, а не абсолютом).
 constexpr double kPlaneWindowFraction = 1e-3;
 constexpr double kPlaneWindowMin = 1e-6;   // мм
+constexpr double kMigrationDistanceMax = 0.1;  // mm, accommodates picks on tessellated curved faces
 
 Vec3 ToVec(const gp_XYZ& v) { return {v.X(), v.Y(), v.Z()}; }
 
@@ -119,6 +121,34 @@ std::optional<TopoDS_Face> ResolveAnyFace(const TopoDS_Shape& body, const doc::F
     return best;
 }
 
+std::optional<TopoDS_Face> ResolveFaceAtPoint(const TopoDS_Shape& body, const doc::FaceReference& ref, bool& ambiguous) {
+    ambiguous = false;
+    if (!ref.IsSet()) return std::nullopt;
+    const TopoDS_Vertex probe = BRepBuilderAPI_MakeVertex(gp_Pnt(ref.point.x, ref.point.y, ref.point.z));
+    Bnd_Box bounds;
+    BRepBndLib::AddOptimal(body, bounds);
+    // Allow imperfect picks, but never migrate to a remote face on a large body.
+    const double tolerance = std::clamp(kPlaneWindowFraction * (bounds.IsVoid() ? 0.0 : std::sqrt(bounds.SquareExtent())),
+                                        kPlaneWindowMin, kMigrationDistanceMax);
+    const Vec3 savedNormal = ref.normal.Normalized();
+    std::optional<TopoDS_Face> match;
+    for (TopExp_Explorer e(body, TopAbs_FACE); e.More(); e.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(e.Current());
+        const auto planeNormal = PlanarNormal(face);
+        if (planeNormal.has_value() == ref.curved) continue;
+        BRepExtrema_DistShapeShape distance(probe, face);
+        if (!distance.IsDone() || distance.Value() > tolerance) continue;
+        const auto normal = planeNormal ? planeNormal : NormalAt(face, ref.point);
+        if (!normal || normal->Dot(savedNormal) < (ref.curved ? 0.3 : kSameDirection)) continue;
+        if (match) {
+            ambiguous = true;
+            return std::nullopt;
+        }
+        match = face;
+    }
+    return match;
+}
+
 std::optional<TopoDS_Face> ResolveFace(const TopoDS_Shape& body, const doc::FaceReference& ref, bool* ambiguous) {
     if (ambiguous) *ambiguous = false;
     if (!ref.IsSet()) return std::nullopt;
@@ -177,12 +207,16 @@ std::optional<TopoDS_Face> ResolveFace(const TopoDS_Shape& body, const doc::Face
 std::optional<Frame> ResolvePlaneFrame(const TopoDS_Shape& body, const doc::FaceReference& ref) {
     const std::optional<TopoDS_Face> face = ResolveFace(body, ref);
     if (!face) return std::nullopt;
+    return PlaneFrameOnFace(*face, ref);
+}
+
+Frame PlaneFrameOnFace(const TopoDS_Face& face, const doc::FaceReference& ref) {
     // The face's own normal, cleaned — not the one stored when it was picked:
     // that one carries the noise of the moment (-3.6e-12, -1, 0) for ever,
     // and every sketch and plane on it is tilted by it (stabilization plan,
     // stage 2).
-    const Vec3 n = CleanDirection(PlanarNormal(*face).value_or(ref.normal));
-    const Vec3 location = ToVec(BRepAdaptor_Surface(*face).Plane().Location().XYZ());
+    const Vec3 n = CleanDirection(PlanarNormal(face).value_or(ref.normal));
+    const Vec3 location = ToVec(BRepAdaptor_Surface(face).Plane().Location().XYZ());
     const Vec3 onFace = ref.point + n * (location - ref.point).Dot(n);
     return CleanFrame(doc::PlaneFrame({n, onFace}));
 }

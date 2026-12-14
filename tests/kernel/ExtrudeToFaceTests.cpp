@@ -139,12 +139,31 @@ TEST_CASE("extrude to face migrates only a unique legacy owner and retains its i
     post.extent = doc::ExtentType::ToPlane;
     post.toFace = {.normal = {0, 0, 1}, .point = {25, 5, 13}};
 
-    SUBCASE("two possible owners cannot be chosen by iteration order") {
+    SUBCASE("two distinct bodies with parallel faces use the stored point") {}
+    SUBCASE("reordering the two bodies does not change the legacy owner") {
+        d.Move(support.id, static_cast<std::size_t>(d.IndexOf(other.id)));
+    }
+    SUBCASE("the saved support is gone before migration") {
+        support.suppressed = true;
         kernel::Model model;
         model.Rebuild(d);
         CHECK(post.status.state == FeatureState::Error);
         CHECK_FALSE(post.toFaceBody);
-        CHECK(model.Volume() == doctest::Approx(3300));
+        CHECK(model.Volume() == doctest::Approx(2000));
+        return;
+    }
+    SUBCASE("two faces at the saved point cannot be chosen by iteration order") {
+        other.suppressed = true;
+        auto& duplicateSketch = AddSketch(d);
+        AddRect(d, duplicateSketch, {20, 0}, {30, 10});
+        auto& duplicate = AddExtrude(d, duplicateSketch.id, "13", BooleanOp::NewBody);
+        d.Move(duplicateSketch.id, static_cast<std::size_t>(d.IndexOf(profile.id)));
+        d.Move(duplicate.id, static_cast<std::size_t>(d.IndexOf(profile.id)));
+        kernel::Model model;
+        model.Rebuild(d);
+        CHECK(post.status.state == FeatureState::Error);
+        CHECK_FALSE(post.toFaceBody);
+        CHECK(model.Volume() == doctest::Approx(2600));
         return;
     }
     SUBCASE("old file with a single owner") {

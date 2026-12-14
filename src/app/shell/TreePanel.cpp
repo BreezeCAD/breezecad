@@ -758,13 +758,7 @@ void DrawAssemblyTree(AppContext& app, Session& session, float width) {
         }
         if (r.clicked) st.selected = id;
         if (r.eyeClicked)
-            app.Later([&st, id] {
-                if (assembly::Component* cc = st.assembly.FindComponent(id)) {
-                    st.Checkpoint(cc->visible ? N_("Скрыть") : N_("Показать"));
-                    cc->visible = !cc->visible;
-                    st.assembly.Touch();
-                }
-            });
+            app.Later([&st, id] { st.ToggleComponentVisibility(id); });
         if (r.doubleClicked && !picking && !r.eyeClicked) app.Later([&app, &session, id] { EditInPlace(app, session, id); });
         // The adaptivity mark: asks before it is unticked.
         const auto dropAdaptivity = [&app, &session, id] {
@@ -850,13 +844,7 @@ void DrawAssemblyTree(AppContext& app, Session& session, float width) {
                     app.Later([&app] { ToggleGrounded(app); });
                 if (comp.follower && ui::MenuItem(ui, Tr("Снять адаптивность"), nullptr, "ui-adaptive")) dropAdaptivity();
                 if (ui::MenuItem(ui, comp.visible ? Tr("Скрыть") : Tr("Показать"), nullptr, comp.visible ? "ui-eye-off" : "ui-eye"))
-                    app.Later([&st, id] {
-                        if (assembly::Component* cc = st.assembly.FindComponent(id)) {
-                            st.Checkpoint(cc->visible ? N_("Скрыть") : N_("Показать"));
-                            cc->visible = !cc->visible;
-                            st.assembly.Touch();
-                        }
-                    });
+                    app.Later([&st, id] { st.ToggleComponentVisibility(id); });
                 ImGui::Separator();
                 if (ui::MenuItem(ui, Tr("Удалить"), "Del", "ui-trash")) app.Later([&app, &session] { AssemblyDelete(app, session); });
                 ImGui::EndPopup();

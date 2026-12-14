@@ -153,8 +153,12 @@ TEST_CASE("extrude to face migrates only a unique legacy owner and retains its i
         return;
     }
     SUBCASE("two faces at the saved point cannot be chosen by iteration order") {
-        AddRect(d, otherSketch, {20, 0}, {30, 10});
-        other.distance.expression = "13";
+        other.suppressed = true;
+        auto& duplicateSketch = AddSketch(d);
+        AddRect(d, duplicateSketch, {20, 0}, {30, 10});
+        auto& duplicate = AddExtrude(d, duplicateSketch.id, "13", BooleanOp::NewBody);
+        d.Move(duplicateSketch.id, static_cast<std::size_t>(d.IndexOf(profile.id)));
+        d.Move(duplicate.id, static_cast<std::size_t>(d.IndexOf(profile.id)));
         kernel::Model model;
         model.Rebuild(d);
         CHECK(post.status.state == FeatureState::Error);

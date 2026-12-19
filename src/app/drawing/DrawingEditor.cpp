@@ -8,6 +8,8 @@
 #include "app/shell/Shell.h"
 #include "core/I18n.h"
 #include "core/PathText.h"
+#include "document/BzcFile.h"
+#include "document/DocumentTypes.h"
 #include "drawing/Dimension.h"
 #include "drawing/DrawingPdf.h"
 #include "drawing/DrawingView.h"
@@ -23,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <format>
 #include <functional>
@@ -387,13 +390,21 @@ void AddIsoView(AppContext& app) {
     app.notes.Info(Tr("Изометрия не помещается на лист: возьмите формат больше или освободите место"));
 }
 
+bool IsSpecificationAssembly(const std::filesystem::path& path) {
+    std::string ext = ToUtf8(path.extension());
+    std::ranges::transform(ext, ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (ext != ".bza") return false;
+    const auto type = doc::ReadDocumentType(path);
+    return type && *type == doc::kAssemblyType;
+}
+
 /// «Спецификация»: a sheet of the drawing's assembly (one picked if it has none).
 void AddSpecification(AppContext& app) {
     DrawingState* d = ActiveDrawing(app);
     if (!d) return;
     ObjectId model;
     for (const dw::ModelRef& m : d->drawing.models)
-        if (PathFromUtf8(m.path).extension() == ".bza") {
+        if (IsSpecificationAssembly(DrawingViews::ModelFile(*d, m.id))) {
             model = m.id;
             break;
         }
@@ -405,6 +416,10 @@ void AddSpecification(AppContext& app) {
         const std::filesystem::path folder = d->savedAt.empty() ? platform::DocumentsDir() : d->savedAt.parent_path();
         const auto file = platform::ShowOpenDialog(Tr("Сборка для спецификации"), {{Tr("Сборка BreezeCAD"), "*.bza"}}, folder);
         if (!file) return;
+        if (!IsSpecificationAssembly(*file)) {
+            app.notes.Error(Tr("Выберите файл сборки BreezeCAD (.bza)"));
+            return;
+        }
         const std::string path = ModelPath(*d, *file);
         d->Change(Tr("Модель чертежа"), [&](dw::Drawing& dr) {
             dw::ModelRef ref;

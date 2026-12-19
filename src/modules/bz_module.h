@@ -170,6 +170,12 @@ typedef struct BzHostApi {
      * BZ_EARGUMENT: invalid descriptor, null handler or conflicting name.
      * Commands are removed on init failure or module unload. */
     int32_t (*register_command)(const char* descriptor_json, BzCommandFn handler);
+    /* Publishes or replaces this module's single embedded Settings panel.
+     * Main thread, during a host callback. Same JSON/items and button events
+     * as show_panel. A number item (id, label, value) submits a numeric value.
+     * Changing selection or leaving Settings does not send a close event.
+     * The host removes the panel on unload. Check BZ_HAS before calling. */
+    int32_t (*show_settings_panel)(const char* panel_json);
 } BzHostApi;
 
 /* Is `field` of a table there? (A table from an older build is shorter.)

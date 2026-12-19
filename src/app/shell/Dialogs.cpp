@@ -807,10 +807,7 @@ void DrawOptimizationSettings(AppContext& app, float width, bool performance) {
     caption(Tr("Переходы к видам, «Показать всё», вход в эскиз. Без анимации камера переходит сразу."));
 }
 
-/// The "Модули" tab: install a package; the modules in a list that scrolls,
-/// one compact row each — a check box to switch it on and off, its name and
-/// version, "Удалить" for the ones the user installed; what it is and how it
-/// runs under it.
+/// Installed modules and the selected module’s settings.
 void DrawModuleSettings(AppContext& app, float width) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
@@ -844,64 +841,64 @@ void DrawModuleSettings(AppContext& app, float width) {
         caption(Tr("Модули не установлены."), c.textMuted);
         return;
     }
-    // Grows with the list up to a height, then scrolls.
-    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, ui.S(330)});
-    ImGui::BeginChild("##modules-list", {width, 0}, ImGuiChildFlags_AutoResizeY);
-    const float box = ImGui::GetFrameHeight();
-    const float indent = box + ImGui::GetStyle().ItemInnerSpacing.x;
+    const auto& installed = app.modules->Modules();
+    const modules::ModuleEntry* selected = app.modules->Find(app.shell.settingsModule);
+    if (!selected) {
+        selected = &installed.front();
+        app.shell.settingsModule = selected->manifest.id;
+    }
     using modules::ModuleState;
-    for (const modules::ModuleEntry& m : app.modules->Modules()) {
-        const std::string moduleId = m.manifest.id;   // the list may change: act after the frame
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float left = (width - spacing) / 3.0f;
+    const float height = std::clamp(ImGui::GetIO().DisplaySize.y * 0.46f, ui.S(160), ui.S(330));
+    if (ImGui::BeginChild("##modules-list", {left, height}, ImGuiChildFlags_Borders)) {
+        for (const modules::ModuleEntry& m : installed) {
+            const std::string& id = m.manifest.id;
+            ImGui::PushID(id.c_str());
+            bool on = m.state == ModuleState::Loaded;
+            ImGui::BeginDisabled(m.state == ModuleState::Unsupported);
+            if (ImGui::Checkbox("##on", &on)) {
+                selected = &m;
+                app.shell.settingsModule = id;
+                app.shell.moduleToRemove.clear();
+                app.Later([&app, id, on] {
+                    const bool done = on ? app.modules->TurnOn(id) : app.modules->TurnOff(id);
+                    if (!done && on) app.notes.Error(Tr("Модуль не запустился — причина в списке модулей"));
+                });
+            }
+            ImGui::EndDisabled();
+            if (m.state != ModuleState::Unsupported)
+                ui::ItemTooltip(ui, on ? Tr("Выключить модуль") : Tr("Включить модуль"));
+            ImGui::SameLine();
+            const float nameWidth = ImGui::GetContentRegionAvail().x;
+            if (nameWidth > 0.0f) {
+                // Keep untrusted manifest text out of the widget id.
+                const ImVec2 pos = ImGui::GetCursorScreenPos();
+                const float rowHeight = ImGui::GetFrameHeight();
+                if (ImGui::Selectable("##select", selected == &m, ImGuiSelectableFlags_None, {nameWidth, rowHeight})) {
+                    selected = &m;
+                    app.shell.settingsModule = id;
+                    app.shell.moduleToRemove.clear();
+                }
+                const ImVec4 clip{pos.x, pos.y, pos.x + nameWidth, pos.y + rowHeight};
+                ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                    {pos.x, pos.y + ImGui::GetStyle().FramePadding.y}, ui::ToU32(c.text), m.manifest.name.c_str(), nullptr, 0, &clip);
+                ui::ItemTooltip(ui, m.manifest.name.c_str());
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    if (ImGui::BeginChild("##module-details", {width - left - spacing, height}, ImGuiChildFlags_Borders)) {
+        const auto& m = *selected;
+        const std::string& moduleId = m.manifest.id;
         ImGui::PushID(moduleId.c_str());
-
-        // The row: [x] Name 1.0.0                                   Удалить
-        const float rowRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-        bool on = m.state == ModuleState::Loaded;
-        ImGui::BeginDisabled(m.state == ModuleState::Unsupported);   // nothing to switch: the computer lacks something
-        if (ImGui::Checkbox("##on", &on))
-            app.Later([&app, moduleId, on] {
-                const bool done = on ? app.modules->TurnOn(moduleId) : app.modules->TurnOff(moduleId);
-                if (!done && on) app.notes.Error(Tr("Модуль не запустился — причина в списке модулей"));
-            });
-        ImGui::EndDisabled();
-        if (m.state != ModuleState::Unsupported) ui::ItemTooltip(ui, on ? Tr("Выключить модуль") : Tr("Включить модуль"));
-        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
         {
             ui::FontScope font(ui.fonts.strong);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(m.manifest.name.c_str());
+            ImGui::TextWrapped("%s", m.manifest.name.c_str());
         }
-        if (!m.manifest.version.empty()) {
-            ImGui::SameLine(0, ui.S(6));
-            ui::FontScope font(ui.fonts.caption);
-            ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(m.manifest.version.c_str());
-            ImGui::PopStyleColor();
-        }
-        for (const auto& action : modules::ModuleActions()) {
-            if (action.module != moduleId || action.menu != "settings") continue;
-            ImGui::SameLine(0, ui.S(6));
-            if (ui::IconButton(ui, "##module-settings", "ui-settings", box, ui.S(16), Tr(action.label.c_str()), action.enabled)) {
-                const std::string id = ModuleActionId(moduleId, action.id);
-                app.shell.showSettings = false;
-                ImGui::CloseCurrentPopup();
-                app.Later([&app, id] { app.actions.Run(id); });
-            }
-            break;
-        }
-        const bool removable = app.modules->Removable(m);
-        if (removable && app.shell.moduleToRemove != moduleId) {
-            // As LinkButton measures itself: its font, 8 px on each side; centred on the row.
-            const float w = ui.fonts.medium->CalcTextSizeA(ui.S(12), FLT_MAX, 0, Tr("Удалить")).x + ui.S(16);
-            ImGui::SameLine(rowRight - w);
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (box - ui.S(26)) / 2);
-            if (ui::LinkButton(ui, "##remove", Tr("Удалить"))) app.shell.moduleToRemove = moduleId;
-        }
-
-        // Under the name: what it is, how it runs.
-        ImGui::Indent(indent);
-        if (!m.manifest.description.empty()) caption(m.manifest.description, c.textMuted);
+        if (!m.manifest.version.empty()) caption(m.manifest.version, c.textMuted);
         const char* state = N_("Найден");
         switch (m.state) {
             case ModuleState::Found: state = N_("Не загружен"); break;
@@ -914,6 +911,32 @@ void DrawModuleSettings(AppContext& app, float width) {
         const bool bad = m.state == ModuleState::Unsupported || m.state == ModuleState::Failed || m.state == ModuleState::Crashed;
         caption(m.problem.empty() ? std::string(Tr(state)) : Trf("{}: {}", Tr(state), Tr(m.problem)),
                 bad ? c.danger : m.state == ModuleState::Loaded ? c.success : c.textMuted);
+        if (!m.manifest.description.empty()) caption(m.manifest.description, c.textSecondary);
+
+        ImGui::Spacing();
+        if (m.state == ModuleState::Loaded) {
+            if (!DrawEmbeddedModuleSettings(app, moduleId)) {
+                const auto& actions = modules::ModuleActions();
+                const auto action = std::find_if(actions.begin(), actions.end(), [&](const auto& candidate) {
+                    return candidate.module == moduleId && candidate.menu == "settings";
+                });
+                if (action == actions.end()) {
+                    caption(Tr("Модуль не предоставляет настройки"), c.textMuted);
+                } else if (ui::SecondaryButton(ui, "##module-settings", Tr(action->label.c_str()), nullptr,
+                                               {ImGui::GetContentRegionAvail().x, ui.S(30)}, action->enabled)) {
+                    const std::string id = ModuleActionId(moduleId, action->id);
+                    app.shell.showSettings = false;
+                    ImGui::CloseCurrentPopup();
+                    app.Later([&app, id] { app.actions.Run(id); });
+                }
+            }
+        } else if (m.state == ModuleState::Off) {
+            caption(Tr("Включите модуль, чтобы открыть его настройки"), c.textMuted);
+        }
+
+        const bool removable = app.modules->Removable(m);
+        if (removable && app.shell.moduleToRemove != moduleId &&
+            ui::LinkButton(ui, "##remove", Tr("Удалить"))) app.shell.moduleToRemove = moduleId;
         if (removable && app.shell.moduleToRemove == moduleId) {   // asked once more: its files go
             caption(Tr("Удалить модуль вместе с его файлами?"), c.text);
             if (ui::SecondaryButton(ui, "##remove-yes", Tr("Да, удалить"), nullptr, {ui.S(120), ui.S(26)}))
@@ -926,8 +949,6 @@ void DrawModuleSettings(AppContext& app, float width) {
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui.S(4));
             if (ui::LinkButton(ui, "##remove-no", Tr("Отмена"))) app.shell.moduleToRemove.clear();
         }
-        ImGui::Unindent(indent);
-        ImGui::Dummy({0, ui.S(8)});
         ImGui::PopID();
     }
     ImGui::EndChild();

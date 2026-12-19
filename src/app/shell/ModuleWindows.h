@@ -34,6 +34,9 @@ void FillModuleRibbon(AppContext& app, RibbonSink& sink, bool assembly);
 /// `assembly_viewport: true` makes it nonmodal and ties it to the active assembly.
 /// `number` items report doubles in `values`; `polyline_xyz_mm` is a list of XYZ triples.
 void DrawModulePanels(AppContext& app);
+
+/// Draws the selected module's fields in the current Settings pane, if available.
+bool DrawEmbeddedModuleSettings(AppContext& app, std::string_view module);
 void DrawModuleAssemblyPreview(AppContext& app, const Session& session, const ViewportFrame& vf);
 
 } // namespace bz::app

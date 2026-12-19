@@ -80,6 +80,7 @@ bool ModuleInitializing();
 
 const std::vector<ModuleAction>& ModuleActions();
 const std::vector<ModulePanel>&  ModulePanels();
+const std::vector<ModulePanel>&  ModuleSettingsPanels();
 /// Grows whenever an item or a panel changes (the program redraws then).
 std::uint64_t ModuleUiRevision();
 

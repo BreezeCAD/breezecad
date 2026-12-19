@@ -17,6 +17,7 @@
 #include "ui/Widgets.h"
 
 #include <imgui.h>
+#include <imgui_stdlib.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,6 +59,13 @@ struct PanelState {
     struct NumericValue {
         double sent;
         double value;
+        std::optional<std::string> draft;  ///< embedded editor keeps incomplete input
+
+        Json EventValue() const {
+            if (!draft) return value;
+            const Json parsed = Json::parse(*draft, nullptr, false);
+            return parsed.is_number() ? parsed : Json(nullptr);
+        }
     };
     std::map<std::string, NumericValue> numbers;
     std::vector<Vec3> polyline;
@@ -70,6 +79,7 @@ struct State {
     std::vector<std::string> registered;      ///< the action ids added to app.actions
     std::uint64_t panelsRevision = ~std::uint64_t{0};
     std::vector<PanelState> panels;
+    std::vector<PanelState> settingsPanels;
     std::map<std::string, Picture> pictures;  ///< "image" items: by their base64 text
 };
 
@@ -127,7 +137,7 @@ void Notify(AppContext& app, std::string module, std::string eventJson) {
 void SendEvent(AppContext& app, const PanelState& p, const std::string& id) {
     Json values = Json::object();
     for (const auto& [key, c] : p.choices) values[key] = c.value;
-    for (const auto& [key, number] : p.numbers) values[key] = number.value;
+    for (const auto& [key, number] : p.numbers) values[key] = number.EventValue();
     Notify(app, p.module, Json{{"panel", p.id}, {"id", id}, {"values", values}}.dump());
 }
 
@@ -185,6 +195,8 @@ void DropPictures() {
         bool used = false;
         for (const PanelState& p : st.panels)
             if (p.json.find(it->first) != std::string::npos) used = true;
+        for (const PanelState& p : st.settingsPanels)
+            if (p.json.find(it->first) != std::string::npos) used = true;
         if (used) {
             ++it;
             continue;
@@ -197,16 +209,13 @@ void DropPictures() {
 // --- panels -------------------------------------------------------------------
 
 /// The panels as the modules have them now; the user's choices are kept.
-void SyncPanels() {
-    State& st = St();
-    if (st.panelsRevision == modules::ModuleUiRevision()) return;
-    st.panelsRevision = modules::ModuleUiRevision();
+void SyncPanelList(std::vector<PanelState>& panels, const std::vector<modules::ModulePanel>& published, bool embedded = false) {
     std::vector<PanelState> fresh;
-    for (const modules::ModulePanel& mp : modules::ModulePanels()) {
+    for (const modules::ModulePanel& mp : published) {
         PanelState p;
-        const auto old = std::find_if(st.panels.begin(), st.panels.end(),
+        const auto old = std::find_if(panels.begin(), panels.end(),
                                       [&](const PanelState& o) { return o.module == mp.module && o.id == mp.id; });
-        if (old != st.panels.end()) p = std::move(*old);
+        if (old != panels.end()) p = std::move(*old);
         p.module = mp.module;
         p.id     = mp.id;
         if (p.json != mp.json || p.panel.is_null()) {
@@ -224,10 +233,12 @@ void SyncPanels() {
                     if (type == "number") {
                         const auto value = item.find("value");
                         const double sent = value != item.end() && value->is_number() ? value->get<double>() : 0.0;
-                        auto number = PanelState::NumericValue{sent, sent};
+                        auto number = PanelState::NumericValue{sent, sent, std::nullopt};
                         if (const auto was = p.numbers.find(id); was != p.numbers.end() && was->second.sent == sent)
-                            number.value = was->second.value;
-                        numbers[id] = number;
+                            number = std::move(was->second);
+                        else if (embedded)
+                            number.draft = value != item.end() && value->is_number() ? value->dump() : "0";
+                        numbers[id] = std::move(number);
                     }
                     if (type != "choice") continue;
                     const int sent = static_cast<int>(Number(item, "value", 0));
@@ -251,7 +262,15 @@ void SyncPanels() {
         }
         fresh.push_back(std::move(p));
     }
-    st.panels = std::move(fresh);
+    panels = std::move(fresh);
+}
+
+void SyncPanels() {
+    State& st = St();
+    if (st.panelsRevision == modules::ModuleUiRevision()) return;
+    st.panelsRevision = modules::ModuleUiRevision();
+    SyncPanelList(st.panels, modules::ModulePanels());
+    SyncPanelList(st.settingsPanels, modules::ModuleSettingsPanels(), true);
     DropPictures();
 }
 
@@ -465,25 +484,16 @@ void DrawTitle(ui::Ui& ui, const Json& panel) {
     }
 }
 
-/// One panel; false when the user closed it.
-bool DrawPanel(AppContext& app, PanelState& p) {
+void DrawNumberField(const char* label, PanelState::NumericValue& number) {
+    if (number.draft)
+        ImGui::InputText(label, &*number.draft, ImGuiInputTextFlags_AutoSelectAll);
+    else
+        ImGui::InputDouble(label, &number.value, 0, 0, "%.12g");
+}
+
+std::string DrawPanelItems(AppContext& app, PanelState& p) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    const std::string popup = "##module-" + p.module + "-" + p.id;
-    bool open = true;
-    const bool viewport = Flag(p.panel, "assembly_viewport");
-    if (viewport) {
-        if (std::exchange(p.focusRequested, false)) ImGui::SetNextWindowFocus();
-        ImGui::SetNextWindowSize({ui.S(Number(p.panel, "width", 360)), 0}, ImGuiCond_Appearing);
-        const std::string title = Text(p.panel, "title") + "###" + popup;
-        if (!ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::End();
-            return open;
-        }
-    } else {
-        if (!BeginDialog(ui, popup.c_str(), open, ui.S(Number(p.panel, "width", 440)))) return false;
-        DrawTitle(ui, p.panel);
-    }
     ImGui::Dummy({0, ui.S(2)});
     std::string pressed;
     if (const auto items = p.panel.find("items"); items != p.panel.end() && items->is_array()) {
@@ -522,7 +532,7 @@ bool DrawPanel(AppContext& app, PanelState& p) {
                 if (const auto field = p.numbers.find(Text(item, "id")); field != p.numbers.end()) {
                     ImGui::PushID(index);
                     ImGui::SetNextItemWidth(ui.S(145));
-                    ImGui::InputDouble(Caption(item).c_str(), &field->second.value, 0, 0, "%.12g");
+                    DrawNumberField(Caption(item).c_str(), field->second);
                     ImGui::PopID();
                 }
             } else if (type == "buttons") {
@@ -533,6 +543,28 @@ bool DrawPanel(AppContext& app, PanelState& p) {
             ++index;
         }
     }
+    return pressed;
+}
+
+/// One panel; false when the user closed it.
+bool DrawPanel(AppContext& app, PanelState& p) {
+    ui::Ui& ui = app.ui;
+    const std::string popup = "##module-" + p.module + "-" + p.id;
+    bool open = true;
+    const bool viewport = Flag(p.panel, "assembly_viewport");
+    if (viewport) {
+        if (std::exchange(p.focusRequested, false)) ImGui::SetNextWindowFocus();
+        ImGui::SetNextWindowSize({ui.S(Number(p.panel, "width", 360)), 0}, ImGuiCond_Appearing);
+        const std::string title = Text(p.panel, "title") + "###" + popup;
+        if (!ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::End();
+            return open;
+        }
+    } else {
+        if (!BeginDialog(ui, popup.c_str(), open, ui.S(Number(p.panel, "width", 440)))) return false;
+        DrawTitle(ui, p.panel);
+    }
+    const std::string pressed = DrawPanelItems(app, p);
     bool closed = false;
     if (!pressed.empty()) {
         SendEvent(app, p, pressed);
@@ -614,6 +646,19 @@ void FillModuleRibbon(AppContext& app, RibbonSink& sink, bool assembly) {
         }
         sink.EndGroup();
     }
+}
+
+bool DrawEmbeddedModuleSettings(AppContext& app, std::string_view module) {
+    SyncPanels();
+    for (PanelState& panel : St().settingsPanels) {
+        if (panel.module != module) continue;
+        ImGui::PushID(panel.id.c_str());
+        const std::string pressed = DrawPanelItems(app, panel);
+        ImGui::PopID();
+        if (!pressed.empty()) SendEvent(app, panel, pressed);
+        return true;
+    }
+    return false;
 }
 
 void DrawModulePanels(AppContext& app) {

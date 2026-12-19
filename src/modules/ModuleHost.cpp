@@ -127,6 +127,7 @@ bool                      gInitializing = false;
 std::vector<ModuleCommand> gModuleCommands;
 std::vector<ModuleAction> gActions;
 std::vector<ModulePanel>  gPanels;
+std::vector<ModulePanel>  gSettingsPanels;
 std::uint64_t             gUiRevision = 0;
 
 /// Ids: letters, digits, '.', '_', '-'; 1..64 characters.
@@ -210,19 +211,23 @@ int32_t EnableAction(const char* id, int32_t enabled) {
     return BZ_ENOTFOUND;
 }
 
-int32_t ShowPanel(const char* json) {
+int32_t PublishPanel(const char* json, std::vector<ModulePanel>& panels, bool settings) {
     if (gCalling.empty()) return BZ_EFAIL;
     const nlohmann::json j = Object(json);
     if (j.is_null()) return BZ_EARGUMENT;
     ModulePanel p{gCalling, Text(j, "id"), j.dump()};
     if (!GoodId(p.id)) return BZ_EARGUMENT;
-    const auto same = std::find_if(gPanels.begin(), gPanels.end(),
-                                   [&](const ModulePanel& o) { return o.module == p.module && o.id == p.id; });
-    if (same != gPanels.end()) *same = std::move(p);
-    else gPanels.push_back(std::move(p));
+    const auto same = std::find_if(panels.begin(), panels.end(), [&](const ModulePanel& o) {
+        return o.module == p.module && (settings || o.id == p.id);
+    });
+    if (same != panels.end()) *same = std::move(p);
+    else panels.push_back(std::move(p));
     ++gUiRevision;
     return BZ_OK;
 }
+
+int32_t ShowPanel(const char* json) { return PublishPanel(json, gPanels, false); }
+int32_t ShowSettingsPanel(const char* json) { return PublishPanel(json, gSettingsPanels, true); }
 
 int32_t ClosePanel(const char* id) {
     if (!id) return BZ_EARGUMENT;
@@ -250,6 +255,7 @@ const BzHostApi kHost{
     &ShowPanel,
     &ClosePanel,
     &RegisterCommand,
+    &ShowSettingsPanel,
 };
 
 } // namespace
@@ -292,6 +298,7 @@ bool ModuleInitializing() { return gInitializing; }
 const std::vector<ModuleAction>& ModuleActions() { return gActions; }
 
 const std::vector<ModulePanel>& ModulePanels() { return gPanels; }
+const std::vector<ModulePanel>& ModuleSettingsPanels() { return gSettingsPanels; }
 
 std::uint64_t ModuleUiRevision() { return gUiRevision; }
 
@@ -306,7 +313,8 @@ void ForgetModule(const std::string& module) {
     const auto before = gActions.size() + gPanels.size();
     std::erase_if(gActions, [&](const ModuleAction& a) { return a.module == module; });
     std::erase_if(gPanels, [&](const ModulePanel& p) { return p.module == module; });
-    if (gActions.size() + gPanels.size() != before) ++gUiRevision;
+    const auto removedSettings = std::erase_if(gSettingsPanels, [&](const ModulePanel& p) { return p.module == module; });
+    if (removedSettings || gActions.size() + gPanels.size() != before) ++gUiRevision;
 }
 
 } // namespace bz::modules

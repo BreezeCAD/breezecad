@@ -624,3 +624,22 @@ TEST_CASE("an older module's table has no window callbacks") {
     CHECK_FALSE(BZ_HAS(&old, on_action));
     CHECK_FALSE(BZ_HAS(&old, on_panel_event));
 }
+
+TEST_CASE("embedded module settings coexist with ordinary panels and follow module lifetime") {
+    using namespace bz::modules;
+    const auto* host = HostApi();
+    REQUIRE(BZ_HAS(host, show_settings_panel));
+    SetCallingModule("settings-fixture");
+    REQUIRE(host->show_panel(R"({"id":"settings","items":[]})") == BZ_OK);
+    REQUIRE(host->show_settings_panel(R"({"id":"settings","items":[]})") == BZ_OK);
+    REQUIRE(host->show_settings_panel(R"({"id":"settings","items":[{"type":"number","id":"port","value":42}]})") == BZ_OK);
+    CHECK(host->show_settings_panel(R"({"items":[]})") == BZ_EARGUMENT);
+    CHECK(host->close_panel("settings") == BZ_OK);
+    REQUIRE(ModuleSettingsPanels().size() == 1);
+    CHECK(ModuleSettingsPanels().front().module == "settings-fixture");
+    CHECK(ModuleSettingsPanels().front().json.find("42") != std::string::npos);
+    ForgetModule("settings-fixture");
+    CHECK(ModuleSettingsPanels().empty());
+    SetCallingModule({});
+    CHECK(host->show_settings_panel(R"({"id":"settings","items":[]})") == BZ_EFAIL);
+}

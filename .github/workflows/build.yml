@@ -26,6 +26,15 @@ on:
   pull_request:
     paths-ignore: ['docs/**', 'translations/**', '**/*.md']
   workflow_dispatch:
+    inputs:
+      hover_fps:
+        description: Isolated Windows hover diagnostics using the PR 183 artifact
+        type: boolean
+        default: false
+      hover_points:
+        description: "Optional client pixels: background A/B, face A/B, second face C (x,y x,y x,y x,y x,y). Empty: calibration image."
+        type: string
+        required: false
   # The full test set every night (on the default branch); pull requests run
   # only the fast set (STAB-0, step 4).
   schedule:
@@ -38,11 +47,58 @@ env:
   BZ_TEST_FILTER: ${{ github.event_name == 'pull_request' && '-ts=fast' || '' }}
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.hover_fps && '-hover-fps' || '' }}
   cancel-in-progress: true
 
 jobs:
+  hover-fps-windows:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.hover_fps && github.ref == 'refs/heads/fix/hover-fps-diagnostics' }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49360163426
+          artifact-ids: 16801000928
+          path: ${{ runner.temp }}/hover-pr183
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Measure hover on the PR 183 Windows package
+        shell: pwsh
+        env:
+          BZ_HOVER_POINTS: ${{ inputs.hover_points }}
+        run: |
+          New-Item -ItemType Directory -Force hover-evidence | Out-Null
+          $exe = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/hover-pr183" -Filter breezecad.exe -File -Recurse)
+          if ($exe.Count -ne 1) { throw "Expected one packaged breezecad.exe" }
+          $sha = (Get-FileHash -LiteralPath $exe[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne '4474d92561827ad8f47ffd7ff90e809d2b7e471592f06106c7cc2a5f100b0b7f') {
+            throw "Unexpected executable SHA-256: $sha"
+          }
+          "PR 183 merge 1a249566aaa4935e3b272caffbd217f559167b11; executable $sha; driver workflow $env:GITHUB_SHA" |
+            Set-Content hover-evidence/provenance.txt
+          $fixture = Get-ChildItem -LiteralPath tests/data -Filter *.bzc -File |
+            Where-Object { $_.BaseName -eq 'кронштейн' } | Select-Object -First 1
+          if (!$fixture) { throw "Missing public bracket fixture" }
+          python tools/monitor/hover_windows.py $exe[0].FullName $fixture.FullName hover-evidence
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-hover-fps
+          path: hover-evidence
+          if-no-files-found: warn
+
   windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
     timeout-minutes: 90
     runs-on: windows-latest
     env:
@@ -324,6 +380,7 @@ jobs:
           retention-days: 3
 
   linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
     timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
@@ -618,6 +675,7 @@ jobs:
           retention-days: 7
 
   macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
     timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).

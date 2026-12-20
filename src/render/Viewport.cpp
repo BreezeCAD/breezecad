@@ -81,6 +81,7 @@
 
 #if defined(BZ_MOBILE)
 #include <chrono>
+#include <cstdlib>
 #else
 #include <GLFW/glfw3.h>   // glfwGetTime for camera animation
 #endif
@@ -891,6 +892,8 @@ struct Viewport::Impl {
     std::uint64_t  lookRevision = ~std::uint64_t{0};
     const void*    lookOwner = nullptr;
     bool           dirty = true;
+    bool           hoverDirty = false;
+    bool           immediateHover = false;
 
     /// Picking on the body as it was before an operation (fillet, shell;
     /// see BeginPickingOriginal).
@@ -1328,15 +1331,16 @@ bool Viewport::Init(const NativeGlSurface& surface) {
     m.context = new AIS_InteractiveContext(m.viewer);
     m.context->SetPixelTolerance(7);   // edges are thin: give the cursor a few pixels
 
+    // Opt-in while the depth and selection behaviour is being verified in CI.
+    m.immediateHover = std::getenv("BZ_HOVER_IMMEDIATE") != nullptr;
     // Pre-highlight (hover) and selection styles: a light-blue tint.
     for (auto type : {Prs3d_TypeOfHighlight_LocalDynamic, Prs3d_TypeOfHighlight_Dynamic}) {
         Handle(Prs3d_Drawer) s = m.context->HighlightStyle(type);
         s->SetColor(ToQuantity(m.colors.hover));
         s->SetDisplayMode(AIS_Shaded);
         s->SetTransparency(0.6f);   // a soft tint: the body colour shows through
-        // In the body's own layer: the part of a face hidden behind a wall
-        // stays hidden (the default overlay layer shows it through the wall).
-        s->SetZLayer(Graphic3d_ZLayerId_UNKNOWN);
+        // Top retains the main scene's depth, unlike the default Topmost layer.
+        s->SetZLayer(m.immediateHover ? Graphic3d_ZLayerId_Top : Graphic3d_ZLayerId_UNKNOWN);
         // A hovered edge (fillet, chamfer) is drawn thick enough to see.
         const Handle(Prs3d_LineAspect) thick = new Prs3d_LineAspect(ToQuantity(m.colors.hover), Aspect_TOL_SOLID, 3.5);
         s->SetWireAspect(thick);
@@ -1372,6 +1376,7 @@ bool Viewport::Init(const NativeGlSurface& surface) {
         return false;
     }
     m.view->SetWindow(m.occtWindow, glContext);
+    if (m.immediateHover) m.view->View()->SetImmediateModeDrawToFront(true);
     m.renderingContext = glContext;
     SetColors(m.colors);
     SetCamera({});
@@ -1533,7 +1538,8 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
     if (!pixel) {
         if (m.context->HasDetected()) {
             m.context->ClearDetected(false);
-            m.dirty = true;
+            if (m.immediateHover) m.hoverDirty = true;
+            else m.dirty = true;
         }
         return;
     }
@@ -1544,7 +1550,10 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
     const Handle(SelectMgr_EntityOwner) before = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
     m.context->MoveTo(px, py, m.view, false);
     const Handle(SelectMgr_EntityOwner) after = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
-    if (before != after) m.dirty = true;
+    if (before != after) {
+        if (m.immediateHover) m.hoverDirty = true;
+        else m.dirty = true;
+    }
 }
 
 void Viewport::SetColors(const ViewportColors& colors) {
@@ -1690,12 +1699,20 @@ void Viewport::Render() {
         }
         m.view->View()->SetFBO(m.fbo);
         m.view->MustBeResized();
+        m.dirty = true;
     }
     const bool hatchChanged = m.UpdateCaps();
     m.ShowFloorForCamera();
     // While a picture is made, frames come for it: the window's own view is
     // drawn only when something changed in it.
-    if (m.dirty || !m.photo || m.animating || hatchChanged) m.view->Redraw();
+    if (m.hoverDirty && !m.dirty && !m.photo && !m.animating && !hatchChanged &&
+        !m.view->IsInvalidated() && !m.view->ComputedMode()) {
+        prof::Scope profile("scene.immediate");
+        m.view->RedrawImmediate();
+    } else if (m.dirty || !m.photo || m.animating || hatchChanged) {
+        m.view->Redraw();
+    }
+    m.hoverDirty = false;
     m.fbo->UnbindBuffer(ctx);
     m.dirty = hatchChanged;   // the cut's look changes: OCCT shows it a frame later
     if (m.photo) {
@@ -1741,7 +1758,7 @@ unsigned Viewport::TextureId() const {
 
 bool Viewport::NeedsRender() const {
     // A cut waiting for its hatching: frames until it is built (kCapsDelay).
-    return myImpl->dirty || myImpl->animating || myImpl->photo || (!myImpl->section.IsNull() && myImpl->caps.stale);
+    return myImpl->dirty || myImpl->hoverDirty || myImpl->animating || myImpl->photo || (!myImpl->section.IsNull() && myImpl->caps.stale);
 }
 
 ViewProjection Viewport::Projection() const {

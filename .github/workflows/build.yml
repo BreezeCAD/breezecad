@@ -21,7 +21,7 @@ name: build
 # one failing does not stop the others (only the publishing waits for all).
 on:
   push:
-    branches: [next, main]
+    branches: [next, main, 'fix/hover-fps-diagnostics']
     paths-ignore: ['docs/**', 'translations/**', '**/*.md']
   pull_request:
     paths-ignore: ['docs/**', 'translations/**', '**/*.md']
@@ -52,7 +52,7 @@ concurrency:
 
 jobs:
   hover-fps-windows:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.hover_fps && github.ref == 'refs/heads/fix/hover-fps-diagnostics' }}
+    if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
     timeout-minutes: 8
     permissions:
@@ -98,7 +98,7 @@ jobs:
           if-no-files-found: warn
 
   windows:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
+    if: ${{ github.ref != 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name != 'workflow_dispatch' || !inputs.hover_fps) }}
     timeout-minutes: 90
     runs-on: windows-latest
     env:
@@ -380,7 +380,7 @@ jobs:
           retention-days: 3
 
   linux:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
+    if: ${{ github.ref != 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name != 'workflow_dispatch' || !inputs.hover_fps) }}
     timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
@@ -675,7 +675,7 @@ jobs:
           retention-days: 7
 
   macos:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.hover_fps && github.ref != 'refs/heads/fix/hover-fps-diagnostics') }}
+    if: ${{ github.ref != 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name != 'workflow_dispatch' || !inputs.hover_fps) }}
     timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).

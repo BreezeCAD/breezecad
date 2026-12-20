@@ -151,11 +151,40 @@ jobs:
           def command(*args):
               return subprocess.run(["xdotool", *map(str, args)], check=True, capture_output=True, text=True).stdout
 
+          visible_since = {}
+          geometry_retries = 0
+
           def cad_window():
+              global geometry_retries
               result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)],
                                       capture_output=True, text=True)
+              if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+                  visible_since.clear()
+                  return None
+              result.check_returncode()
+              mapped = set(result.stdout.split())
+              for candidate in tuple(visible_since):
+                  if candidate not in mapped:
+                      del visible_since[candidate]
               for candidate in result.stdout.split():
-                  if "Geometry: 1440x900" in command("getwindowgeometry", candidate):
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"BreezeCAD exited {proc.returncode}; see startup.log")
+                  geometry = subprocess.run(["xdotool", "getwindowgeometry", candidate],
+                                            capture_output=True, text=True)
+                  if geometry.returncode == 1:
+                      # A splash window can disappear after search reported its XID.
+                      visible_since.pop(candidate, None)
+                      geometry_retries += 1
+                      if geometry_retries == 1:
+                          print(f"Retrying X11 geometry for {candidate}: {geometry.stderr.strip()}", flush=True)
+                      continue
+                  geometry.check_returncode()
+                  if "Geometry: 1440x900" not in geometry.stdout:
+                      visible_since.pop(candidate, None)
+                      continue
+                  now = time.monotonic()
+                  if now - visible_since.setdefault(candidate, now) >= .05:
+                      print(f"Stable mapped CAD window {candidate}, geometry retries: {geometry_retries}", flush=True)
                       return candidate
               return None
 

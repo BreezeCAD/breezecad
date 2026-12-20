@@ -90,6 +90,45 @@ jobs:
           if (!$fixture) { throw "Missing public bracket fixture" }
           python tools/monitor/hover_windows.py $exe[0].FullName $fixture.FullName hover-evidence
           exit $LASTEXITCODE
+      - name: Report Windows startup failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = 'hover-evidence/startup.log'
+          if (Test-Path -LiteralPath $log) {
+            Write-Host "startup.log exists ($((Get-Item -LiteralPath $log).Length) bytes)"
+            # Emit only known application messages. Keep paths and other log data in the artifact.
+            $messages = @(
+              'GLFW 65542: WGL: The driver does not appear to support OpenGL'
+              'Cannot create a window with OpenGL 3.3. Is the graphics driver installed?'
+              'GLFW init failed'
+              'Splash: no window'
+              'Viewport: no native OpenGL context'
+              'Viewport: OpenGL ready'
+            )
+            $startup = Get-Content -LiteralPath $log -Raw
+            foreach ($message in $messages) {
+              if ($startup -and $startup.Contains($message)) { Write-Host $message }
+            }
+          } else {
+            Write-Host 'startup.log was not created'
+          }
+          $package = "$env:RUNNER_TEMP/hover-pr183"
+          if (Test-Path -LiteralPath $package) {
+            $exe = @(Get-ChildItem -LiteralPath $package -Filter breezecad.exe -File -Recurse)
+            if ($exe.Count -eq 1) {
+              $dir = $exe[0].DirectoryName
+              $occt = @(Get-ChildItem -LiteralPath $dir -Filter 'TK*.dll' -File)
+              Write-Host "Packaged OCCT DLL count: $($occt.Count)"
+              foreach ($name in @('glfw3.dll', 'libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll')) {
+                Write-Host "$name present in package: $(Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)"
+              }
+            }
+          }
+          $systemGl = Join-Path ([Environment]::SystemDirectory) 'opengl32.dll'
+          Write-Host "System opengl32.dll present: $(Test-Path -LiteralPath $systemGl -PathType Leaf)"
+          Get-CimInstance -ClassName Win32_VideoController -OperationTimeoutSec 10 -ErrorAction SilentlyContinue |
+            Select-Object Name, DriverVersion | Format-Table -AutoSize
       - uses: actions/upload-artifact@v4
         if: always()
         with:

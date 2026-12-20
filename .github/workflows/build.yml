@@ -54,7 +54,7 @@ jobs:
   hover-fps-linux:
     if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.hover_fps)) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 90
     permissions:
       actions: read
       contents: read
@@ -62,27 +62,58 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify and unpack the PR 183 Linux artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          zip="$RUNNER_TEMP/hover-pr183.zip"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16797938405/zip" > "$zip"
-          echo "5e50c81e8e9466f4872eb800312ca7036c969c7110459388914e7f2406b332dd  $zip" | sha256sum --check
-          unzip -p "$zip" BreezeCAD-linux.tar.gz > "$RUNNER_TEMP/hover-pr183.tar.gz"
-          mkdir -p "$RUNNER_TEMP/hover-pr183" hover-evidence
-          tar -xzf "$RUNNER_TEMP/hover-pr183.tar.gz" -C "$RUNNER_TEMP/hover-pr183"
-          test -x "$RUNNER_TEMP/hover-pr183/BreezeCAD/breezecad"
-          printf 'PR 183 merge 1a249566aaa4935e3b272caffbd217f559167b11; verified ZIP 16797938405; workflow %s\n' "$GITHUB_SHA" > hover-evidence/provenance.txt
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
-      - name: Replay hover on the standalone fixture
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: bz
+          condarc: |
+            channels:
+              - conda-forge
+          create-args: >-
+            cmake ninja gxx_linux-64=13 sysroot_linux-64=2.28
+            freetype fontconfig expat glfw libgl-devel xorg-libx11 xorg-libxi
+            xorg-libxrandr xorg-libxinerama xorg-libxcursor xorg-libxext xorg-xorgproto
+          cache-environment: false
+      # OCCT: our own build, the same on every system (scripts/deps/build-occt.sh,
+      # ADR-0001), kept in the Actions cache.
+      - name: Restore OCCT
+        id: occt
+        uses: actions/cache/restore@v4
+        with:
+          path: .deps/occt
+          key: occt-linux-conda-gcc13-glibc228-${{ hashFiles('scripts/deps/build-occt.sh') }}
+      - name: Build OCCT (first run)
+        shell: bash -el {0}
+        if: steps.occt.outputs.cache-hit != 'true'
         run: |
-          timeout 110s xvfb-run -a -s '-screen 0 1600x1000x24' env -u LD_LIBRARY_PATH \
-            LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 python3 - <<'PY'
+          set +e
+          # Three at a time, as the BreezeCAD build below: four ran the runner out of memory.
+          JOBS=3 CMAKE_PREFIX_PATH="$CONDA_PREFIX" SRC="$RUNNER_TEMP/occt-src" bash scripts/deps/build-occt.sh linux .deps/occt > occt.log 2>&1
+          status=$?
+          tail -4 occt.log
+          # On a failure: the compiler's own lines, not just ninja's last one.
+          [ $status -eq 0 ] || grep -E -A12 'FAILED:|error:|Error|Killed|internal compiler' occt.log | head -80
+          exit $status
+      - name: Build candidate with the existing release preset
+        shell: bash -el {0}
+        run: |
+          cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" \
+            -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" -DBZ_SETUP_STATIC_GLFW=ON
+          cmake --build --preset linux-release --parallel 3 --target breezecad
+          mkdir -p hover-evidence
+          printf 'Source %s; OCCT 8.0.1; one binary for both variants\n' "$GITHUB_SHA" > hover-evidence/provenance.txt
+          sha256sum build/linux-release/bin/breezecad >> hover-evidence/provenance.txt
+      - name: Compare full and immediate redraw on the standalone fixture
+        shell: bash -el {0}
+        run: |
+          for variant in control immediate; do
+            timeout 110s xvfb-run -a -s '-screen 0 1600x1000x24' \
+              env LD_LIBRARY_PATH="$PWD/.deps/occt/lib:$CONDA_PREFIX/lib" \
+              LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 python3 - "$variant" <<'PY'
           import json
           import os
           from pathlib import Path
@@ -93,13 +124,18 @@ jobs:
           sys.path.insert(0, "tools/monitor")
           from run import pct
 
-          root = Path("hover-evidence").resolve()
+          variant = sys.argv[1]
+          root = (Path("hover-evidence") / variant).resolve()
+          root.mkdir()
           trace = root / "events.jsonl"
-          exe = Path(os.environ["RUNNER_TEMP"]) / "hover-pr183/BreezeCAD/breezecad"
+          exe = Path("build/linux-release/bin/breezecad").resolve()
           fixture = Path("tests/data/кронштейн.bzc").resolve()
           assert fixture.stat().st_size
           env = dict(os.environ, BZ_MONITOR=str(trace), BZ_SHOT_DIR=str(root))
           env.pop("BZ_SCREENSHOT", None)
+          env.pop("BZ_HOVER_IMMEDIATE", None)
+          if variant == "immediate":
+              env["BZ_HOVER_IMMEDIATE"] = "1"
 
           def wait(check):
               deadline = time.monotonic() + 15
@@ -175,6 +211,11 @@ jobs:
                                 and changed(shots[2],shots[i],face1)), None)
                   if other is None:
                       raise RuntimeError("No second face validated by snapshots")
+                  move(bg1)
+                  time.sleep(.3)
+                  cleared = shot("cleared")
+                  if any(changed(neutral, cleared, p) for p in points):
+                      raise RuntimeError("Dynamic highlight remained after returning to background")
                   routes = (("background",bg1,bg2), ("same-face",face1,face2), ("change-face",face1,other))
                   for repeat in range(3):
                       for j in range(3):
@@ -225,10 +266,29 @@ jobs:
           (root / "summary.json").write_text(summary + "\n")
           print(summary)
           PY
+          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("hover-evidence")
+          groups = {name: json.loads((root / name / "summary.json").read_text())
+                    for name in ("control", "immediate")}
+          def routes(name):
+              motion = json.loads((root / name / "motion.json").read_text())
+              return [(phase["label"], phase["points"]) for phase in motion]
+          assert routes("control") == routes("immediate"), "The A/B routes differ"
+          samples = {name: [r for r in rows if r["label"] == "change-face"]
+                     for name, rows in groups.items()}
+          assert all(len(rows) == 3 for rows in samples.values())
+          assert all(r["over_33_ms"] > 0 for r in samples["control"]), "Red control did not reproduce"
+          for before, after in zip(samples["control"], samples["immediate"]):
+              assert after["p95_ms"] < .8 * before["p95_ms"], "Immediate redraw missed the p95 gate"
+              assert after["over_33_ms"] < before["over_33_ms"], "Slow frames did not decrease"
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-hover-baseline
+          name: linux-hover-immediate-ab
           path: hover-evidence
           if-no-files-found: warn
 

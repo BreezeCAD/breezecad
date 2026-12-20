@@ -51,8 +51,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  hover-fps-linux:
+    if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.hover_fps)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and unpack the PR 183 Linux artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="$RUNNER_TEMP/hover-pr183.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16797938405/zip" > "$zip"
+          echo "5e50c81e8e9466f4872eb800312ca7036c969c7110459388914e7f2406b332dd  $zip" | sha256sum --check
+          unzip -p "$zip" BreezeCAD-linux.tar.gz > "$RUNNER_TEMP/hover-pr183.tar.gz"
+          mkdir -p "$RUNNER_TEMP/hover-pr183" hover-evidence
+          tar -xzf "$RUNNER_TEMP/hover-pr183.tar.gz" -C "$RUNNER_TEMP/hover-pr183"
+          test -x "$RUNNER_TEMP/hover-pr183/BreezeCAD/breezecad"
+          printf 'PR 183 merge 1a249566aaa4935e3b272caffbd217f559167b11; verified ZIP 16797938405; workflow %s\n' "$GITHUB_SHA" > hover-evidence/provenance.txt
+      - name: Install the existing Xvfb and Mesa start-check dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+            libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
+      - name: Capture the standalone calibration frame
+        run: |
+          fixture="$PWD/tests/data/кронштейн.bzc"
+          test -s "$fixture"
+          timeout 90s xvfb-run -a -s '-screen 0 1600x1000x24' env -u LD_LIBRARY_PATH \
+            LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 \
+            BZ_MONITOR="$PWD/hover-evidence/events.jsonl" \
+            BZ_SCREENSHOT="$PWD/hover-evidence/calibration.ppm:40" \
+            "$RUNNER_TEMP/hover-pr183/BreezeCAD/breezecad" "$fixture" > hover-evidence/startup.log 2>&1
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("hover-evidence")
+          magic, size, depth, pixels = (root / "calibration.ppm").read_bytes().split(b"\n", 3)
+          w, h = map(int, size.split())
+          assert magic == b"P6" and depth == b"255" and min(w, h) >= 100
+          assert len(pixels) == w * h * 3 and pixels != pixels[:3] * (w * h)
+          events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+          count = sum(e["k"] == "frame" for e in events)
+          assert count and any(e["k"] == "exit" and e["code"] == 0 for e in events)
+          print(f"Calibration framebuffer: {w}x{h}; monitor frames: {count}")
+          PY
+          python3 scripts/ppm2png.py hover-evidence/calibration.ppm hover-evidence/calibration.png
+          grep -E 'Window: OpenGL|Graphics:|Viewport: OpenGL ready' hover-evidence/startup.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-hover-calibration
+          path: hover-evidence
+          if-no-files-found: warn
+
   hover-fps-windows:
-    if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && github.event_name == 'workflow_dispatch' && inputs.hover_fps }}
     runs-on: windows-latest
     timeout-minutes: 8
     permissions:

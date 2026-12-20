@@ -77,36 +77,158 @@ jobs:
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+          sudo apt-get install -y -qq xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
-      - name: Capture the standalone calibration frame
+      - name: Replay hover on the standalone fixture
         run: |
-          fixture="$PWD/tests/data/кронштейн.bzc"
-          test -s "$fixture"
-          timeout 90s xvfb-run -a -s '-screen 0 1600x1000x24' env -u LD_LIBRARY_PATH \
-            LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 \
-            BZ_MONITOR="$PWD/hover-evidence/events.jsonl" \
-            BZ_SCREENSHOT="$PWD/hover-evidence/calibration.ppm:40" \
-            "$RUNNER_TEMP/hover-pr183/BreezeCAD/breezecad" "$fixture" > hover-evidence/startup.log 2>&1
-          python3 - <<'PY'
+          timeout 110s xvfb-run -a -s '-screen 0 1600x1000x24' env -u LD_LIBRARY_PATH \
+            LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
-          root = Path("hover-evidence")
-          magic, size, depth, pixels = (root / "calibration.ppm").read_bytes().split(b"\n", 3)
-          w, h = map(int, size.split())
-          assert magic == b"P6" and depth == b"255" and min(w, h) >= 100
-          assert len(pixels) == w * h * 3 and pixels != pixels[:3] * (w * h)
-          events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
-          count = sum(e["k"] == "frame" for e in events)
-          assert count and any(e["k"] == "exit" and e["code"] == 0 for e in events)
-          print(f"Calibration framebuffer: {w}x{h}; monitor frames: {count}")
+          import subprocess
+          import sys
+          import time
+
+          sys.path.insert(0, "tools/monitor")
+          from run import pct
+
+          root = Path("hover-evidence").resolve()
+          trace = root / "events.jsonl"
+          exe = Path(os.environ["RUNNER_TEMP"]) / "hover-pr183/BreezeCAD/breezecad"
+          fixture = Path("tests/data/кронштейн.bzc").resolve()
+          assert fixture.stat().st_size
+          env = dict(os.environ, BZ_MONITOR=str(trace), BZ_SHOT_DIR=str(root))
+          env.pop("BZ_SCREENSHOT", None)
+
+          def wait(check):
+              deadline = time.monotonic() + 15
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"BreezeCAD exited {proc.returncode}; see startup.log")
+                  value = check()
+                  if value is not None:
+                      return value
+                  time.sleep(.005)
+              raise RuntimeError("Timed out waiting for monitor or framebuffer")
+
+          def command(*args):
+              return subprocess.run(["xdotool", *map(str, args)], check=True, capture_output=True, text=True).stdout
+
+          def cad_window():
+              result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)],
+                                      capture_output=True, text=True)
+              for candidate in result.stdout.split():
+                  if "Geometry: 1440x900" in command("getwindowgeometry", candidate):
+                      return candidate
+              return None
+
+          def move(point):
+              command("mousemove", "--window", window, *point)
+
+          def shot(name):
+              tmp = root / "request.tmp"
+              tmp.write_text(name, encoding="ascii")
+              tmp.replace(root / "request")
+              path = root / (name + ".ppm")
+              def read():
+                  if not path.exists():
+                      return None
+                  parts = path.read_bytes().split(b"\n", 3)
+                  if len(parts) != 4 or parts[0] != b"P6" or parts[2] != b"255":
+                      return None
+                  w, h = map(int, parts[1].split())
+                  return parts[3] if (w, h) == (1440, 900) and len(parts[3]) == w*h*3 else None
+              return wait(read)
+
+          def changed(left, right, point):
+              x, y = point
+              offsets = [(yy*1440 + x-4)*3 for yy in range(y-4, y+5)]
+              return sum(abs(a-b) for i in offsets for a,b in zip(left[i:i+27], right[i:i+27])) / 243 > 4
+
+          points = (bg1, bg2, face1, face2, edge1, edge2) = (
+              (1233,417), (1233,465), (834,360), (867,396), (834,408), (834,444))
+          phases = []
+          with (root / "startup.log").open("wb") as log:
+              proc = subprocess.Popen([exe, fixture], env=env, stdout=log, stderr=subprocess.STDOUT)
+              try:
+                  # The monitor clock is initialized just before its file is opened.
+                  origin = wait(lambda: time.monotonic() if trace.exists() else None)
+                  window = wait(cad_window)
+                  move((20, 20))
+                  time.sleep(.75)
+                  neutral = shot("neutral")
+                  if neutral == neutral[:3] * (1440*900):
+                      raise RuntimeError("Uniform framebuffer")
+                  shots = []
+                  for index, point in enumerate(points):
+                      move(point)
+                      time.sleep(.3)
+                      shots.append(shot(f"point-{index+1}"))
+                  if any(changed(neutral, s, p) for s in shots[:2] for p in points):
+                      raise RuntimeError("Background points did not preserve the neutral viewport")
+                  if (not all(changed(neutral, shots[i], points[i]) for i in (2,3))
+                          or any(changed(shots[2], shots[3], p) for p in points)):
+                      raise RuntimeError("Same-face points did not produce matching highlights")
+                  other = next((p for i,p in enumerate(points[4:],4)
+                                if changed(neutral,shots[i],p) and changed(shots[2],shots[i],p)
+                                and changed(shots[2],shots[i],face1)), None)
+                  if other is None:
+                      raise RuntimeError("No second face validated by snapshots")
+                  routes = (("background",bg1,bg2), ("same-face",face1,face2), ("change-face",face1,other))
+                  for repeat in range(3):
+                      for j in range(3):
+                          label, a, b = routes[(j+repeat)%3]
+                          move(a)
+                          time.sleep(.75)
+                          for i in range(20):
+                              move(b if i%2==0 else a)
+                              time.sleep(.05)
+                          start = time.monotonic()
+                          moves = []
+                          for i in range(120):
+                              deadline = start + i*.05
+                              time.sleep(max(0, deadline-time.monotonic()))
+                              move(b if i%2==0 else a)
+                              now = time.monotonic()
+                              if now-deadline > .05:
+                                  raise RuntimeError(f"Mouse replay missed its pacing for {label}")
+                              moves.append(round(now-origin,5))
+                          phases.append(dict(label=label,repeat=repeat+1,points=[a,b],submitted=moves))
+                  time.sleep(.5)  # The monitor periodically flushes even while the app is idle.
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"BreezeCAD exited {proc.returncode} during replay")
+              finally:
+                  proc.terminate()
+                  try:
+                      proc.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait()
+
+          (root / "motion.json").write_text(json.dumps(phases, indent=2))
+          events = [json.loads(line) for line in trace.read_text().splitlines()]
+          frames = [e for e in events if e["k"] == "frame"]
+          report = []
+          for phase in phases:
+              moves = phase["submitted"]
+              # Trim boundary frames so monitor clock skew cannot mix adjacent phases.
+              samples = [e for e in frames if moves[0]+.15 <= e["t"] <= moves[-1]-.15]
+              if len(samples) < 70:
+                  raise RuntimeError(f"Insufficient frames in active input interval: {phase['label']} ({len(samples)})")
+              ms = [e["ms"] for e in samples]
+              slow = [e for e in samples if e["ms"] > 33]
+              stages = {key:[e.get("parts", {}).get(key) for e in slow] for key in ("hover","scene","present")}
+              report.append(dict(label=phase["label"],repeat=phase["repeat"],count=len(ms),events=len(moves),
+                                 p95_ms=round(pct(ms,.95),2),over_33_ms=len(slow),slow_stages_ms=stages))
+          summary = json.dumps(report, indent=2)
+          (root / "summary.json").write_text(summary + "\n")
+          print(summary)
           PY
-          python3 scripts/ppm2png.py hover-evidence/calibration.ppm hover-evidence/calibration.png
-          grep -E 'Window: OpenGL|Graphics:|Viewport: OpenGL ready' hover-evidence/startup.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-hover-calibration
+          name: linux-hover-baseline
           path: hover-evidence
           if-no-files-found: warn
 

@@ -245,12 +245,13 @@ void Frame(double ms, const std::vector<prof::Part>& parts) {
     if (!Enabled()) return;
     std::string fields = std::format("\"ms\":{:.2f}", ms);
     // Parts only for frames long enough to matter (a 30 fps frame).
-    if (ms > 33.0 && !parts.empty()) {
+    static const bool hoverProfile = std::getenv("BZ_HOVER_PROFILE") != nullptr;
+    if ((hoverProfile || ms > 33.0) && !parts.empty()) {
         fields += ",\"parts\":{";
         bool first = true;
         for (const prof::Part& p : parts) {
-            if (p.ms < 0.5) continue;
-            fields += std::format("{}{}:{:.1f}", first ? "" : ",", Quote(p.name), p.ms);
+            if (!hoverProfile && p.ms < 0.5) continue;
+            fields += std::format("{}{}:{:.{}f}", first ? "" : ",", Quote(p.name), p.ms, hoverProfile ? 4 : 1);
             first = false;
         }
         fields += '}';

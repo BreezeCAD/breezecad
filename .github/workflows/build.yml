@@ -149,9 +149,10 @@ jobs:
                      BZ_PROBE_DIR=str(probe_dir),
                      XDG_CONFIG_HOME=str(Path(os.environ["RUNNER_TEMP"]) / ("config-" + variant)))
           env.pop("BZ_SCREENSHOT", None)
-          env.pop("BZ_HOVER_IMMEDIATE", None)
+          env["BZ_HOVER_IMMEDIATE"] = "1"  # both keep the previously tested face-only path
+          env.pop("BZ_COMPONENT_HOVER_OVERLAY", None)
           if variant == "immediate":
-              env["BZ_HOVER_IMMEDIATE"] = "1"
+              env["BZ_COMPONENT_HOVER_OVERLAY"] = "1"
 
           def wait(check):
               deadline = time.monotonic() + 15
@@ -348,6 +349,10 @@ jobs:
                       selected = hover("selection-persists",bg1)
                       assert changed(neutral,selected,row_points[0]) and not changed(neutral,selected,row_points[1]), "Viewport click did not select first tree row"
                       assert changed(neutral,selected,top1) and not changed(neutral,selected,other), "Click selection did not stay on first component"
+                      selected_other = hover("selected-first-hover-second",other)
+                      assert changed(neutral,selected_other,row_points[0]) and not changed(neutral,selected_other,row_points[1]), "Hover switched the selected tree row"
+                      selected_back = hover("selected-first-back-on-background",bg1)
+                      assert not any(changed(selected,selected_back,p) for p in (*points,*row_points)), "Returning to the background did not restore the selected appearance"
                       command("click",1)
                       deselected = hover("selection-cleared",bg1)
                       assert not any(changed(neutral,deselected,p) for p in (*points,*row_points)), "Blank click did not clear selection"
@@ -427,7 +432,9 @@ jobs:
                                       p95_ms=round(pct(values,.95),4) if values else None)
               calls = {key:int(sum(recorded(key))) for key in
                        ("hover.redisplay.calls","scene.redraw_full.calls","scene.redraw_immediate.calls")}
+              active_ms = [e["ms"] for e in samples if "hover.move_to" in e.get("parts", {})]
               report.append(dict(label=phase["label"],repeat=phase["repeat"],count=len(ms),events=len(moves),
+                                 active_count=len(active_ms), active_p95_ms=round(pct(active_ms,.95),2) if active_ms else None,
                                  p95_ms=round(pct(ms,.95),2),over_33_ms=len(slow),slow_stages_ms=stages,
                                  timings=timings,calls=calls))
           summary = json.dumps(report, indent=2)
@@ -453,7 +460,13 @@ jobs:
                   assert row["timings"]["hover.pick_full"]["frames"] > 0
                   assert row["timings"]["hover.move_to"]["frames"] > 0
               assert any(r["timings"]["hover.styles_all"]["frames"] for r in rows)
-          print("Assembly performance replay produced all three routes and instrumented timings in both modes")
+          crossing = {name: [r for r in rows if r["label"] == "between-components"]
+                      for name,rows in groups.items()}
+          for before,after in zip(crossing["control"], crossing["immediate"]):
+              assert abs(before["active_count"]-after["active_count"]) <= 2, "Active transition counts differ"
+              assert after["calls"]["scene.redraw_full.calls"] < before["calls"]["scene.redraw_full.calls"], "Component overlay did not avoid full redraw"
+              assert after["active_p95_ms"] < 0.8 * before["active_p95_ms"], "No p95 gain on active transitions"
+          print("Assembly transition timing gates passed")
           PY
       - name: Require the assembly UI regression gates
         if: always()
@@ -466,6 +479,19 @@ jobs:
                 for name in ("control", "immediate")}
           print(json.dumps(ui))
           assert all(report["ok"] for report in ui.values()), "Assembly UI regression gate failed"
+          points = json.loads((root / "control" / "points.json").read_text())[2:]
+          def ppm(variant, name):
+              return (root / variant / f"{name}.ppm").read_bytes().split(b"\n", 3)[3]
+          for shot in ("neutral-after-clear", "first-top-a", "first-side", "second-top", "cleared",
+                       "selection-persists", "selected-first-hover-second", "selected-first-back-on-background"):
+              reference, candidate = (ppm(v, shot) for v in ("control", "immediate"))
+              errors = []
+              for x,y in points:
+                  offsets = [(yy*1440 + x-4)*3 for yy in range(y-4,y+5)]
+                  errors.append(sum(abs(i-j) for k in offsets for i,j in
+                                    zip(reference[k:k+27],candidate[k:k+27]))/243)
+              print(shot, "per-probe RGB difference", errors)
+              assert max(errors) <= 4, f"Visible assembly style differs: {shot}, {errors}"
           PY
       - uses: actions/upload-artifact@v4
         if: always()

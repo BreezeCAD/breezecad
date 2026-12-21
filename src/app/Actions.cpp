@@ -98,6 +98,12 @@ void ActionRegistry::HandleShortcuts(const std::vector<ImGuiKeyChord>& pressed) 
         bool ran = false, known = false;
         for (const auto& a : myActions) {
             if (a.chord != chord || !a.run) continue;
+#if !defined(BZ_MOBILE)
+            const ImGuiContext& g = *GImGui;
+            if ((a.id == "edit.confirm" || a.id == "edit.confirmPad") &&
+                g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID)
+                break;   // the focused field handles the physical Enter itself
+#endif
             known = true;
             if (!a.IsEnabled()) continue;
             mon::Action("key", a.id);

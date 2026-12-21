@@ -217,6 +217,7 @@ struct ShellState {
         int                  button = -1;       ///< the ImGui button that started the gesture
         ImVec2               zoomAt{};          ///< where the drag-zoom started
         bool                 moved = false;
+        const Session*       middleConfirm = nullptr;   ///< document where an unmodified middle press began
         Vec3                 pivot;
         std::optional<Frame> facePlane;   ///< planar face under the cursor at the right click
         ObjectId             faceBody;    ///< and the body it belongs to

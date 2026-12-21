@@ -900,6 +900,15 @@ struct Viewport::Impl {
     bool           dirty = true;
     bool           hoverDirty = false;
     bool           immediateHover = false;
+    bool           tryComponentHoverOverlay = false;
+    bool           componentHoverOverlay = false;
+    Handle(BodyShape) hoverOverlay;
+    ObjectId       overlayBody;
+    bool CanOverlayComponent() const {
+        return tryComponentHoverOverlay && style == DisplayStyle::ShadedWithEdges &&
+               look.bodies.empty() && look.faces.empty() && hiddenBodies.empty() && selectedFaces.empty() &&
+               section.IsNull() && !original.active && !photo && surroundings.model == nullptr;
+    }
 
     /// Picking on the body as it was before an operation (fillet, shell;
     /// see BeginPickingOriginal).
@@ -1092,7 +1101,7 @@ struct Viewport::Impl {
     void ApplyLook(const Shown& s) {
         ClearTextured(s.shape.get());
         const doc::Appearance* bodyLook = look.OfBody(s.body);
-        ApplyStyle(s.shape, s.body == hovered, bodyLook);
+        ApplyStyle(s.shape, s.body == hovered && !componentHoverOverlay, bodyLook);
         s.shape->ClearCustomAspects();
         // Before the faces' own looks: they copy the body's aspect.
         s.shape->Attributes()->ShadingAspect()->Aspect()->SetPolygonOffset(DepthBias(s.depthBias));
@@ -1235,6 +1244,24 @@ struct Viewport::Impl {
         return true;
     }
 
+    void UpdateComponentHoverOverlay() {
+        const auto target = std::find_if(shown.begin(), shown.end(), [&](const Shown& s) { return s.body == hovered; });
+        const bool want = componentHoverOverlay && hovered && target != shown.end();
+        if (want && !dirty && !hoverOverlay.IsNull() && overlayBody == hovered) return;
+        if (!hoverOverlay.IsNull()) {
+            context->Remove(hoverOverlay, false);
+            hoverOverlay.Nullify();
+        }
+        if (!want) return;
+        // The diagnostic copy is never included in selection or in the cached main scene.
+        hoverOverlay = new BodyShape(target->shape->Shape());
+        hoverOverlay->SetZLayer(Graphic3d_ZLayerId_Top);
+        ApplyStyle(hoverOverlay, true);
+        hoverOverlay->Attributes()->ShadingAspect()->Aspect()->SetPolygonOffset(DepthBias(target->depthBias));
+        context->Display(hoverOverlay, AIS_Shaded, -1, false);
+        overlayBody = hovered;
+    }
+
     void ApplyStyleAll() {
         std::optional<prof::Scope> profile;
         if (HoverProfileEnabled()) profile.emplace("hover.styles_all");
@@ -1342,6 +1369,7 @@ bool Viewport::Init(const NativeGlSurface& surface) {
 
     // Opt-in while the depth and selection behaviour is being verified in CI.
     m.immediateHover = std::getenv("BZ_HOVER_IMMEDIATE") != nullptr;
+    m.tryComponentHoverOverlay = m.immediateHover && std::getenv("BZ_COMPONENT_HOVER_OVERLAY") != nullptr;
     // Pre-highlight (hover) and selection styles: a light-blue tint.
     for (auto type : {Prs3d_TypeOfHighlight_LocalDynamic, Prs3d_TypeOfHighlight_Dynamic}) {
         Handle(Prs3d_Drawer) s = m.context->HighlightStyle(type);
@@ -1688,9 +1716,18 @@ void Viewport::SetHiddenBodies(std::vector<ObjectId> bodies) {
 }
 
 void Viewport::SetHoveredBody(ObjectId body) {
-    if (myImpl->hovered == body) return;
-    myImpl->hovered = body;
-    myImpl->ApplyStyleAll();
+    Impl& m = *myImpl;
+    const bool overlay = m.CanOverlayComponent();
+    if (m.hovered == body && overlay == m.componentHoverOverlay) return;
+    m.hovered = body;
+    if (overlay != m.componentHoverOverlay) {
+        m.componentHoverOverlay = overlay;
+        m.ApplyStyleAll();   // enter/leave with a main scene built for the new mode
+    } else if (overlay) {
+        m.hoverDirty = true;
+    } else {
+        m.ApplyStyleAll();
+    }
 }
 
 void Viewport::Render() {
@@ -1717,6 +1754,11 @@ void Viewport::Render() {
     }
     const bool hatchChanged = m.UpdateCaps();
     m.ShowFloorForCamera();
+    if (m.componentHoverOverlay && !m.CanOverlayComponent()) {
+        m.componentHoverOverlay = false;
+        m.ApplyStyleAll();
+    }
+    if (m.componentHoverOverlay || !m.hoverOverlay.IsNull()) m.UpdateComponentHoverOverlay();
     // While a picture is made, frames come for it: the window's own view is
     // drawn only when something changed in it.
     if (m.hoverDirty && !m.dirty && !m.photo && !m.animating && !hatchChanged &&

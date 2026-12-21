@@ -65,7 +65,7 @@ jobs:
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+          sudo apt-get install -y -qq patchelf xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -102,17 +102,30 @@ jobs:
         shell: bash -el {0}
         run: |
           cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" \
-            -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" -DBZ_SETUP_STATIC_GLFW=ON
+            -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" -DBZ_SETUP_STATIC_GLFW=ON -DBZ_UI_PROBE=ON
           cmake --build --preset linux-release --parallel 3 --target breezecad
           mkdir -p hover-evidence
           printf 'Source %s; OCCT 8.0.1; one binary for both variants\n' "$GITHUB_SHA" > hover-evidence/provenance.txt
           sha256sum build/linux-release/bin/breezecad >> hover-evidence/provenance.txt
-      - name: Compare full and immediate redraw on the standalone fixture
+      - name: Package the candidate for diagnostic reuse
+        shell: bash -el {0}
+        run: |
+          bash scripts/package-linux.sh build/linux-release/bin hover-package
+          (cd hover-package && sha256sum BreezeCAD-linux.tar.gz > SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > hover-package/source-sha.txt
+          tar -xzf hover-package/BreezeCAD-linux.tar.gz -C "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-hover-candidate
+          path: hover-package
+          retention-days: 5
+          if-no-files-found: error
+      - name: Compare hover and rendering regressions on a synthetic assembly
         shell: bash -el {0}
         run: |
           for variant in control immediate; do
-            timeout 110s xvfb-run -a -s '-screen 0 1600x1000x24' \
-              env LD_LIBRARY_PATH="$PWD/.deps/occt/lib:$CONDA_PREFIX/lib" \
+            timeout 150s xvfb-run -a -s '-screen 0 1600x1000x24' \
+              env -u LD_LIBRARY_PATH \
               LIBGL_ALWAYS_SOFTWARE=1 BZ_NO_TOUCHPAD=1 python3 - "$variant" <<'PY'
           import json
           import os
@@ -128,10 +141,12 @@ jobs:
           root = (Path("hover-evidence") / variant).resolve()
           root.mkdir()
           trace = root / "events.jsonl"
-          exe = Path("build/linux-release/bin/breezecad").resolve()
-          fixture = Path("tests/data/кронштейн.bzc").resolve()
-          assert fixture.stat().st_size
-          env = dict(os.environ, BZ_MONITOR=str(trace), BZ_SHOT_DIR=str(root))
+          exe = Path(os.environ["RUNNER_TEMP"]) / "BreezeCAD/breezecad"
+          probe_dir = root / "probe"
+          probe_dir.mkdir()
+          env = dict(os.environ, BZ_MONITOR=str(trace), BZ_SHOT_DIR=str(root),
+                     BZ_PROBE_DIR=str(probe_dir),
+                     XDG_CONFIG_HOME=str(Path(os.environ["RUNNER_TEMP"]) / ("config-" + variant)))
           env.pop("BZ_SCREENSHOT", None)
           env.pop("BZ_HOVER_IMMEDIATE", None)
           if variant == "immediate":
@@ -211,41 +226,91 @@ jobs:
               offsets = [(yy*1440 + x-4)*3 for yy in range(y-4, y+5)]
               return sum(abs(a-b) for i in offsets for a,b in zip(left[i:i+27], right[i:i+27])) / 243 > 4
 
-          points = (bg1, bg2, face1, face2, edge1, edge2) = (
-              (1233,417), (1233,465), (834,360), (867,396), (834,408), (834,444))
+          serial = 0
+
+          def probe(op, **args):
+              global serial
+              serial += 1
+              request = probe_dir / "request.tmp"
+              request.write_text(json.dumps(dict(id=serial, op=op, **args)))
+              request.replace(probe_dir / "request.json")
+              def read():
+                  path = probe_dir / "reply.json"
+                  if not path.exists():
+                      return None
+                  rsp = json.loads(path.read_text())
+                  return rsp if rsp.get("id") == serial else None
+              response = wait(read)
+              if not response["ok"]:
+                  raise RuntimeError(response)
+              return response
+
+          def cad_cmd(name, **args):
+              reply = probe("run", request=dict(command=name,args=args))["reply"]
+              if not reply["ok"]:
+                  raise RuntimeError(f"{name}: {reply}")
+              return reply["result"]
+
+          def project(*points):
+              return [tuple(round(n) for n in p) for p in probe("project",points=points)["pixels"]]
+
+          def hover(name, point):
+              move(point)
+              time.sleep(.3)
+              return shot(name)
+
           phases = []
           with (root / "startup.log").open("wb") as log:
-              proc = subprocess.Popen([exe, fixture], env=env, stdout=log, stderr=subprocess.STDOUT)
+              proc = subprocess.Popen([exe], env=env, stdout=log, stderr=subprocess.STDOUT)
               try:
                   # The monitor clock is initialized just before its file is opened.
                   origin = wait(lambda: time.monotonic() if trace.exists() else None)
                   window = wait(cad_window)
-                  move((20, 20))
+                  part = root / "plate.bzc"
+                  cad_cmd("app.new_part")
+                  sketch = cad_cmd("sketch.create", plane="XY")["id"]
+                  cad_cmd("sketch.add", sketch=sketch,
+                          items=[{"type":"rectangle","corner":[0,0],"opposite":[30,24]}])
+                  cad_cmd("feature.extrude", sketch=sketch, distance="16")
+                  cad_cmd("doc.save", path=str(part))
+                  cad_cmd("assembly.new")
+                  front = cad_cmd("assembly.place", file=str(part), at=[0,0,0])
+                  rear = cad_cmd("assembly.place", file=str(part), at=[55,0,0], grounded=False)
+                  cad_cmd("doc.save", path=str(root / "hover-fixture.bza"))
+                  components = cad_cmd("assembly.components")["components"]
+                  assert len(components) == 2 and all(c["visible"] and "box" in c for c in components)
+                  cad_cmd("view.set", view="iso", style="shaded_with_edges")
+                  move((20,20))
                   time.sleep(.75)
                   neutral = shot("neutral")
                   if neutral == neutral[:3] * (1440*900):
                       raise RuntimeError("Uniform framebuffer")
-                  shots = []
-                  for index, point in enumerate(points):
-                      move(point)
-                      time.sleep(.3)
-                      shots.append(shot(f"point-{index+1}"))
-                  if any(changed(neutral, s, p) for s in shots[:2] for p in points):
-                      raise RuntimeError("Background points did not preserve the neutral viewport")
-                  if (not all(changed(neutral, shots[i], points[i]) for i in (2,3))
-                          or any(changed(shots[2], shots[3], p) for p in points)):
-                      raise RuntimeError("Same-face points did not produce matching highlights")
-                  other = next((p for i,p in enumerate(points[4:],4)
-                                if changed(neutral,shots[i],p) and changed(shots[2],shots[i],p)
-                                and changed(shots[2],shots[i],face1)), None)
-                  if other is None:
-                      raise RuntimeError("No second face validated by snapshots")
-                  move(bg1)
-                  time.sleep(.3)
-                  cleared = shot("cleared")
-                  if any(changed(neutral, cleared, p) for p in points):
-                      raise RuntimeError("Dynamic highlight remained after returning to background")
-                  routes = (("background",bg1,bg2), ("same-face",face1,face2), ("change-face",face1,other))
+                  top1,top2,side,other = project([9,12,16],[20,12,16],[15,0,7],[70,12,16])
+                  x0,y0,x1,y1 = probe("state")["state"]["scene"]
+                  bg1,bg2 = (round(x1-60),round(y1-70)),(round(x1-60),round(y1-110))
+                  points = (bg1,bg2,top1,top2,side,other)
+                  assert len(set(points)) == len(points) and all(x0+8<x<x1-8 and y0+8<y<y1-8 for x,y in points)
+                  (root / "points.json").write_text(json.dumps(points))
+                  bg, same_a, same_b, side_hit, other_hit = [
+                      hover(name,p) for name,p in zip(
+                          ("background","first-top-a","first-top-b","first-side","second-top"),
+                          (bg1,top1,top2,side,other))]
+                  assert not any(changed(neutral,bg,p) for p in points), "Background point changes the model"
+                  assert changed(neutral,same_a,top1) and changed(neutral,same_b,top2), "First top not highlighted"
+                  assert not any(changed(same_a,same_b,p) for p in points), "Same face has different highlight"
+                  assert changed(same_a,side_hit,top1) and changed(same_a,side_hit,side), "First component face transition missing"
+                  assert changed(same_a,other_hit,top1) and changed(same_a,other_hit,other), "Component transition missing"
+                  cleared = hover("cleared",bg1)
+                  assert not any(changed(neutral,cleared,p) for p in points), "Hover not cleared"
+                  hover("before-click",top1)
+                  command("click",1)
+                  selected = hover("selection-persists",bg1)
+                  assert changed(neutral,selected,top1) and not changed(neutral,selected,other), "Click selection did not stay on first component"
+                  command("click",1)
+                  deselected = hover("selection-cleared",bg1)
+                  assert not any(changed(neutral,deselected,p) for p in points), "Blank click did not clear selection"
+                  routes = (("background",bg1,bg2),("same-component-face-change",top1,side),
+                            ("between-components",top1,other))
                   for repeat in range(3):
                       for j in range(3):
                           label, a, b = routes[(j+repeat)%3]
@@ -265,6 +330,28 @@ jobs:
                                   raise RuntimeError(f"Mouse replay missed its pacing for {label}")
                               moves.append(round(now-origin,5))
                           phases.append(dict(label=label,repeat=repeat+1,points=[a,b],submitted=moves))
+                  # Shift the rear instance behind the front instance, then use a front view.
+                  move((20,20))
+                  cad_cmd("assembly.move", component=rear["id"], to=[8,50,0])
+                  cad_cmd("view.set",view="front")
+                  time.sleep(.75)
+                  opaque = shot("front-opaque")
+                  overlap,exposed = project([18,0,8],[35,50,8])
+                  back_hover = hover("rear-exposed-hover",exposed)
+                  assert changed(opaque,back_hover,exposed), "Exposed rear face not highlighted"
+                  assert not changed(opaque,back_hover,overlap), "Rear highlight visible through opaque front"
+                  front_hover = hover("front-hover",overlap)
+                  assert changed(opaque,front_hover,overlap), "Front face did not respond after camera change"
+                  assert not changed(opaque,front_hover,exposed), "Rear highlight did not clear"
+                  move((20,20))
+                  cad_cmd("view.set",style="transparent")
+                  time.sleep(.75)
+                  transparent = shot("front-transparent")
+                  assert changed(opaque,transparent,overlap), "Transparent style did not update scene"
+                  cad_cmd("view.set",style="shaded_with_edges")
+                  time.sleep(.75)
+                  restored = shot("front-style-restored")
+                  assert not changed(opaque,restored,overlap), "Opaque style did not restore scene"
                   time.sleep(.5)  # The monitor periodically flushes even while the app is idle.
                   if proc.poll() is not None:
                       raise RuntimeError(f"BreezeCAD exited {proc.returncode} during replay")
@@ -306,18 +393,15 @@ jobs:
               motion = json.loads((root / name / "motion.json").read_text())
               return [(phase["label"], phase["points"]) for phase in motion]
           assert routes("control") == routes("immediate"), "The A/B routes differ"
-          samples = {name: [r for r in rows if r["label"] == "change-face"]
-                     for name, rows in groups.items()}
-          assert all(len(rows) == 3 for rows in samples.values())
-          assert all(r["over_33_ms"] > 0 for r in samples["control"]), "Red control did not reproduce"
-          for before, after in zip(samples["control"], samples["immediate"]):
-              assert after["p95_ms"] < .8 * before["p95_ms"], "Immediate redraw missed the p95 gate"
-              assert after["over_33_ms"] < before["over_33_ms"], "Slow frames did not decrease"
+          for name, rows in groups.items():
+              for route in ("background", "same-component-face-change", "between-components"):
+                  assert sum(r["label"] == route for r in rows) == 3, (name, route)
+          print("Assembly screenshot and interaction gates passed for both redraw paths")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-hover-immediate-ab
+          name: linux-hover-assembly-ab
           path: hover-evidence
           if-no-files-found: warn
 

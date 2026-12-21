@@ -79,7 +79,7 @@ def run(new):
     assert len(b.run("part.tree")["features"]) == initial
 
     initial, point = open_plane(b)
-    b.fill("offset", "???", confirm=None)
+    b.fill("field:value", "???", confirm=None, exact=False)
     b.click_at(*point, button=2)
     assert operation_is_open(b), "Invalid value was accepted"
     b.key("Escape")

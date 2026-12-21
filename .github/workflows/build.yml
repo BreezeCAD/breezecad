@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
@@ -287,14 +287,6 @@ jobs:
                   assert changed(same_a,other_hit,top1) and changed(same_a,other_hit,other), "Component transition missing"
                   cleared = hover("cleared",bg1)
                   assert not any(changed(neutral,cleared,p) for p in points), "Hover not cleared"
-                  hover("before-click",top1)
-                  command("click",1)
-                  selected = hover("selection-persists",bg1)
-                  assert changed(neutral,selected,row_points[0]) and not changed(neutral,selected,row_points[1]), "Viewport click did not select first tree row"
-                  assert changed(neutral,selected,top1) and not changed(neutral,selected,other), "Click selection did not stay on first component"
-                  command("click",1)
-                  deselected = hover("selection-cleared",bg1)
-                  assert not any(changed(neutral,deselected,p) for p in (*points,*row_points)), "Blank click did not clear selection"
                   routes = (("background",bg1,bg2),("same-component-face-change",top1,side),
                             ("between-components",top1,other))
                   for repeat in range(3):
@@ -316,28 +308,58 @@ jobs:
                                   raise RuntimeError(f"Mouse replay missed its pacing for {label}")
                               moves.append(round(now-origin,5))
                           phases.append(dict(label=label,repeat=repeat+1,points=[a,b],submitted=moves))
-                  # Shift the rear instance behind the front instance, then use a front view.
-                  move((20,20))
-                  cad_cmd("assembly.move", component=rear["id"], to=[8,50,0])
-                  cad_cmd("view.set",view="front")
-                  time.sleep(.75)
-                  opaque = shot("front-opaque")
-                  overlap,exposed = project([18,0,8],[35,50,8])
-                  back_hover = hover("rear-exposed-hover",exposed)
-                  assert changed(opaque,back_hover,exposed), "Exposed rear face not highlighted"
-                  assert not changed(opaque,back_hover,overlap), "Rear highlight visible through opaque front"
-                  front_hover = hover("front-hover",overlap)
-                  assert changed(opaque,front_hover,overlap), "Front face did not respond after camera change"
-                  assert not changed(opaque,front_hover,exposed), "Rear highlight did not clear"
-                  move((20,20))
-                  cad_cmd("view.set",style="transparent")
-                  time.sleep(.75)
-                  transparent = shot("front-transparent")
-                  assert changed(opaque,transparent,overlap), "Transparent style did not update scene"
-                  cad_cmd("view.set",style="shaded_with_edges")
-                  time.sleep(.75)
-                  restored = shot("front-style-restored")
-                  assert not changed(opaque,restored,overlap), "Opaque style did not restore scene"
+                  try:
+                      hover("before-click",top1)
+                      command("click",1)
+                      selected = hover("selection-persists",bg1)
+                      assert changed(neutral,selected,row_points[0]) and not changed(neutral,selected,row_points[1]), "Viewport click did not select first tree row"
+                      assert changed(neutral,selected,top1) and not changed(neutral,selected,other), "Click selection did not stay on first component"
+                      command("click",1)
+                      deselected = hover("selection-cleared",bg1)
+                      assert not any(changed(neutral,deselected,p) for p in (*points,*row_points)), "Blank click did not clear selection"
+                      # Shift the rear instance behind the front instance, then use a front view.
+                      move((20,20))
+                      cad_cmd("assembly.move", component=rear["id"], to=[8,50,0])
+                      cad_cmd("view.set",view="front")
+                      time.sleep(.75)
+                      opaque = shot("front-opaque")
+                      overlap,exposed = project([18,0,8],[35,50,8])
+                      back_hover = hover("rear-exposed-hover",exposed)
+                      assert changed(opaque,back_hover,exposed), "Exposed rear face not highlighted"
+                      assert not changed(opaque,back_hover,overlap), "Rear highlight visible through opaque front"
+                      front_hover = hover("front-hover",overlap)
+                      assert changed(opaque,front_hover,overlap), "Front face did not respond after camera change"
+                      assert not changed(opaque,front_hover,exposed), "Rear highlight did not clear"
+                      move((20,20))
+                      cad_cmd("view.set",style="transparent")
+                      time.sleep(.75)
+                      transparent = shot("front-transparent")
+                      front_only, behind_edge = project([4,0,8],[12,0,8])
+                      assert all(0 < x < 1440 and 0 < y < 900 for x,y in (front_only,behind_edge))
+                      def contrast(image, left, right):
+                          def color(p):
+                              x,y = p
+                              i = (y*1440+x)*3
+                              return image[i:i+3]
+                          return sum(abs(a-b) for a,b in zip(color(left),color(right))) / 3
+                      vals = {k:contrast(im,front_only,behind_edge)
+                              for k,im in (("opaque",opaque),("transparent",transparent))}
+                      print("Front view style contrast across hidden rear edge:", vals)
+                      assert vals["opaque"] < 3 and vals["transparent"] > 5, "Rear overlap not revealed in transparent style"
+                      assert changed(opaque,transparent,front_only), "Front-only surface did not become translucent"
+                      cad_cmd("view.set",style="shaded_with_edges")
+                      time.sleep(.75)
+                      restored = shot("front-style-restored")
+                      vals["restored"] = contrast(restored,front_only,behind_edge)
+                      (root / "style-evidence.json").write_text(json.dumps(dict(points=[front_only,behind_edge],contrast=vals)))
+                      assert vals["restored"] < 3 and not any(changed(opaque,restored,p) for p in
+                                  (front_only,behind_edge,overlap,exposed)), "Opaque style did not restore scene"
+                  except (AssertionError, RuntimeError, subprocess.CalledProcessError) as error:
+                      ui_result = {"ok": False, "error": str(error)}
+                  else:
+                      ui_result = {"ok": True}
+                  (root / "ui-regressions.json").write_text(json.dumps(ui_result))
+                  print(f"{variant} UI regression result: {ui_result}", flush=True)
                   time.sleep(.5)  # The monitor periodically flushes even while the app is idle.
                   if proc.poll() is not None:
                       raise RuntimeError(f"BreezeCAD exited {proc.returncode} during replay")
@@ -383,7 +405,19 @@ jobs:
           for name, rows in groups.items():
               for route in ("background", "same-component-face-change", "between-components"):
                   assert sum(r["label"] == route for r in rows) == 3, (name, route)
-          print("Assembly screenshot and interaction gates passed for both redraw paths")
+          print("Assembly performance replay produced all three routes in both modes")
+          PY
+      - name: Require the assembly UI regression gates
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("hover-evidence")
+          ui = {name: json.loads((root / name / "ui-regressions.json").read_text())
+                for name in ("control", "immediate")}
+          print(json.dumps(ui))
+          assert all(report["ok"] for report in ui.values()), "Assembly UI regression gate failed"
           PY
       - uses: actions/upload-artifact@v4
         if: always()

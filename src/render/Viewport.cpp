@@ -82,6 +82,7 @@
 #if defined(BZ_MOBILE)
 #include <chrono>
 #include <cstdlib>
+#include <optional>
 #else
 #include <GLFW/glfw3.h>   // glfwGetTime for camera animation
 #endif
@@ -102,6 +103,11 @@
 
 namespace bz::render {
 namespace {
+bool HoverProfileEnabled() {
+    static const bool enabled = std::getenv("BZ_HOVER_PROFILE") != nullptr;
+    return enabled;
+}
+
 
 /// Lights that follow the camera: a key light from the upper left and a
 /// weaker fill from the right, plus ambient. A single light straight along
@@ -1230,9 +1236,12 @@ struct Viewport::Impl {
     }
 
     void ApplyStyleAll() {
+        std::optional<prof::Scope> profile;
+        if (HoverProfileEnabled()) profile.emplace("hover.styles_all");
         for (const Shown& s : shown) {
             ApplyLook(s);
             context->Redisplay(s.shape, false);
+            if (profile) prof::Add("hover.redisplay.calls", 1.0);
         }
         if (!selectedFaces.empty()) ShowSelected();   // redisplayed shapes come back unselected
         view->SetComputedMode(style == DisplayStyle::HiddenLines);
@@ -1548,7 +1557,11 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
     // Redraw only when what is under the cursor changed: moving across one
     // face must not repaint the whole model on every mouse event.
     const Handle(SelectMgr_EntityOwner) before = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
-    m.context->MoveTo(px, py, m.view, false);
+    {
+        std::optional<prof::Scope> profile;
+        if (HoverProfileEnabled()) profile.emplace("hover.move_to");
+        m.context->MoveTo(px, py, m.view, false);
+    }
     const Handle(SelectMgr_EntityOwner) after = m.context->HasDetected() ? m.context->DetectedOwner() : nullptr;
     if (before != after) {
         if (m.immediateHover) m.hoverDirty = true;
@@ -1685,6 +1698,7 @@ void Viewport::Render() {
     const Handle(OpenGl_Context) gl = m.GlContext();
     if (gl.IsNull()) {
         // The OpenGL context is created lazily by the first redraw.
+        if (HoverProfileEnabled()) prof::Add("scene.redraw_full.calls", 1.0);
         m.view->Redraw();
     }
     const Handle(OpenGl_Context) ctx = m.GlContext();
@@ -1708,8 +1722,10 @@ void Viewport::Render() {
     if (m.hoverDirty && !m.dirty && !m.photo && !m.animating && !hatchChanged &&
         !m.view->IsInvalidated() && !m.view->ComputedMode()) {
         prof::Scope profile("scene.immediate");
+        if (HoverProfileEnabled()) prof::Add("scene.redraw_immediate.calls", 1.0);
         m.view->RedrawImmediate();
     } else if (m.dirty || !m.photo || m.animating || hatchChanged) {
+        if (HoverProfileEnabled()) prof::Add("scene.redraw_full.calls", 1.0);
         m.view->Redraw();
     }
     m.hoverDirty = false;
@@ -2266,6 +2282,8 @@ bool Viewport::StepAnimation(double now) {
 }
 
 std::optional<PickResult> Viewport::Pick(Vec2 pixel) {
+    std::optional<prof::Scope> profile;
+    if (HoverProfileEnabled()) profile.emplace("hover.pick_full");
     Impl& m = *myImpl;
     if (m.shown.empty()) return std::nullopt;
     const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));

@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
@@ -260,6 +260,22 @@ jobs:
                   points = (bg1,bg2,top1,top2,side,other)
                   assert len(set(points)) == len(points) and all(x0+8<x<x1-8 and y0+8<y<y1-8 for x,y in points)
                   (root / "points.json").write_text(json.dumps(points))
+                  rows = sorted(probe("items", contains="tree:plate")["items"],
+                                key=lambda item: item["rect"][1])
+                  assert len(rows) == 2, f"Expected two plate rows: {rows}"
+                  row_points = [(round(row["rect"][2]-38), round((row["rect"][1]+row["rect"][3])/2))
+                                for row in rows]
+                  assert all(x+5 < x0 for x,y in row_points)
+                  (root / "selection-rows.json").write_text(json.dumps([
+                      dict(id=component["id"], label=row["label"], pixel=p)
+                      for component,row,p in zip(components,rows,row_points)]))
+                  selected_after_insert = neutral
+                  move(bg1)
+                  command("click",1)
+                  neutral = hover("neutral-after-clear",bg1)
+                  assert changed(selected_after_insert,neutral,other), "Blank click did not clear inserted component"
+                  assert changed(selected_after_insert,neutral,row_points[1]), "Second tree row did not clear"
+                  assert not changed(selected_after_insert,neutral,top1), "Blank click affected first component"
                   bg, same_a, same_b, side_hit, other_hit = [
                       hover(name,p) for name,p in zip(
                           ("background","first-top-a","first-top-b","first-side","second-top"),
@@ -274,10 +290,11 @@ jobs:
                   hover("before-click",top1)
                   command("click",1)
                   selected = hover("selection-persists",bg1)
+                  assert changed(neutral,selected,row_points[0]) and not changed(neutral,selected,row_points[1]), "Viewport click did not select first tree row"
                   assert changed(neutral,selected,top1) and not changed(neutral,selected,other), "Click selection did not stay on first component"
                   command("click",1)
                   deselected = hover("selection-cleared",bg1)
-                  assert not any(changed(neutral,deselected,p) for p in points), "Blank click did not clear selection"
+                  assert not any(changed(neutral,deselected,p) for p in (*points,*row_points)), "Blank click did not clear selection"
                   routes = (("background",bg1,bg2),("same-component-face-change",top1,side),
                             ("between-components",top1,other))
                   for repeat in range(3):

@@ -54,7 +54,7 @@ jobs:
   hover-fps-linux:
     if: ${{ github.ref == 'refs/heads/fix/hover-fps-diagnostics' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.hover_fps)) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 12
     permissions:
       actions: read
       contents: read
@@ -62,64 +62,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Install the existing Xvfb and Mesa start-check dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+          sudo apt-get install -y -qq xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
-      - uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-name: bz
-          condarc: |
-            channels:
-              - conda-forge
-          create-args: >-
-            cmake ninja gxx_linux-64=13 sysroot_linux-64=2.28
-            freetype fontconfig expat glfw libgl-devel xorg-libx11 xorg-libxi
-            xorg-libxrandr xorg-libxinerama xorg-libxcursor xorg-libxext xorg-xorgproto
-          cache-environment: false
-      # OCCT: our own build, the same on every system (scripts/deps/build-occt.sh,
-      # ADR-0001), kept in the Actions cache.
-      - name: Restore OCCT
-        id: occt
-        uses: actions/cache/restore@v4
-        with:
-          path: .deps/occt
-          key: occt-linux-conda-gcc13-glibc228-${{ hashFiles('scripts/deps/build-occt.sh') }}
-      - name: Build OCCT (first run)
-        shell: bash -el {0}
-        if: steps.occt.outputs.cache-hit != 'true'
+      - name: Verify and reuse the exact overlay candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set +e
-          # Three at a time, as the BreezeCAD build below: four ran the runner out of memory.
-          JOBS=3 CMAKE_PREFIX_PATH="$CONDA_PREFIX" SRC="$RUNNER_TEMP/occt-src" bash scripts/deps/build-occt.sh linux .deps/occt > occt.log 2>&1
-          status=$?
-          tail -4 occt.log
-          # On a failure: the compiler's own lines, not just ninja's last one.
-          [ $status -eq 0 ] || grep -E -A12 'FAILED:|error:|Error|Killed|internal compiler' occt.log | head -80
-          exit $status
-      - name: Build candidate with the existing release preset
-        shell: bash -el {0}
-        run: |
-          cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" \
-            -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" -DBZ_SETUP_STATIC_GLFW=ON -DBZ_UI_PROBE=ON
-          cmake --build --preset linux-release --parallel 3 --target breezecad
-          mkdir -p hover-evidence
-          printf 'Source %s; OCCT 8.0.1; one binary for both variants\n' "$GITHUB_SHA" > hover-evidence/provenance.txt
-          sha256sum build/linux-release/bin/breezecad >> hover-evidence/provenance.txt
-      - name: Package the candidate for diagnostic reuse
-        shell: bash -el {0}
-        run: |
-          bash scripts/package-linux.sh build/linux-release/bin hover-package
-          (cd hover-package && sha256sum BreezeCAD-linux.tar.gz > SHA256SUMS)
-          printf '%s\n' "$GITHUB_SHA" > hover-package/source-sha.txt
-          tar -xzf hover-package/BreezeCAD-linux.tar.gz -C "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-hover-candidate
-          path: hover-package
-          retention-days: 5
-          if-no-files-found: error
+          source=160d9989438782fdd1868dbfc533f6f2b6f15b88
+          git diff --exit-code "$source" HEAD -- . ':(exclude).github/workflows/build.yml'
+          archive="$RUNNER_TEMP/hover-package.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17407047701/zip" > "$archive"
+          echo "48dd41534c7326a115fff6baaa4f157f2f925fb09825790b51f317912e58fbe5  $archive" | sha256sum --check
+          mkdir -p hover-evidence "$RUNNER_TEMP/hover-package"
+          unzip -q "$archive" -d "$RUNNER_TEMP/hover-package"
+          (
+            cd "$RUNNER_TEMP/hover-package"
+            test "$(cat source-sha.txt)" = "$source"
+            sha256sum --check SHA256SUMS
+            tar -xzf BreezeCAD-linux.tar.gz -C "$RUNNER_TEMP"
+          )
+          printf 'binary source %s; harness %s; archive 17407047701\n' "$source" "$GITHUB_SHA" > hover-evidence/provenance.txt
       - name: Compare hover and rendering regressions on a synthetic assembly
         shell: bash -el {0}
         run: |
@@ -459,7 +425,14 @@ jobs:
               for row in rows:
                   assert row["timings"]["hover.pick_full"]["frames"] > 0
                   assert row["timings"]["hover.move_to"]["frames"] > 0
-              assert any(r["timings"]["hover.styles_all"]["frames"] for r in rows)
+              for row in rows:
+                  if row["label"] != "between-components":
+                      continue
+                  calls = row["timings"]["hover.styles_all"]["frames"]
+                  if name == "control":
+                      assert calls > 0, "Control did not exercise ApplyStyleAll"
+                  else:
+                      assert calls == 0, "Immediate transitions still ran ApplyStyleAll"
           crossing = {name: [r for r in rows if r["label"] == "between-components"]
                       for name,rows in groups.items()}
           for before,after in zip(crossing["control"], crossing["immediate"]):

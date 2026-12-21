@@ -21,7 +21,7 @@ name: build
 # one failing does not stop the others (only the publishing waits for all).
 on:
   push:
-    branches: [next, main]
+    branches: [next, main, 'fix/part-tree-hide-sketches']
     paths-ignore: ['docs/**', 'translations/**', '**/*.md']
   pull_request:
     paths-ignore: ['docs/**', 'translations/**', '**/*.md']
@@ -42,7 +42,85 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  part-tree-hide-sketches-linux:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/fix/part-tree-hide-sketches' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the existing Xvfb and Mesa start-check dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xdotool libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+            libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: bz
+          condarc: |
+            channels:
+              - conda-forge
+          create-args: >-
+            cmake ninja gxx_linux-64=13 sysroot_linux-64=2.28
+            freetype fontconfig expat glfw libgl-devel xorg-libx11 xorg-libxi
+            xorg-libxrandr xorg-libxinerama xorg-libxcursor xorg-libxext xorg-xorgproto
+          cache-environment: false
+      # OCCT: our own build, the same on every system (scripts/deps/build-occt.sh,
+      # ADR-0001), kept in the Actions cache.
+      - name: Restore OCCT
+        id: occt
+        uses: actions/cache/restore@v4
+        with:
+          path: .deps/occt
+          key: occt-linux-conda-gcc13-glibc228-${{ hashFiles('scripts/deps/build-occt.sh') }}
+      - name: Build OCCT (first run)
+        shell: bash -el {0}
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: |
+          set +e
+          # Three at a time, as the BreezeCAD build below: four ran the runner out of memory.
+          JOBS=3 CMAKE_PREFIX_PATH="$CONDA_PREFIX" SRC="$RUNNER_TEMP/occt-src" bash scripts/deps/build-occt.sh linux .deps/occt > occt.log 2>&1
+          status=$?
+          tail -4 occt.log
+          # On a failure: the compiler's own lines, not just ninja's last one.
+          [ $status -eq 0 ] || grep -E -A12 'FAILED:|error:|Error|Killed|internal compiler' occt.log | head -80
+          exit $status
+      - name: Build candidate with the existing release preset
+        shell: bash -el {0}
+        run: |
+          cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" \
+            -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" -DBZ_SETUP_STATIC_GLFW=ON -DBZ_UI_PROBE=ON
+          cmake --build --preset linux-release --parallel 3 --target breezecad
+      - name: Run the part tree regression through the GUI bench
+        shell: bash -el {0}
+        run: |
+          mkdir -p "$RUNNER_TEMP/part-tree-hide-sketches"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/part-tree-hide-sketches/source-sha.txt"
+          sha256sum build/linux-release/bin/breezecad >> "$RUNNER_TEMP/part-tree-hide-sketches/source-sha.txt"
+          export BZ_BIN="$PWD/build/linux-release/bin/breezecad"
+          export LD_LIBRARY_PATH="$PWD/.deps/occt/lib:$CONDA_PREFIX/lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code be504e4e28837c7ac6f877dbcad2e2118ac78886 HEAD -- src
+          test -f tools/bench/scenarios/part_tree_hide_sketches.py
+          python3 tools/bench/run.py --work "$RUNNER_TEMP/part-tree-hide-sketches" part_tree_hide_sketches
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: part-tree-hide-sketches-linux
+          path: |
+            ${{ runner.temp }}/part-tree-hide-sketches/source-sha.txt
+            ${{ runner.temp }}/part-tree-hide-sketches/**/*.log
+            ${{ runner.temp }}/part-tree-hide-sketches/**/*.jsonl
+            ${{ runner.temp }}/part-tree-hide-sketches/**/shots/
+          retention-days: 5
+          if-no-files-found: warn
+
   windows:
+    if: ${{ github.ref != 'refs/heads/fix/part-tree-hide-sketches' }}
     timeout-minutes: 90
     runs-on: windows-latest
     env:
@@ -324,6 +402,7 @@ jobs:
           retention-days: 3
 
   linux:
+    if: ${{ github.ref != 'refs/heads/fix/part-tree-hide-sketches' }}
     timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
@@ -618,6 +697,7 @@ jobs:
           retention-days: 7
 
   macos:
+    if: ${{ github.ref != 'refs/heads/fix/part-tree-hide-sketches' }}
     timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).

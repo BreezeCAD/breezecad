@@ -32,6 +32,8 @@
 #include "app/mobile/Cursor.h"
 #include "platform/Window.h"
 
+#include <imgui_internal.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -187,13 +189,33 @@ bool Navigate(AppContext& app, Session& session, const ViewportFrame& vf, bool s
     const ImVec2 mouse = ImGui::GetMousePos();
     const MouseNavigation& m = app.settings.mouse;
     const bool busy = nav.orbiting || nav.panning || nav.zooming;
+#if !defined(BZ_MOBILE)
+    const bool modified = io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper;
+    const ImGuiContext& g = *GImGui;
+    const bool textOwnsEnter = io.WantTextInput || (g.ActiveId != 0 && g.ActiveId == g.InputTextState.ID);
+    const bool confirmHovered = sceneHovered ||
+        (textOwnsEnter && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
+    if (modified || ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Middle, 3.0f))
+        nav.middleConfirm = nullptr;
+#endif
 
     // A press starts the gesture bound to that button and the modifiers held.
     for (int button : {ImGuiMouseButton_Right, ImGuiMouseButton_Middle}) {
+#if !defined(BZ_MOBILE)
+        if (button == ImGuiMouseButton_Middle && !busy && !sceneHovered && confirmHovered &&
+            app.settings.middleClickConfirms && !modified && ImGui::IsMouseClicked(button)) {
+            nav.button = -3;   // the field keeps its focus; this is not a navigation gesture
+            nav.middleConfirm = &session;
+            continue;
+        }
+#endif
         if (busy || !sceneHovered || !ImGui::IsMouseClicked(button)) continue;
         const auto matches = [&](const MouseGesture& g) { return ImGuiButton(g.button) == button && ModifierHeld(g.modifier); };
         nav.moved = false;
         nav.button = button;
+#if !defined(BZ_MOBILE)
+        nav.middleConfirm = button == ImGuiMouseButton_Middle && !modified ? &session : nullptr;
+#endif
         if (matches(m.orbit)) {
             nav.orbiting = true;
             ChooseOrbitPivot(app, vf, mouse);
@@ -220,8 +242,29 @@ bool Navigate(AppContext& app, Session& session, const ViewportFrame& vf, bool s
     // of a chain, an operation, a constraint. KOMPAS-3D works this way.
     const auto middleClick = [&] {
         if (!app.settings.middleClickConfirms) return;
+#if !defined(BZ_MOBILE)
+        if (nav.middleConfirm != &session || !confirmHovered || app.shell.paletteOpen ||
+            app.shell.marking.open || app.shell.marking.armed || app.shell.waiting.locked ||
+            app.shell.closeRequest || app.shell.quitRequested || !app.shell.captureShortcut.empty() ||
+            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) || ui::EnterPressed(false) ||
+            std::find(app.pressedChords.begin(), app.pressedChords.end(), ImGuiKey_Enter) != app.pressedChords.end())
+            return;
+
+        if (!textOwnsEnter && (session.mode != EditMode::Sketch || app.ops.Active())) {
+            // ImGui's key queue reaches fields, but does not reach GLFW's action queue.
+            // Run the existing action after drawing, just like the operation buttons.
+            app.Later([&app, target = &session, operation = app.ops.Active()] {
+                if (app.Doc() == target && app.ops.Active() == operation && !app.workspace.ShowsHome() &&
+                    !app.shell.closeRequest && !app.shell.quitRequested &&
+                    !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+                    app.actions.Run("edit.confirm");
+            });
+            return;
+        }
+#else
         const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Middle, 0.0f);
         if (std::abs(d.x) > 3.0f || std::abs(d.y) > 3.0f) return;
+#endif
         ImGuiIO& w = ImGui::GetIO();
         w.AddKeyEvent(ImGuiKey_Enter, true);   // trickled: down this frame, up the next
         w.AddKeyEvent(ImGuiKey_Enter, false);

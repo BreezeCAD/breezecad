@@ -29,7 +29,7 @@ def check_plane(b, initial, key, point):
     assert len(b.run("part.tree")["features"]) == initial, key
 
 
-def dimension(b):
+def dimension(b, key):
     b.run("app.new_part")
     sketch = b.run("sketch.create", name="Confirm dimension", plane="XY")["id"]
     b.run("sketch.add", sketch=sketch,
@@ -47,7 +47,10 @@ def dimension(b):
     b.key("ctrl+a")
     b.type("24")
     x0, y0, x1, y1 = b.state()["scene"]
-    b.click_at(x1 - 70, y1 - 75, button=2)
+    if key == "wheel":
+        b.click_at(x1 - 70, y1 - 75, button=2)
+    else:
+        b.key(key)
     b.settle()
     after = b.run("sketch.get", sketch=sketch)
     assert after["constraints"][0]["parameter"]["expression"] == "24"
@@ -59,7 +62,8 @@ def dimension(b):
     assert isclose(b.run("sketch.get", sketch=sketch)["circles"][0]["radius"], 10, abs_tol=1e-5)
 
 
-def run(b):
+def run(new):
+    b = new()
     for key in ("Return", "KP_Enter", "wheel"):
         initial, point = open_plane(b)
         b.click_at(*point)
@@ -80,4 +84,5 @@ def run(b):
     assert operation_is_open(b), "Invalid value was accepted"
     b.key("Escape")
     assert len(b.run("part.tree")["features"]) == initial
-    dimension(b)
+    for key in ("Return", "KP_Enter", "wheel"):
+        dimension(new(), key)

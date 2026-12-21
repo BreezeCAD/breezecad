@@ -459,9 +459,11 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
 
     // Which sketch each operation uses: those sketches nest under it.
     std::unordered_map<ObjectId, ObjectId> consumedBy;
-    for (const auto& f : d.Features())
-        if (const auto* op = dynamic_cast<const doc::SketchSolidFeature*>(f.get()))
-            if (!consumedBy.count(op->sketch)) consumedBy[op->sketch] = op->id;
+    if (app.settings.hideConsumedSketches) {
+        for (const auto& f : d.Features())
+            if (const auto* op = dynamic_cast<const doc::SketchSolidFeature*>(f.get()))
+                consumedBy.try_emplace(op->sketch, op->id);
+    }
 
     // The first solid makes the part's body: "new body" is marked only after it.
     ObjectId firstSolid{};
@@ -597,9 +599,11 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
             if (!nested) {
                 // Children: sketches this operation consumes.
                 std::vector<std::size_t> children;
-                for (std::size_t j = 0; j < d.FeatureCount(); ++j) {
-                    const auto it = consumedBy.find(d.Features()[j]->id);
-                    if (it != consumedBy.end() && it->second == f.id && j < i) children.push_back(j);
+                if (!consumedBy.empty()) {
+                    for (std::size_t j = 0; j < i; ++j) {
+                        const auto it = consumedBy.find(d.Features()[j]->id);
+                        if (it != consumedBy.end() && it->second == f.id) children.push_back(j);
+                    }
                 }
                 const bool open = draw(f, i, 1, !children.empty());
                 if (open)
@@ -624,6 +628,14 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
     ImGui::EndGroup();
     // An imported body chosen in the tree: where it came from, «Обновить из файла».
     if (session.selectedFeature) DrawImportProperties(app, session, session.selectedFeature, width);
+
+    ui::MenuStyle menuStyle(ui);
+    if (ImGui::BeginPopupContextWindow("##part-tree-menu",
+            ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+        if (ui::MenuItem(ui, Tr("Прятать эскизы"), nullptr, "tree-sketch", app.settings.hideConsumedSketches))
+            app.settings.hideConsumedSketches = !app.settings.hideConsumedSketches;
+        ImGui::EndPopup();
+    }
 }
 
 // --- assembly -------------------------------------------------------------------

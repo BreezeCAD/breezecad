@@ -226,10 +226,32 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
         depth = FormatValue(*f.computedDepth, Quantity::Length, session.doc.units) + " " +
                 UnitLabel(Quantity::Length, session.doc.units);
     }
-    if (f.extent == ExtentType::ThroughAll) {
+    const bool wasThroughAll = f.extent == ExtentType::ThroughAll;
+    if (wasThroughAll) {
         Section(app, Tr("Фактическая глубина"));
+#if !defined(BZ_MOBILE)
+        if (f.computedDepth) {
+            // Keep the same field ID when an edit turns this into a Distance.
+            myDistance = FormatValue(*f.computedDepth, Quantity::Length, session.doc.units, 6);
+            ImGui::PushID("distance");
+            const ui::FieldResult field = ui::ExpressionField(ui, "value", myDistance,
+                UnitLabel(Quantity::Length, session.doc.units), {}, width, myFocusFirstField, false);
+            ImGui::PopID();
+            if (field.edited) {
+                f.extent = ExtentType::Distance;
+                f.distance.expression = myDistance;
+                Changed(session);
+            }
+            if (field.cancelled) app.Later([&app, &session, this] { Cancel(app, session); });
+            else if (field.submitted && f.distance.error.empty())
+                app.Later([&app, &session, this] { Done(app, session); });
+        } else {
+            Caption(app, Tr("Глубина выдавливания недоступна"), width);
+        }
+#else
         ImGui::SetNextItemWidth(width);
         ImGui::InputText("##computedDepth", depth.data(), depth.size() + 1, ImGuiInputTextFlags_ReadOnly);
+#endif
     }
     if (f.extent == ExtentType::ToPlane) {
         ImGui::Dummy({0, ui.S(6)});
@@ -248,8 +270,8 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
         } else if (f.toFace.IsSet()) {
             target = f.toFace.curved ? Tr("кривая грань") : Tr("плоская грань");
         }
-        if (!target.empty() && !depth.empty()) target = Trf("{} · {}", depth, target);
         if (PickChip(ui, "##to", Tr("До"), target, myPickTarget, width)) myPickTarget = true;
+        if (!depth.empty()) Caption(app, Trf("Фактическая глубина: {}", depth).c_str(), width);
         Caption(app, session.host ? Tr("Щёлкните плоскость или грань — этой детали или плоскую грань другой детали сборки: "
                                        "тогда выдавливание будет следовать за ней.")
                                   : Tr("Щёлкните плоскость или грань тела, плоскую или кривую: конец выдавливания примет её форму. "
@@ -260,7 +282,7 @@ void ExtrudeEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
         Caption(app, Trf("Параметр для формул: {}", f.distance.name).c_str(), width);
     Gap(app);
 
-    if (f.extent == ExtentType::Distance || f.extent == ExtentType::Symmetric) {
+    if (!wasThroughAll && (f.extent == ExtentType::Distance || f.extent == ExtentType::Symmetric)) {
         Section(app, f.extent == ExtentType::Symmetric ? Tr("Расстояние (всего)") : Tr("Расстояние"));
         ParameterField(app, session, "distance", myDistance, f.distance, width, myFocusFirstField);
         Gap(app);

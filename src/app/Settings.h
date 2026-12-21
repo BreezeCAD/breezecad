@@ -137,6 +137,7 @@ struct Settings {
     /// Ribbon groups shown as icons without captions ("sketch:Изменить": the
     /// tab and the group's Russian caption). The rest show the captions.
     std::vector<std::string> ribbonIconsOnly{"sketch:Зависимости"};
+    bool        hideConsumedSketches = true;   ///< nest used sketches under their operations in the part tree
     bool        finishOnRight = false;    ///< "Принять эскиз" pinned at the ribbon's right end (else the left)
     double      gridStep       = 0.0;     ///< mm; 0 = adaptive to zoom
     double      uiScale        = 0.0;     ///< interface scale; 0 = automatic (screen density and size)

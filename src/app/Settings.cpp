@@ -93,6 +93,7 @@ Settings FromJson(const nlohmann::json& j) {
         for (const auto& id : *r)
             if (id.is_string()) s.ribbonIconsOnly.push_back(id.get<std::string>());
     }
+    s.hideConsumedSketches = j.value("hideConsumedSketches", s.hideConsumedSketches);
     s.finishOnRight   = j.value("finishOnRight", s.finishOnRight);
     s.gridStep        = std::max(0.0, j.value("gridStep", s.gridStep));
     s.uiScale         = j.value("uiScale", s.uiScale);
@@ -264,6 +265,7 @@ nlohmann::json Settings::ToJson() const {
         {"projectOriginOnCreate", projectOriginOnCreate},
         {"ribbonIconsOnly", ribbonIconsOnly},
         {"finishOnRight", finishOnRight},
+        {"hideConsumedSketches", hideConsumedSketches},
         {"gridStep", gridStep},
         {"uiScale", uiScale},
         {"showTriad", showTriad},

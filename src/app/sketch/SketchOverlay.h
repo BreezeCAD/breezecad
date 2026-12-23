@@ -24,7 +24,7 @@ struct SketchDrawStyle {
     const std::unordered_set<ObjectId>*        glyphs = nullptr;
 };
 
-void DrawSketchGrid(ui::Ui& ui, ImDrawList* dl, const SketchView& view, double step);
+void DrawSketchGrid(ui::Ui& ui, ImDrawList* dl, const SketchView& view, double step, SketchAxis hover = SketchAxis::None);
 void DrawSketch(ui::Ui& ui, ImDrawList* dl, const doc::SketchFeature& feature, const SketchView& view,
                 const UnitSystem& units, const SketchDrawStyle& style);
 void DrawDimension(ui::Ui& ui, ImDrawList* dl, const SketchView& view, const DimensionLayout& layout, Color color,

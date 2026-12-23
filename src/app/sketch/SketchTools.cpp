@@ -1585,6 +1585,20 @@ void SketchEditor::HandleConstraint(AppContext& app, Session& session, const Ske
     if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return;
     if (!myHover || myHover.kind == EntityKind::Constraint) return;
     doc::SketchFeature* f = Active(session);
+    if (!f) return;
+    const auto* origin = f->sketch.Origin();
+    const bool center = myTool == SketchTool::Symmetric && myPicks.size() == 2 && origin && myHover.id == origin->id;
+    if (myHover.axis != SketchAxis::None || center) {
+        auto before = f->Clone();
+        if (ConstrainToGrid(f->sketch, session.doc.Ids(), myPicks, myHover)) {
+            session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
+            session.CommitInPlaceEdit(std::move(before), Tr(InfoOf(myTool).label));
+        } else {
+            app.notes.Error(Tr("Ограничение противоречит существующим"));
+        }
+        myPicks.clear();
+        return;
+    }
     // A second click on a picked element drops it: a wrong first pick is
     // replaced without leaving the tool.
     if (const auto it = std::find(myPicks.begin(), myPicks.end(), myHover.id); it != myPicks.end()) {

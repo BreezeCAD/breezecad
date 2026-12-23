@@ -2,7 +2,9 @@
 // crossings of curves, a point on a curve that is also lined up with another
 // point or level with the previous one, the tangent of the arc a line leaves,
 // parallel / square to a line the cursor rested on.
+#include "../Fixtures.h"
 #include "app/sketch/SketchPick.h"
+#include "document/BzcFile.h"
 #include "sketch/Solver.h"
 
 #include <doctest.h>
@@ -190,6 +192,82 @@ TEST_CASE("constraint picking can target the local sketch axes without stealing 
     CHECK(pick({12, 0}).id == p);
     CHECK(pick({17, 0}).id == line);
     CHECK(pick({17, 0}).axis == SketchAxis::None);
+}
+
+TEST_CASE("local grid references solve as ordinary constraints and survive a document round trip") {
+    doc::Document d;
+    auto& feature = test::AddSketch(d);
+    auto& sk = feature.sketch;
+    IdGenerator& ids = d.Ids();
+    const auto pick = [&](Vec2 p) { return HitTest(sk, TopView(), At(TopView(), p), {}, {}, true); };
+    const ObjectId a = sk.AddPoint(ids, {4, 6});
+    const ObjectId b = sk.AddPoint(ids, {-2, 8});
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, pick({0.2, 24})));
+    CHECK(Near(sk.PositionOf(a), {3, 7}));
+    CHECK(Near(sk.PositionOf(b), {-3, 7}));
+    REQUIRE(sk.lines.size() == 1);
+    CHECK(sk.lines.front().construction);
+    const ObjectId c = sk.AddPoint(ids, {10, 4});
+    const ObjectId other = sk.AddPoint(ids, {-10, 8});
+    REQUIRE(ConstrainToGrid(sk, ids, {c, other}, pick({0, -20})));
+    CHECK(sk.lines.size() == 1);
+    REQUIRE(ConstrainToGrid(sk, ids, {a}, pick({24, 0})));
+    CHECK(Near(sk.PositionOf(a), {3, 0}));
+    CHECK(Near(sk.PositionOf(b), {-3, 0}));
+    auto back = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(back);
+    auto* saved = back->FindAs<doc::SketchFeature>(feature.id);
+    REQUIRE(saved);
+    sketch::SolveOptions move;
+    move.drags.push_back({a, {15, 0}});
+    REQUIRE(sketch::Solve(saved->sketch, move).converged);
+    CHECK(Near(saved->sketch.PositionOf(b), {-15, 0}));
+}
+
+TEST_CASE("the origin is a centre of symmetry and a rejected grid pick leaves no construction geometry") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    const auto center = sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {4, 6});
+    const auto b = sk.AddPoint(ids, {-2, -8});
+    const SketchView v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 0}), {}, {}, true)));
+    CHECK(Near(sk.PositionOf(a), {3, 7}));
+    CHECK(Near(sk.PositionOf(b), {-3, -7}));
+    CHECK(Near(sk.PositionOf(center), {0, 0}));
+    for (const ObjectId p : {a, b}) {
+        sketch::Constraint fix;
+        fix.type = ConstraintType::Fix;
+        fix.refs[0] = p;
+        fix.fixedAt = sk.PositionOf(p);
+        sk.AddConstraint(ids, fix);
+    }
+    const auto last = ids.Last();
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {15, 0}), {}, {}, true)));
+    CHECK(ids.Last() == last);
+    CHECK(sk.lines.size() == 1);
+    CHECK(sk.points.size() == 3);
+}
+
+
+TEST_CASE("a pair of lines uses the nearest reflected ends in a single grid constraint edit") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {3, 5}), b = sk.AddPoint(ids, {8, 5});
+    const auto c = sk.AddPoint(ids, {9, -6}), d = sk.AddPoint(ids, {3, -6});
+    const auto first = sk.AddLine(ids, a, b), second = sk.AddLine(ids, c, d);
+    const SketchView v = TopView();
+    const auto axis = HitTest(sk, v, At(v, {20, 0}), {}, {}, true);
+    REQUIRE(ConstrainToGrid(sk, ids, {first, second}, axis));
+    CHECK(Near(sk.PositionOf(a), {3, 5.5}));
+    CHECK(Near(sk.PositionOf(d), {3, -5.5}));
+    CHECK(Near(sk.PositionOf(c), {8.5, -5.5}));
+    const auto last = ids.Last();
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {first, second}, axis));
+    CHECK(ids.Last() == last);
+    REQUIRE(ConstrainToGrid(sk, ids, {a}, HitTest(sk, v, At(v, {0, 20}), {}, {}, true)));
+    CHECK(Near(sk.PositionOf(d), {0, -5.5}));
 }
 
 TEST_SUITE_END();

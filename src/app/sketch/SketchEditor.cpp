@@ -432,20 +432,23 @@ void SketchEditor::Frame(AppContext& app, Session& session, const ViewportFrame&
     myLastView = vf;
 
     const double step = app.settings.gridStep > 0 ? app.settings.gridStep : AdaptiveGridStep(view.MmPerPixel());
-    DrawSketchGrid(app.ui, dl, view, step);
 
     const ImVec2 mouse = ImGui::GetMousePos();
     myCursor = vf.hovered ? view.FromScreen(mouse) : std::nullopt;
     UpdateShownGlyphs(f->sketch, app.settings.showAllConstraints);
     const std::unordered_set<ObjectId>* glyphs = app.settings.showAllConstraints ? nullptr : &myShownGlyphs;
     if (!myDragging) {
-        myHover = vf.hovered ? HitTest(f->sketch, view, mouse, session.doc.units) : SketchHit{};
+        const bool axes = (myTool == SketchTool::Coincident && myPicks.size() == 1 && f->sketch.FindPoint(myPicks[0])) ||
+                          (myTool == SketchTool::Symmetric && myPicks.size() == 2);
+        myHover = vf.hovered ? HitTest(f->sketch, view, mouse, session.doc.units, {}, axes) : SketchHit{};
         // Constraint glyphs are selectable too (to delete a constraint).
-        if (!myHover && vf.hovered)
+        if (!myHover.id && vf.hovered)
             for (const GlyphPlacement& g : LayoutGlyphs(f->sketch, view, app.ui.scale, glyphs))
                 if (std::abs(mouse.x - g.center.x) < app.ui.S(9) && std::abs(mouse.y - g.center.y) < app.ui.S(9))
                     myHover = {g.constraint, sketch::EntityKind::Constraint};
     }
+
+    DrawSketchGrid(app.ui, dl, view, step, myHover.axis);
 
     // Closed regions, under the lines: what the model takes as a profile.
     if (app.settings.sketchRegionFill)

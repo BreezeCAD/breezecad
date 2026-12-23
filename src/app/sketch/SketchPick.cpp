@@ -1,6 +1,7 @@
 #include "app/sketch/SketchPick.h"
 
 #include "app/sketch/SketchText.h"
+#include "sketch/Solver.h"
 #include "sketch/SplineGeometry.h"
 
 #include "app/sketch/DimensionLayout.h"
@@ -112,7 +113,7 @@ Vec2 ClosestOnCurve(const sketch::Sketch& sk, ObjectId curve, Vec2 p) {
     return center + dir * r;
 }
 
-SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore, bool /*axes*/) {
+SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore, bool axes) {
     SketchHit best;
     float bestDistance = PointRadius();
     for (const auto& p : sk.points) {
@@ -152,7 +153,91 @@ SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse
     for (const auto& s : sk.splines) tryCurve(s.id, sketch::EntityKind::Spline);
     for (const auto& t : sk.texts) tryCurve(t.id, sketch::EntityKind::Text);
     for (const auto& e : sk.ellipses) tryCurve(e.id, sketch::EntityKind::Ellipse);
+    if (!best && axes && view.FromScreen(mouse)) {
+        const ImVec2 origin = view.ToScreen({0, 0});
+        const auto tryAxis = [&](SketchAxis axis, ImVec2 end) {
+            const float dx = end.x - origin.x, dy = end.y - origin.y;
+            const float length = std::hypot(dx, dy);
+            if (length == 0) return;
+            const float d = std::abs((mouse.x - origin.x) * dy - (mouse.y - origin.y) * dx) / length;
+            if (d < bestDistance) {
+                bestDistance = d;
+                best.axis = axis;
+            }
+        };
+        tryAxis(SketchAxis::X, view.ToScreen({100, 0}));
+        tryAxis(SketchAxis::Y, view.ToScreen({0, 100}));
+    }
     return best;
+}
+
+bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target) {
+    using sketch::ConstraintType;
+    const bool center = target.axis == SketchAxis::None;
+    if (center && (!sk.Origin() || target.id != sk.Origin()->id)) return false;
+    sketch::Sketch trial = sk;
+    IdGenerator next = ids;
+    const ObjectId origin = trial.EnsureOrigin(next);
+    const bool x = target.axis == SketchAxis::X;
+    const auto apply = [&](ConstraintType type, ObjectId a, ObjectId b, ObjectId axis = {}) {
+        sketch::Constraint c;
+        c.type = type;
+        c.refs = {a, b, axis};
+        if (sketch::IsRedundant(trial, c)) return false;
+        trial.AddConstraint(next, c);
+        return true;
+    };
+    if (picks.size() == 1 && !center && sk.FindPoint(picks[0])) {
+        if (!apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, picks[0], origin)) return false;
+    } else if (picks.size() == 2 && picks[0] != picks[1]) {
+        // Use the ordinary sketch relations. Axis symmetry needs a line;
+        // share a fixed construction segment from the origin between pairs.
+        ObjectId axis;
+        if (!center) {
+            const Vec2 end = x ? Vec2{1, 0} : Vec2{0, 1};
+            for (const auto& line : trial.lines) {
+                if (!line.construction || line.start != origin || line.projected) continue;
+                for (const auto& c : trial.constraints)
+                    if (c.type == ConstraintType::Fix && c.refs[0] == line.end && c.fixedAt == end) axis = line.id;
+                if (axis) break;
+            }
+            if (!axis) {
+                sketch::Constraint fixed;
+                fixed.type = ConstraintType::Fix;
+                fixed.fixedAt = end;
+                fixed.refs[0] = trial.AddPoint(next, end);
+                trial.AddConstraint(next, fixed);
+                axis = trial.AddLine(next, origin, fixed.refs[0], true);
+            }
+        }
+        const auto pair = [&](ObjectId a, ObjectId b) {
+            if (a == b || a == origin || b == origin) return false;
+            if (axis) return apply(ConstraintType::Symmetric, a, b, axis);
+            // Central symmetry: the origin bisects the segment joining the points.
+            for (const auto& l : trial.lines)
+                if ((l.start == a && l.end == b) || (l.start == b && l.end == a))
+                    return apply(ConstraintType::Midpoint, origin, l.id);
+            return apply(ConstraintType::Midpoint, origin, trial.AddLine(next, a, b, true));
+        };
+        if (sk.FindPoint(picks[0]) && sk.FindPoint(picks[1])) {
+            if (!pair(picks[0], picks[1])) return false;
+        } else {
+            const auto* a = sk.FindLine(picks[0]);
+            const auto* b = sk.FindLine(picks[1]);
+            if (!a || !b) return false;
+            Vec2 image = sk.PositionOf(a->start);
+            if (center || !x) image.x = -image.x;
+            if (center || x) image.y = -image.y;
+            const bool straight = (sk.PositionOf(b->start) - image).Length() <= (sk.PositionOf(b->end) - image).Length();
+            if (!pair(a->start, straight ? b->start : b->end) || !pair(a->end, straight ? b->end : b->start)) return false;
+        }
+    } else {
+        return false;
+    }
+    if (!sketch::Solve(trial).converged) return false;
+    sk = std::move(trial);
+    ids = next;
+    return true;
 }
 
 namespace {

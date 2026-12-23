@@ -5,6 +5,7 @@
 #include "app/AssemblyState.h"
 #include "app/Session.h"
 #include "app/sketch/SketchRepair.h"
+#include "document/BzcFile.h"
 #include "document/EdgeFeature.h"
 #include "document/Recompute.h"
 #include "kernel/ContextProjection.h"
@@ -276,3 +277,81 @@ TEST_CASE("«Вернуть как было»: эскиз восстановле
         CHECK_NOTHROW(wrong.Undo());
     }
 }
+
+TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("editing a sketch shows only preceding bodies without rolling back the part") {
+    ImGuiContextForTests imgui;
+    app::Session s;
+    auto& a = test::AddSketch(s.doc);
+    test::AddRect(s.doc, a, {-60, -40}, {60, 40});
+    test::AddExtrude(s.doc, a.id, "30");
+    auto& b = test::AddSketch(s.doc);
+    test::AddRect(s.doc, b, {-5, -5}, {5, 5});
+    test::AddExtrude(s.doc, b.id, "30", doc::BooleanOp::Cut);
+
+    doc::EdgeReference edge;
+    edge.curve = doc::CurveKind::Line;
+    edge.direction = {1, 0, 0};
+    edge.middle = {0, -40, 30};
+    edge.faces = {{{doc::SurfaceKind::Plane, {0, -1, 0}}, {doc::SurfaceKind::Plane, {0, 0, 1}}}};
+    auto fillet = std::make_unique<doc::FilletFeature>();
+    fillet->id = s.doc.Ids().Next();
+    const ObjectId first = a.id, second = b.id, last = fillet->id;
+    fillet->name = "Fillet";
+    fillet->edges = {edge};
+    fillet->radius.expression = "5";
+    s.Execute(doc::AddFeature(std::move(fillet), s.doc.FeatureCount()));
+    s.RebuildNow();
+    const double cut = (120 * 80 - 10 * 10) * 30;
+    const double finished = cut - (1 - kPi / 4) * 25 * 120;
+    REQUIRE(s.model.Volume() == Approx(finished).epsilon(1e-6));
+
+    const auto checkView = [&](app::Session& part) {
+        const auto mark = part.history.GetMark();
+        const auto recipe = doc::DocumentToJson(part.doc);
+        const auto revision = part.model.Revision();
+        const Frame middle{{0, 0, 15}, {1, 0, 0}, {0, 0, 1}};
+        // Probe the same cache step that the session supplies to ShowBodiesBefore.
+        const auto section = [&] {
+            return part.model.ProjectSection(middle, part.ViewBefore().value_or(part.doc.FeatureCount()));
+        };
+        REQUIRE(section().size() == 8);   // outer rectangle and through cut
+        CHECK(part.ViewBefore(last) == 4u);   // operation ghost without result preview
+        part.mode = app::EditMode::Sketch;
+        part.activeSketch = first;
+        CHECK(part.ViewBefore() == 0u);
+        CHECK(section().empty());
+        part.activeSketch = second;
+        CHECK(part.ViewBefore() == 2u);
+        CHECK(section().size() == 4);
+        CHECK(part.model.ProjectEdge(edge, middle, part.ViewBefore().value_or(0)).HasValue());
+        part.mode = app::EditMode::Model;
+        part.activeSketch = {};
+        CHECK_FALSE(part.ViewBefore().has_value());
+        CHECK(section().size() == 8);
+        CHECK(part.model.Revision() == revision);
+        CHECK(part.history.GetMark() == mark);
+        CHECK(doc::DocumentToJson(part.doc) == recipe);
+    };
+    checkView(s);
+    s.Undo();
+    s.RebuildNow();
+    CHECK(s.model.Volume() == Approx(cut));
+    s.Redo();
+    s.RebuildNow();
+    REQUIRE(s.model.Volume() == Approx(finished).epsilon(1e-6));
+
+    const auto path = std::filesystem::temp_directory_path() / ("bz-sketch-" + s.autosaveKey + ".bzc");
+    REQUIRE(s.WriteFile(path, "tests"));
+    auto loaded = doc::LoadBzc(path);
+    std::filesystem::remove(path);
+    REQUIRE(loaded);
+    app::Session reopened;
+    reopened.doc = std::move(*loaded);
+    reopened.RebuildNow();
+    REQUIRE(reopened.model.Volume() == Approx(finished).epsilon(1e-6));
+    checkView(reopened);
+}
+
+TEST_SUITE_END();

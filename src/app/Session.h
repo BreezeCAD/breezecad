@@ -82,6 +82,13 @@ public:
     /// acts on. Kept by reference, so they follow the part when it changes.
     std::vector<render::SelectedFace> selectedFaces;
 
+    /// Show cached bodies before this step, or the final model when there is no cutoff.
+    std::optional<std::size_t> ViewBefore(ObjectId ghost = {}) const {
+        if (ghost)
+            if (const int index = doc.IndexOf(ghost); index >= 0) return static_cast<std::size_t>(index);
+        return std::nullopt;
+    }
+
     // --- autosave bookkeeping ---
     double        unsavedSince      = -1.0;   ///< time of the first unsaved change, -1 = clean
     /// A failure was recovered from since the last save (app/Recovery): the

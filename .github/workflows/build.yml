@@ -601,8 +601,20 @@ jobs:
           with zipfile.ZipFile("hover-fixture.zip") as archive:
               for name in ("hover-fixture.bza", "plate.bzc"):
                   (fixture_dir / name).write_bytes(archive.read("control/" + name))
-          hashes = {name: sha for sha, name in (line.split() for line in
-                    (root / "SHA256SUMS").read_text().splitlines())}
+          expected = {"breezecad.exe", "opengl32.dll", "libgallium_wgl.dll"}
+          hashes = {}
+          sums = (root / "SHA256SUMS").read_text(encoding="ascii")
+          for line in sums.removesuffix("\n").split("\n"):
+              # GNU sha256sum uses a space for text and * for binary mode.
+              match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+              if not match:
+                  raise ValueError(f"Invalid SHA256SUMS record: {line!r}")
+              sha, name = match.groups()
+              if name not in expected or name in hashes:
+                  raise ValueError(f"Unexpected or duplicate SHA256SUMS name: {name!r}")
+              hashes[name] = sha.lower()
+          if hashes.keys() != expected:
+              raise ValueError(f"Missing SHA256SUMS entries: {sorted(expected - hashes.keys())}")
           points = [tuple(map(int, pair.split(","))) for pair in os.getenv("BZ_HOVER_POINTS", "").split()]
           if points and (len(points) != 5 or any(len(p) != 2 for p in points)):
               raise ValueError("Expected five client x,y points (two background, two on one face, one on the other component)")

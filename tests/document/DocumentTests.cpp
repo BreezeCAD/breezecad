@@ -417,6 +417,34 @@ TEST_CASE("a deleted dimension still referenced does not come back under a new o
     CHECK(plate.doc.NextParameterName() == "d10");
 }
 
+TEST_CASE("unit changes distinguish addition and subtraction from signed exponents") {
+    struct Case { const char* text; double mm; const char* converted; };
+    for (const Case& c : {Case{"10+5", 15.0, "(10+5)*1mm"}, Case{"10-5", 5.0, "(10-5)*1mm"},
+                          Case{"1e-2+3", 3.01, "(1e-2+3)*1mm"}, Case{"1E+2", 100.0, "1E+2mm"},
+                          Case{"1e-2", 0.01, "1e-2mm"}}) {
+        CAPTURE(c.text);
+        Plate plate;
+        auto& depth = plate.doc.FindAs<ExtrudeFeature>(plate.extrudeId)->distance;
+        depth.expression = c.text;
+        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        REQUIRE(depth.value == doctest::Approx(c.mm));
+
+        UnitSystem inch = plate.doc.units;
+        inch.length = LengthUnit::Inch;
+        doc::History history;
+        history.Execute(plate.doc, doc::SetUnits(inch));
+        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        CHECK(depth.value == doctest::Approx(c.mm));
+        CHECK(depth.expression == c.converted);
+
+        history.Undo(plate.doc);
+        CHECK(depth.expression == c.text);
+        history.Redo(plate.doc);
+        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        CHECK(depth.value == doctest::Approx(c.mm));
+    }
+}
+
 TEST_CASE("switching the document units keeps the part the same size, undo restores the texts") {
     for (const LengthUnit unit : {LengthUnit::Inch, LengthUnit::Centimeter, LengthUnit::Meter}) {
         CAPTURE(static_cast<int>(unit));

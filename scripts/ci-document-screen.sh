@@ -52,3 +52,50 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# #34: the software renderer must be identified in the FPS tooltip. Capture
+# the actual window after a native X11 hover. A test environment without the
+# expected renderer or the existing tooltip cannot establish the regression.
+if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
+    sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng || exit 2
+fi
+xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash -s -- "$program" <<'BASH'
+set -euo pipefail
+config=$(mktemp -d)
+cleanup() {
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+    fi
+    rm -rf -- "$config"
+}
+trap cleanup EXIT
+mkdir -p "$config/breezecad"
+printf '%s\n' '{"language":"en","theme":"light","uiScale":1.25}' > "$config/breezecad/settings.json"
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 LIBGL_ALWAYS_SOFTWARE=1 \
+    env -u LD_LIBRARY_PATH "$1" > shots/fps-renderer.log 2>&1 &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
+xdotool windowmove "$window" 0 0
+xdotool windowsize "$window" 1440 900
+xdotool windowfocus --sync "$window"
+sleep 1
+if ! grep -Ei '^.*Graphics:.*(llvmpipe|softpipe|Microsoft Basic Render Driver)' shots/fps-renderer.log; then
+    echo "::warning title=FPS tooltip setup::did not identify a software renderer in the app's OpenGL log"
+    exit 2
+fi
+xdotool mousemove --window "$window" 1320 23
+sleep 1
+import -window "$window" -crop 920x340+520+0 -resize 250% shots/fps-tooltip.png
+tesseract shots/fps-tooltip.png stdout -l eng --psm 11 > shots/fps-tooltip.txt
+cat shots/fps-tooltip.txt
+if ! grep -Eiq 'Frame[[:space:]]+time' shots/fps-tooltip.txt; then
+    echo "::warning title=FPS tooltip setup::the current frame-time tooltip could not be read"
+    exit 2
+fi
+if ! grep -Eiq 'Software[[:space:]]+rendering' shots/fps-tooltip.txt; then
+    echo "::error title=FPS tooltip regression::software renderer active but the visible frame-time tooltip has no software-rendering notice"
+    exit 1
+fi
+echo "::notice title=FPS tooltip::software-rendering notice visible with a software renderer"
+BASH

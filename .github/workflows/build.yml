@@ -331,6 +331,9 @@ jobs:
     # system's own packages would tie it to the build machine's glibc.
     runs-on: ubuntu-24.04
     env:
+      CCACHE_DIR: ${{ runner.temp }}/breeze-ccache
+      CCACHE_MAXSIZE: 256M
+      CCACHE_COMPILERCHECK: content
       BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
     permissions:
       contents: write   # the OCCT archive for Claude's sandbox goes to the release dev-deps
@@ -360,7 +363,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+          sudo apt-get install -y -qq ccache patchelf xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -427,8 +430,59 @@ jobs:
           occt=$(awk '/define OCC_VERSION_COMPLETE/ {gsub(/"/, "", $3); print $3}' .deps/occt/include/opencascade/Standard_Version.hxx)
           echo "::notice title=Linux toolchain::$($CXX -dumpfullversion), OCCT $occt (cache: ${{ steps.occt.outputs.cache-hit == 'true' && 'hit' || 'built' }}), GLFW $(grep -h 'define GLFW_VERSION_M' "$CONDA_PREFIX"/include/GLFW/glfw3.h | awk '{printf "%s.", $3}')"
           cat .deps/occt/occt-build.txt
+      - name: C/C++ cache week
+        id: ccache-week
+        run: echo "period=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore C/C++ cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ github.event.pull_request.number || github.ref_name }}-${{ steps.ccache-week.outputs.period }}
+          restore-keys: |
+            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ github.event.pull_request.number || github.ref_name }}-
+            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-
+      - name: Measure uncached and cold Linux builds
+        id: ccache-control
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/124-ci-cache-timeouts-20261224' && steps.ccache.outputs.cache-matched-key == ''
+        timeout-minutes: 45
+        run: |
+          set -e
+          control="$RUNNER_TEMP/ci-124"
+          mkdir -p "$control"
+          printf 'Image %s %s\n' "$ImageOS" "$ImageVersion"
+          git log -1 --format='checkout %H tree %T'
+          ccache --version | head -1
+          for mode in uncached cold; do
+            launcher=''
+            if [ "$mode" = cold ]; then
+              launcher=ccache
+              ccache --zero-stats
+            fi
+            cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" \
+              -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade" \
+              -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher" \
+              -DBZ_SETUP_STATIC_GLFW=ON -DBZ_SETUP_CHANNEL=next-build > "$control/$mode-configure.log" 2>&1 \
+              || { tail -50 "$control/$mode-configure.log"; exit 1; }
+            /usr/bin/time -p -o "$control/$mode-time.log" cmake --build --preset linux-release -j 3 \
+              > "$control/$mode-build.log" 2>&1 || { tail -50 "$control/$mode-build.log"; exit 1; }
+            printf '%s build: ' "$mode"
+            head -1 "$control/$mode-time.log"
+            sha256sum build/linux-release/bin/{breezecad,bz_tests,BreezeCAD-Setup-linux} > "$control/$mode-bin.sha"
+            if [ "$mode" = uncached ]; then
+              bash scripts/package-linux.sh build/linux-release/bin "$control"
+              bash scripts/package-linux.sh build/linux-release/bin "$control" --beta
+            else
+              ccache --show-stats
+              diff -u "$control/uncached-bin.sha" "$control/cold-bin.sha"
+            fi
+            cmake --build --preset linux-release --target clean > "$control/clean.log" 2>&1 \
+              || { tail -50 "$control/clean.log"; exit 1; }
+            test ! -e build/linux-release/bin/breezecad
+          done
       - name: Configure
         run: cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DBZ_SETUP_STATIC_GLFW=ON -DBZ_SETUP_CHANNEL=${{ github.ref == 'refs/heads/main' && 'latest' || 'next-build' }}
       - name: Module packages (from their repositories)
         env:
@@ -440,6 +494,7 @@ jobs:
         id: build
         run: |
           set +e
+          ccache --zero-stats
           cmake --build --preset linux-release -j 3 > build.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
@@ -449,20 +504,27 @@ jobs:
             status=$?
             echo "::notice title=Build again::exit $status: $(tail -8 build.log | tr '\n' ' ' | cut -c1-900)"
           fi
+          ccache --show-stats
           exit $status
       # No pipes here: in this login shell a pipe's status came out as 1 for a
       # clean run (ctest passed, the step failed).
       - name: Test
+        timeout-minutes: 25
+        env:
+          BZ_TEST_PROGRESS: '1'
         run: |
           set +e
           start=$(date +%s)
           if [ -n "$BZ_TEST_FILTER" ]; then
-            ./build/linux-release/bin/bz_tests $BZ_TEST_FILTER > test.log 2>&1
+            timeout -k 10s 20m ./build/linux-release/bin/bz_tests $BZ_TEST_FILTER > test.log 2>&1
           else
-            ctest --preset linux-release --output-on-failure > test.log 2>&1
+            ctest --preset linux-release --output-on-failure --timeout 1200 > test.log 2>&1
           fi
           status=$?
           tail -5 test.log
+          if [ "$status" -eq 124 ]; then
+            echo '::error title=Linux tests timed out::The fast suite exceeded 20 minutes.'
+          fi
           echo "::notice title=Tests::${BZ_TEST_FILTER:-full set}: $(grep -h 'test cases' test.log build/linux-release/Testing/Temporary/LastTest.log 2>/dev/null | tail -1), $(( $(date +%s) - start )) s"
           exit $status
       - name: Report failures
@@ -478,6 +540,46 @@ jobs:
           bash scripts/package-linux.sh build/linux-release/bin release --beta
           n=$(tar -tzf release/BreezeCAD-linux.tar.gz | grep -c 'lib/libTK' || true)
           [ "$n" -gt 0 ] || { echo "::error title=Package::no OCCT libraries in the Linux package"; exit 1; }
+      - name: Compare hot build and Linux packages with control
+        if: steps.ccache-control.outcome == 'success' && steps.package.outcome == 'success'
+        run: |
+          set -e
+          control="$RUNNER_TEMP/ci-124"
+          sha256sum -c "$control/uncached-bin.sha"
+          hits=$(ccache --print-stats | awk '$1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hits += $2 } END { print hits + 0 }')
+          echo "Hot compilation cache hits: $hits"
+          test "$hits" -gt 0
+          python3 - "$control" <<'PY'
+          import hashlib
+          import pathlib
+          import re
+          import sys
+          import tarfile
+
+          def contents(path):
+              result = {}
+              with tarfile.open(path, 'r:gz') as archive:
+                  for item in archive:
+                      assert item.name not in result, item.name
+                      digest = hashlib.file_digest(archive.extractfile(item), 'sha256').hexdigest() if item.isfile() else None
+                      result[item.name] = (item.type, item.mode, item.linkname, digest)
+              return result
+
+          for filename in ('BreezeCAD-linux.tar.gz', 'BreezeCAD-beta-linux.tar.gz'):
+              expected = contents(pathlib.Path(sys.argv[1]) / filename)
+              actual = contents(pathlib.Path('release') / filename)
+              changed = sorted(name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name))
+              if changed:
+                  raise SystemExit(f'{filename}: {len(changed)} differing members: {changed[:20]}')
+              notices = sorted(name for name in actual if re.search(r'licen[cs]e|notice|^ofl\.', pathlib.Path(name).name, re.I))
+              print(f'{filename}: {len(actual)} equal entries (content, mode, type, link target)')
+              print(f'License-like names: {notices}')
+          PY
+          timeout -k 1s 2s true
+          status=0
+          timeout -k 1s 0.1s sleep 3 || status=$?
+          test "$status" -eq 124
+          echo "Timeout control exited $status"
       # The installer, as on Windows: online (downloads what is chosen) and
       # offline (everything inside), from the same package as a ZIP.
       - name: Installer (Linux)
@@ -624,6 +726,13 @@ jobs:
             echo '::error::The ordinary Linux release build lacks the ccache C++ launcher'
             exit 1
           fi
+
+      - name: Save C/C++ cache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   macos:
     timeout-minutes: 90

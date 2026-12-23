@@ -270,4 +270,37 @@ TEST_CASE("a pair of lines uses the nearest reflected ends in a single grid cons
     CHECK(Near(sk.PositionOf(d), {0, -5.5}));
 }
 
+TEST_CASE("grid symmetry accepts a chain's common vertex without inventing a fixed snap point") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    const auto origin = sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-8, 4}), c = sk.AddPoint(ids, {9, 3});
+    const SketchView v = TopView();
+    ObjectId b;
+    SUBCASE("a shared vertex moves onto Y") { b = sk.AddPoint(ids, {1, 10}); }
+    SUBCASE("the shared vertex is already on Y") {
+        b = sk.AddPoint(ids, {0, 10});
+        REQUIRE(ConstrainToGrid(sk, ids, {b}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    }
+    SUBCASE("a shared origin needs no extra constraint") { b = origin; }
+    REQUIRE(b);
+    const auto ab = sk.AddLine(ids, a, b), bc = sk.AddLine(ids, b, c);
+    REQUIRE(ConstrainToGrid(sk, ids, {ab, bc}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    CHECK(sk.PositionOf(b).x == doctest::Approx(0).epsilon(1e-6));
+    CHECK(Near(sk.PositionOf(a), {-8.5, 3.5}));
+    CHECK(Near(sk.PositionOf(c), {8.5, 3.5}));
+}
+
+TEST_CASE("selecting a coordinate axis does not pin a fake point one millimetre from the origin") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {3, 7}), b = sk.AddPoint(ids, {-3, 7});
+    const auto v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    for (const auto& c : sk.constraints) CHECK(c.type != ConstraintType::Fix);
+    const auto snap = SnapCursor(sk, v, At(v, {0, 1.15}), NoGrid());
+    CHECK(snap.kind != SnapKind::Point);
+}
+
 TEST_SUITE_END();

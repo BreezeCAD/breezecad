@@ -48,6 +48,22 @@ python3 scripts/ppm2png.py shots/document-screen.ppm shots/document-screen.png -
   --chunk 4000 --annotate "document screen"
 if [ "$opened" -gt 0 ] && python3 -c "import sys; sys.exit(0 if float('${changed:-0}') >= 5 else 1)"; then
   echo "::notice title=Document screen::the window shows the open part (${changed}% of the screen changed)"
+  # Exercise the packaged application's document commands in the same Xvfb setup.
+  # These scenarios use the file probe and real key events, no ImGui item hooks.
+  bench_dir=$(mktemp -d) || exit 1
+  if ! command -v xdotool >/dev/null; then
+    cc -O2 scripts/dev/mini-xdotool.c -o "$bench_dir/xdotool" -l:libX11.so.6 -l:libXtst.so.6 || exit 1
+  fi
+  PATH="$bench_dir:$PATH" BZ_BIN="$program" timeout 420 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" \
+      asm_real_thread_pose asm_visibility_menu legacy_face_disk' _ "$bench_dir"
+  result=$?
+  mkdir -p shots/acceptance-183
+  for f in "$bench_dir"/asm_visibility_menu/run*/shots/*.png "$bench_dir"/asm_real_thread_pose/run*/shaft.* \
+           "$bench_dir"/asm_real_thread_pose/run*/step-roundtrip.stl "$bench_dir"/legacy_face_disk/run*/{legacy,saved}.bzc; do
+    if [ -f "$f" ]; then cp "$f" shots/acceptance-183/; fi
+  done
+  if [ "$result" -ne 0 ]; then exit "$result"; fi
 else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1

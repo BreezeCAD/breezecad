@@ -269,7 +269,7 @@ check dimension-name
 # 14d. Exercise the sketch dimension calculator with a typed Android stylus
 # event. Finger taps position the caret and confirm the entered value.
 stylus_dimension() {
-    local nx ny nw nh nl kh entered
+    local nx ny nw nh nl kh native_down native_up submitted
     adb logcat -c || return 2
     start touchkeys,phone,new,sketch,dims,stylus-probe 25
     read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
@@ -291,15 +291,21 @@ stylus_dimension() {
         return 2
     fi
     shot 14d-stylus-dimension 1
-    if ! bhas 'Touch: stylus probe down'; then
-        echo "step stylus-dimension: setup failed — the native Android handler did not observe STYLUS"
+    native_down=$(blog | sed -n 's/.*Touch: stylus probe down at \(.*\)/\1/p' | tail -1)
+    native_up=$(blog | sed -n 's/.*Touch: stylus probe up at \(.*\)/\1/p' | tail -1)
+    if [ -z "$native_down" ] || [ "$native_down" != "$native_up" ]; then
+        echo "step stylus-dimension: setup failed — expected matching STYLUS DOWN and UP in the native Android handler"
         return 2
     fi
     adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 2
     sleep 1
-    entered=$(blog | sed -n 's/.*Numpad: enter "\([^"]*\)".*/\1/p' | tail -1)
-    if [ "$entered" != 920 ]; then
-        echo "step stylus-dimension: FAILED — a stylus tip on 9 followed by confirmation yielded '$entered' (expected 920)"
+    submitted=$(blog | grep -o 'Numpad: enter "[^"]*"' | tail -1)
+    if [ -z "$submitted" ]; then
+        echo "step stylus-dimension: setup failed — the finger confirmation was not observed"
+        return 2
+    fi
+    if [ "$submitted" != 'Numpad: enter "920"' ]; then
+        echo "step stylus-dimension: FAILED — a stylus tip on 9 followed by confirmation yielded '$submitted' (expected 920)"
         return 1
     fi
     echo 'step stylus-dimension: an Android stylus tip changed calculator text from 20 to 920'

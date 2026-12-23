@@ -141,6 +141,13 @@ else()
 endif()
 bz_set_warnings(bz_tests)
 add_test(NAME bz_tests COMMAND bz_tests)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME cad_agent_skill_package
+            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/skills/test_cad_agent_package.py)
+    endif()
+endif()
 
 # Headless-диагностика медленного открытия: каждый файл из
 # tests/data/regression загружается и пересчитывается без отрисовки,

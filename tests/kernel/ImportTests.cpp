@@ -782,6 +782,83 @@ TEST_CASE("an imported part saves to .bzc and opens elsewhere without the source
     }
 }
 
+// --- STEP reconstruction (ADR-0013) -------------------------------------------
+
+namespace {
+
+void CheckStepBox(const kernel::Model& model, double right, double volume, double area) {
+    REQUIRE(model.Bodies().size() == 1);
+    const auto p = model.Properties();
+    REQUIRE(p);
+    CHECK(std::abs(p->volume - volume) <= volume * 1e-8);
+    CHECK(std::abs(p->area - area) <= area * 1e-8);
+    const Vec3 lo{-3.25, 4.5, 0}, hi{right, 11.5, 5};
+    CHECK((p->bounds.min - lo).Length() <= 1e-6);
+    CHECK((p->bounds.max - hi).Length() <= 1e-6);
+    CHECK((p->centre - (lo + hi) * 0.5).Length() <= 1e-6);
+    const auto topology = kernel::DescribeTopology(model);
+    CHECK(topology.faces.size() == 6);
+    CHECK(topology.edges.size() == 12);
+}
+
+} // namespace
+
+TEST_CASE("STEP box: editable dimensions, absolute placement and a separate untouched import") {
+    const auto path = TempFile("recognition-box.step");
+    WriteStep(BRepPrimAPI_MakeBox(gp_Pnt(-3.25, 4.5, 0), 12, 7, 5).Shape(), path);
+    const auto input = kernel::ImportFile(path);
+    REQUIRE(input);
+    REQUIRE(input->warnings.empty());
+    doc::Document original;
+    const auto& body = AddImported(original, input->feature);
+    kernel::Model reference;
+    reference.Rebuild(original);
+    REQUIRE(body.status.state == FeatureState::Ok);
+    CheckStepBox(reference, 8.75, 420, 358);
+    const auto snapshot = doc::DocumentToJson(original);
+    fs::remove(path);
+
+    // Stage 0 baseline: the only tree available today is a copy of the import.
+    auto candidate = original.Clone();
+    kernel::Model rebuilt;
+    rebuilt.Rebuild(candidate);
+    CheckStepBox(rebuilt, 8.75, 420, 358);
+    REQUIRE(candidate.FeatureCount() == 2);
+    auto* profile = dynamic_cast<doc::SketchFeature*>(candidate.Features()[0].get());
+    auto* solid = dynamic_cast<doc::ExtrudeFeature*>(candidate.Features()[1].get());
+    REQUIRE(profile);
+    REQUIRE(solid);
+    CHECK(solid->sketch == profile->id);
+    CHECK(solid->distance.value == doctest::Approx(5.0));
+    CHECK(profile->analysis.degreesOfFreedom == 0);
+    const auto sizes = profile->Parameters();
+    REQUIRE(sizes.size() == 2);
+    CHECK(sizes[0]->value == doctest::Approx(12.0));
+    CHECK(sizes[1]->value == doctest::Approx(7.0));
+
+    const auto part = TempFile("recognition-box.bzc");
+    REQUIRE(doc::SaveBzc(candidate, part, "tests"));
+    auto loaded = doc::LoadBzc(part);
+    REQUIRE(loaded);
+    kernel::Model edited;
+    edited.Rebuild(*loaded);
+    CheckStepBox(edited, 8.75, 420, 358);
+    auto* sketch = loaded->FindAs<doc::SketchFeature>(profile->id);
+    REQUIRE(sketch);
+    REQUIRE(loaded->FindAs<doc::ExtrudeFeature>(solid->id));
+    std::vector<Parameter*> dimensions;
+    sketch->CollectParameters(dimensions);
+    REQUIRE(dimensions.size() == 2);
+    dimensions.front()->expression = "16 mm";
+    loaded->MarkChanged(0);
+    edited.Rebuild(*loaded);
+    CHECK(sketch->analysis.degreesOfFreedom == 0);
+    CheckStepBox(edited, 12.75, 560, 454);
+    CHECK(body.data == input->feature.data);
+    CHECK(doc::DocumentToJson(original) == snapshot);
+    CheckStepBox(reference, 8.75, 420, 358);
+}
+
 // --- Golden files ----------------------------------------------------------------
 // Parts with imported bodies saved by the first version of the format. They
 // must always open with the same geometry: the data block (tags BZB1 and

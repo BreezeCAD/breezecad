@@ -617,6 +617,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Verify the Linux compiler launcher
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/124-ci-cache-timeouts-20261224'
+        run: |
+          if ! grep -Eq '^CMAKE_CXX_COMPILER_LAUNCHER:[^=]+=.*ccache$' build/linux-release/CMakeCache.txt; then
+            echo '::error::The ordinary Linux release build lacks the ccache C++ launcher'
+            exit 1
+          fi
+
   macos:
     timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for

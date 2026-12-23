@@ -38,6 +38,7 @@
 #include <string_view>
 #endif
 #include <miniz.h>
+#include <nlohmann/json.hpp>
 #include <stb_image.h>
 
 #include <algorithm>
@@ -1894,13 +1895,11 @@ int Unpack(const fs::path& zip, const fs::path& dir, const std::string& version)
 }
 
 std::string LanguageFromSettings(std::istream& in) {
-    std::string text{std::istreambuf_iterator<char>(in), {}};
-    const auto at = text.find("\"language\"");
-    if (at == std::string::npos) return {};
-    const auto q1 = text.find('"', text.find(':', at) + 1);
-    const auto q2 = q1 == std::string::npos ? q1 : text.find('"', q1 + 1);
-    if (q2 == std::string::npos) return {};
-    return text.substr(q1 + 1, q2 - q1 - 1);
+    const auto settings = nlohmann::json::parse(in, nullptr, false);
+    if (!settings.is_object()) return {};
+    const auto language = settings.find("language");
+    if (language == settings.end() || !language->is_string()) return {};
+    return language->get<std::string>();
 }
 
 std::string LanguageFromSettings() {

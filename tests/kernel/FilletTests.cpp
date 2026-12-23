@@ -2,12 +2,18 @@
 #include "document/BzcFile.h"
 #include "document/EdgeFeature.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
+#include "kernel/occt/ModelImpl.h"
 
+#include <BRepCheck_Analyzer.hxx>
 #include <doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
+#include <vector>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -65,6 +71,65 @@ TEST_CASE("fillet rounds a box edge") {
     model.Rebuild(b.d);
     REQUIRE(fillet.status.state == FeatureState::Ok);
     CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * 25 * 120).epsilon(1e-4));
+}
+
+TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
+    doc::Document d;
+    auto& sketch = AddSketch(d);
+    AddCircle(d, sketch, {0, 0}, 10);
+    AddExtrude(d, sketch.id, "20");
+    kernel::Model model;
+    model.Rebuild(d);
+
+    // Use the actual part.edges references, including the seam of the lateral face.
+    const auto t = kernel::DescribeTopology(model);
+    const auto rim = std::ranges::find_if(t.edges, [](const auto& e) { return e.kind == CurveKind::Circle && e.middle.z > 19; });
+    const auto seam = std::ranges::find_if(t.edges, [](const auto& e) {
+        return e.kind == CurveKind::Line && e.faces.size() == 1;
+    });
+    REQUIRE(rim != t.edges.end());
+    REQUIRE(seam != t.edges.end());
+
+    auto f = std::make_unique<doc::FilletFeature>();
+    f->id = d.Ids().Next();
+    f->name = d.UniqueFeatureName("Сопряжение");
+    f->radius.name = d.NextParameterName();
+    f->radius.expression = "2";
+    auto& fillet = *f;
+    d.Insert(std::move(f), d.FeatureCount());
+    const auto check = [&](std::vector<EdgeReference> edges, FeatureState expected) {
+        fillet.edges = std::move(edges);
+        d.MarkChanged(2);
+        model.Rebuild(d);
+        INFO(fillet.status.message);
+        CHECK(fillet.status.state == expected);
+        if (expected != FeatureState::Ok) CHECK_FALSE(fillet.status.message.empty());
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+
+        constexpr double cylinder = kPi * 100 * 20;
+        const auto result = kernel::DescribeTopology(model);
+        if (expected == FeatureState::Error) {
+            CHECK(model.Volume() == doctest::Approx(cylinder).epsilon(1e-9));
+            CHECK(result.faces.size() == 3);
+            return;
+        }
+        // Revolve the removed 2 x 2 square minus a quarter disk around Z.
+        // Its first moment about radius 8 is 2^3 * (1/2 - 1/3).
+        const double removed = 2 * kPi * (8 * (4 - kPi) + 8.0 / 6);
+        CHECK(model.Volume() == doctest::Approx(cylinder - removed).epsilon(1e-8));
+        const auto torus = std::ranges::find(result.faces, SurfaceKind::Torus, &kernel::FaceInfo::kind);
+        REQUIRE(torus != result.faces.end());
+        REQUIRE(torus->axis);
+        CHECK(torus->axis->radius == doctest::Approx(2).epsilon(1e-8));
+        CHECK(torus->boxMin.z == doctest::Approx(18).epsilon(1e-7));
+        CHECK(torus->boxMax.z == doctest::Approx(20).epsilon(1e-7));
+    };
+    check({rim->ref}, FeatureState::Ok);
+    check({rim->ref, seam->ref}, FeatureState::Warning);
+    check({seam->ref, rim->ref}, FeatureState::Warning);
+    check({seam->ref}, FeatureState::Error);
+    check({rim->ref}, FeatureState::Ok);
 }
 
 TEST_CASE("the edge is found again after the box changes size") {

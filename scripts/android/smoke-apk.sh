@@ -266,6 +266,48 @@ else
 fi
 check dimension-name
 
+# 14d. Exercise the sketch dimension calculator with a typed Android stylus
+# event. Finger taps position the caret and confirm the entered value.
+stylus_dimension() {
+    local nx ny nw nh nl kh entered
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,dims,stylus-probe 25
+    read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
+    if [ -z "${nl:-}" ] || [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        echo "step stylus-dimension: setup failed — no calculator for the sketch dimension"
+        return 2
+    fi
+    kh=$(((nh - nl - 4) / 4))
+    adb shell input tap "$(dp $((nx + 3)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if ! bhas 'Numpad: caret to 0'; then
+        echo "step stylus-dimension: setup failed — the control tap did not move the caret"
+        return 2
+    fi
+    if ! bash scripts/android/stylus-tap.sh "$(dp $((nx + nw * 5 / 14)))" \
+        "$(dp $((ny + nl + 4 + kh / 2)))" > "$OUT/stylus-instrumentation.log" 2>&1; then
+        cat "$OUT/stylus-instrumentation.log"
+        echo "step stylus-dimension: setup failed — Android instrumentation"
+        return 2
+    fi
+    shot 14d-stylus-dimension 1
+    if ! bhas 'Touch: stylus probe down'; then
+        echo "step stylus-dimension: setup failed — the native Android handler did not observe STYLUS"
+        return 2
+    fi
+    adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 2
+    sleep 1
+    entered=$(blog | sed -n 's/.*Numpad: enter "\([^"]*\)".*/\1/p' | tail -1)
+    if [ "$entered" != 920 ]; then
+        echo "step stylus-dimension: FAILED — a stylus tip on 9 followed by confirmation yielded '$entered' (expected 920)"
+        return 1
+    fi
+    echo 'step stylus-dimension: an Android stylus tip changed calculator text from 20 to 920'
+}
+if ! stylus_dimension; then broken=1; fi
+check stylus-dimension
+blog > "$OUT/breezecad-stylus.log"
+
 # 14d. Saving reaches the document (0.2.3.2: the projects folder kept an empty
 # file, and opening it wiped the work). "Сохранить" into a document outside the
 # app, the empty document of 0.2.3.1 opened again, a document that cannot be written.

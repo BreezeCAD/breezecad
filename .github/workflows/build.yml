@@ -500,7 +500,7 @@ jobs:
             mingw-w64-ucrt-x86_64-freetype
             mingw-w64-ucrt-x86_64-binutils
             git
-            mingw-w64-x86_64-mesa
+            mingw-w64-ucrt-x86_64-mesa
       # OCCT: our own build, the same on every system (scripts/deps/build-occt.sh,
       # ADR-0001), kept in the Actions cache. The key: the script and the compiler.
       - name: OCCT cache key
@@ -536,13 +536,17 @@ jobs:
           mkdir -p "$stage" hover-evidence
           cp -r build/windows-mingw/bin/breezecad.exe build/windows-mingw/bin/assets "$stage/"
           bash scripts/deploy-runtime.sh "$stage" breezecad.exe "$prefix/bin"
+          mesa_bin="/ucrt64/bin"
           for dll in opengl32.dll libgallium_wgl.dll; do
-            test ! -e "$stage/$dll"
-            cp "/mingw64/bin/$dll" "$stage/"
+            if [ -e "$stage/$dll" ]; then
+              cmp "$mesa_bin/$dll" "$stage/$dll"
+            else
+              cp "$mesa_bin/$dll" "$stage/"
+            fi
           done
-          pacman -Q mingw-w64-x86_64-mesa > hover-evidence/mesa-version.txt
-          pacman -Qk mingw-w64-x86_64-mesa >> hover-evidence/mesa-version.txt
-          echo "HOVER_MESA_BIN=$(cygpath -w /mingw64/bin)" >> "$GITHUB_ENV"
+          pacman -Q mingw-w64-ucrt-x86_64-mesa > hover-evidence/mesa-version.txt
+          pacman -Qk mingw-w64-ucrt-x86_64-mesa >> hover-evidence/mesa-version.txt
+          echo "HOVER_MESA_BIN=$(cygpath -w "$mesa_bin")" >> "$GITHUB_ENV"
           printf '%s\n' "$GITHUB_SHA" > hover-evidence/source-sha.txt
           (cd "$stage" && sha256sum breezecad.exe opengl32.dll libgallium_wgl.dll) > hover-evidence/SHA256SUMS
       - uses: actions/setup-python@v5

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <string>
 #include <utility>
 #include <vector>
@@ -104,6 +105,12 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         INFO(fillet.status.message);
         CHECK(fillet.status.state == expected);
         if (expected != FeatureState::Ok) CHECK_FALSE(fillet.status.message.empty());
+        else CHECK(fillet.status.message.empty());
+        if (expected == FeatureState::Warning) {
+            const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam->start.x, seam->start.y);
+            CHECK(fillet.status.message.find(location) != std::string::npos);
+            CHECK(fillet.status.message.find("1 рёбрах из 2") != std::string::npos);
+        }
         REQUIRE(model.GetImpl().bodies.size() == 1);
         CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
 
@@ -126,6 +133,7 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         CHECK(torus->boxMax.z == doctest::Approx(20).epsilon(1e-7));
     };
     check({rim->ref}, FeatureState::Ok);
+    check({rim->ref, rim->ref}, FeatureState::Ok);   // already in the contour, not a missing edge
     check({rim->ref, seam->ref}, FeatureState::Warning);
     check({seam->ref, rim->ref}, FeatureState::Warning);
     check({seam->ref}, FeatureState::Error);

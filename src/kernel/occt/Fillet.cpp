@@ -215,16 +215,42 @@ TopoDS_Face ReferenceFace(const TopoDS_Edge& edge, const TopTools_IndexedDataMap
 
 namespace {
 
-Expected<TopoDS_Shape> FilletOnce(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) {
-    return Build<BRepFilletAPI_MakeFillet>(
-        body, edges, radius, [radius](BRepFilletAPI_MakeFillet& b, const TopoDS_Edge& e, const auto&) { b.Add(radius, e); },
+void AppendLocation(std::string& where, Vec3 point) {
+    if (!where.empty()) where += ", ";
+    where += std::format("({:.2f}; {:.2f}; {:.2f})", point.x, point.y, point.z);
+}
+
+std::string PartialFilletWarning(std::size_t total, std::size_t missed, const std::string& where) {
+    return std::format("Сопряжение построено на {} рёбрах из {}: не строятся рёбра у {} — уменьшите радиус или уберите их из выбора",
+                       total - missed, total, where);
+}
+
+Expected<TopoDS_Shape> FilletOnce(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius,
+                                  std::string* warning = nullptr) {
+    std::size_t missed = 0;
+    std::string where;
+    auto result = Build<BRepFilletAPI_MakeFillet>(
+        body, edges, radius,
+        [&](BRepFilletAPI_MakeFillet& b, const TopoDS_Edge& e, const auto& faces) {
+            b.Add(radius, e);
+            if (!warning || edges.size() == 1) return;
+            // A seam can be silently skipped while the other contours build.
+            // Query contour membership only for seams, not for every selected edge.
+            const auto* sides = faces.Seek(e);
+            if (!sides || sides->IsEmpty() || !sides->First().IsSame(sides->Last())) return;
+            if (!BRep_Tool::IsClosed(e, TopoDS::Face(sides->First())) || b.Contour(e) != 0) return;
+            const BRepAdaptor_Curve c(e);
+            const gp_Pnt p = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+            AppendLocation(where, {p.X(), p.Y(), p.Z()});
+            ++missed;
+        },
         [radius](const TopoDS_Edge&, const EdgeShape& s) {
             return radius * radius * (1.0 / std::tan(s.opening / 2) - (kPi - s.opening) / 2);
         },
         "Сопряжение", "Не удалось построить сопряжение: радиус слишком большой для этих рёбер?");
+    if (result && warning && missed) *warning = PartialFilletWarning(edges.size(), missed, where);
+    return result;
 }
-
-std::string Where(const doc::EdgeReference& e) { return std::format("({:.2f}; {:.2f}; {:.2f})", e.middle.x, e.middle.y, e.middle.z); }
 
 } // namespace
 
@@ -232,7 +258,7 @@ Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<To
     // The fallbacks below rebuild the fillet several times: only while that
     // stays cheap (a rebuild runs on every change further up the tree).
     const auto started = std::chrono::steady_clock::now();
-    Expected<TopoDS_Shape> all = FilletOnce(body, edges, radius);
+    Expected<TopoDS_Shape> all = FilletOnce(body, edges, radius, warning);
     const double once = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     if (all || edges.size() < 2) {
         if (!all && edges.size() == 1 && once * 7 < 1.0) {
@@ -278,11 +304,9 @@ Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<To
     if (pending.size() == edges.size()) return all;   // none on its own either: the first message says why
     if (!pending.empty()) {
         std::string where;
-        for (const std::size_t i : pending) where += (where.empty() ? "" : ", ") + Where(refs[i]);
+        for (const std::size_t i : pending) AppendLocation(where, refs[i].middle);
         log::Warn("Сопряжение: {} of {} edges built one by one, not built at {}", edges.size() - pending.size(), edges.size(), where);
-        if (warning)
-            *warning = std::format("Сопряжение построено на {} рёбрах из {}: не строятся рёбра у {} — уменьшите радиус или уберите их из выбора",
-                                   edges.size() - pending.size(), edges.size(), where);
+        if (warning) *warning = PartialFilletWarning(edges.size(), pending.size(), where);
     } else {
         log::Info("Сопряжение: built edge by edge ({} edges) where all at once failed", edges.size());
     }

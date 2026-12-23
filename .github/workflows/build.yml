@@ -505,7 +505,15 @@ jobs:
             mingw-w64-ucrt-x86_64-freetype
             mingw-w64-ucrt-x86_64-binutils
             git
+            diffutils
             mingw-w64-ucrt-x86_64-mesa
+      - name: Verify Mesa staging prerequisites
+        run: |
+          set -euo pipefail
+          command -v cmp
+          command -v sha256sum
+          test -r /ucrt64/bin/opengl32.dll
+          test -r /ucrt64/bin/libgallium_wgl.dll
       # OCCT: our own build, the same on every system (scripts/deps/build-occt.sh,
       # ADR-0001), kept in the Actions cache. The key: the script and the compiler.
       - name: OCCT cache key

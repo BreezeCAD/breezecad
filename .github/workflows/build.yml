@@ -430,18 +430,26 @@ jobs:
           echo "::notice title=Linux toolchain::$($CXX -dumpfullversion), OCCT $occt (cache: ${{ steps.occt.outputs.cache-hit == 'true' && 'hit' || 'built' }}), GLFW $(grep -h 'define GLFW_VERSION_M' "$CONDA_PREFIX"/include/GLFW/glfw3.h | awk '{printf "%s.", $3}')"
           cat .deps/occt/occt-build.txt
       - name: Set up C/C++ cache
-        id: ccache-week
+        id: ccache-key
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           echo "CCACHE_DIR=$RUNNER_TEMP/breeze-ccache" >> "$GITHUB_ENV"
+          scope="$PR_NUMBER"
+          if [ -z "$scope" ]; then
+            scope=$(printf '%s' "$GITHUB_REF" | sha256sum | cut -d' ' -f1)
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "period=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore C/C++ cache
         id: ccache
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ github.event.pull_request.number || github.ref_name }}-${{ steps.ccache-week.outputs.period }}
+          key: linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ steps.ccache-key.outputs.scope }}-${{ steps.ccache-key.outputs.period }}
           restore-keys: |
-            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ github.event.pull_request.number || github.ref_name }}-
+            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ steps.ccache-key.outputs.scope }}-
             linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-
       - name: Measure uncached and cold Linux builds
         id: ccache-control
@@ -496,8 +504,10 @@ jobs:
         run: |
           set +e
           ccache --zero-stats
-          cmake --build --preset linux-release -j 3 > build.log 2>&1
+          /usr/bin/time -p -o "$RUNNER_TEMP/ci-124-hot-time.log" cmake --build --preset linux-release -j 3 > build.log 2>&1
           status=$?
+          printf 'Hot build: '
+          head -1 "$RUNNER_TEMP/ci-124-hot-time.log"
           if [ $status -ne 0 ]; then
             # Once more, alone: says what stopped it when the first run did not.
             echo "::warning title=Build::stopped with $status after: $(tail -2 build.log | tr '\n' ' ' | cut -c1-300)"
@@ -528,6 +538,12 @@ jobs:
           fi
           echo "::notice title=Tests::${BZ_TEST_FILTER:-full set}: $(grep -h 'test cases' test.log build/linux-release/Testing/Temporary/LastTest.log 2>/dev/null | tail -1), $(( $(date +%s) - start )) s"
           exit $status
+      - name: Verify the full Linux test budget
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/124-ci-cache-timeouts-20261224'
+        timeout-minutes: 25
+        env:
+          BZ_TEST_PROGRESS: '1'
+        run: ctest --preset linux-release --output-on-failure --timeout 1200
       - name: Report failures
         if: failure()
         run: |
@@ -729,7 +745,8 @@ jobs:
           fi
 
       - name: Save C/C++ cache
-        if: steps.ccache.outputs.cache-hit != 'true'
+        if: steps.ccache.outputs.cache-primary-key != '' && steps.ccache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}

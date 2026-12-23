@@ -139,15 +139,17 @@ else()
         BZ_EXAMPLE_MODULE_FAIL="$<TARGET_FILE:bz_example_module_fail>"
         BZ_CMAKE="${CMAKE_COMMAND}")
 endif()
-bz_set_warnings(bz_tests)
-add_test(NAME bz_tests COMMAND bz_tests)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# The PR workflow invokes bz_tests -ts=fast directly on desktop.
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
     find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
-        add_test(NAME cad_agent_skill_package
-            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/skills/test_cad_agent_package.py)
+        message(STATUS "CAD agent package contract test enabled (Python ${Python3_VERSION})")
+        target_sources(bz_tests PRIVATE skills/CadAgentSkillPackageTests.cpp)
+        target_compile_definitions(bz_tests PRIVATE BZ_CAD_AGENT_TEST_PYTHON="${Python3_EXECUTABLE}")
     endif()
 endif()
+bz_set_warnings(bz_tests)
+add_test(NAME bz_tests COMMAND bz_tests)
 
 # Headless-диагностика медленного открытия: каждый файл из
 # tests/data/regression загружается и пересчитывается без отрисовки,

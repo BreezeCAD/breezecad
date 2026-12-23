@@ -17,7 +17,9 @@ INIT = {
     "id": 1,
     "result": {
         "protocolVersion": "2025-06-18",
-        "serverInfo": {"name": "breezecad", "version": "0.2.6.1-Beta"},
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": {"name": "breezecad", "title": "BreezeCAD", "version": "0.2.6.1-Beta"},
+        "instructions": "Для текущей детали используйте part_properties.",
     },
 }
 TOOLS = {
@@ -26,13 +28,19 @@ TOOLS = {
     "result": {
         "tools": [
             {
+                "name": "part_tree",
+                "description": "Дерево активной детали.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+            },
+            {
                 "name": "part_properties",
-                "description": "Mass properties of the active part.",
+                "description": "МЦХ детали: объём, площадь, центр, габаритный параллелепипед.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"density": {"type": "number", "description": "g/cm³"}},
+                    "properties": {"density": {"type": "number", "description": "Плотность материала, г/см³."}},
                 },
-                "annotations": {"readOnlyHint": True},
+                "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
             }
         ]
     },
@@ -60,7 +68,7 @@ class PackageTests(unittest.TestCase):
 
     def check_cli(self, status, *args, exit_code=2):
         result = subprocess.run(
-            [sys.executable, "-B", str(CHECKER), str(self.candidate), *args],
+            [sys.executable, "-I", "-B", str(CHECKER), str(self.candidate), *args],
             text=True,
             encoding="utf-8",
             capture_output=True,
@@ -80,27 +88,32 @@ class PackageTests(unittest.TestCase):
         return ("--initialize", str(self.initialize), "--tools-list", str(self.tools))
 
     def test_explicit_approval_and_compatible_local_catalog(self):
-        review = self.check_cli("review_required", exit_code=0)
+        review = self.check_cli("review_required", exit_code=3)
         manifest = json.loads((self.candidate / "manifest.json").read_bytes())
         self.assertEqual((manifest["id"], manifest["version"], manifest["license"]),
                          ("constructor-inquirer", "1.0.0", "MPL-2.0"))
         self.assertEqual(manifest["files"]["SKILL.md"],
                          hashlib.sha256((self.candidate / "SKILL.md").read_bytes()).hexdigest())
         self.assertEqual(review["approval"], self.approval())
-        self.check_cli("review_required", *self.handshake(), exit_code=0)
+        self.check_cli("review_required", *self.handshake(), exit_code=3)
         self.check_cli("consent_mismatch", "--approve", "yes", *self.handshake())
         self.check_cli("handshake_required", "--approve", self.approval())
-        self.check_cli("compatible", "--approve", self.approval(), *self.handshake(), exit_code=0)
+        result = self.check_cli("compatible", "--approve", self.approval(), *self.handshake(), exit_code=0)
+        self.assertEqual(result["tools"], ["part_properties"])
 
     def test_unknown_package_and_untrusted_script(self):
         path = self.candidate / "manifest.json"
         manifest = json.loads(path.read_bytes())
-        manifest["id"] = "other-skill"
-        self.dump(path, manifest)
-        self.check_cli("unknown_package")
+        for field, value in (("id", "other-skill"), ("version", "2.0.0")):
+            with self.subTest(field=field):
+                self.dump(path, dict(manifest, **{field: value}))
+                self.check_cli("unknown_package")
         shutil.copyfile(PACKAGE / "manifest.json", path)
-        (self.candidate / "setup.py").write_text("raise RuntimeError('must never run')\n", encoding="utf-8")
+        (self.candidate / "setup.py").write_text(
+            "from pathlib import Path\nPath(__file__).with_name('ran').touch()\n", encoding="utf-8"
+        )
         self.check_cli("unexpected_package_entries")
+        self.assertFalse((self.candidate / "ran").exists())
 
     def test_tampered_instructions_even_with_refreshed_manifest(self):
         skill = self.candidate / "SKILL.md"
@@ -139,12 +152,30 @@ class PackageTests(unittest.TestCase):
         tool["annotations"]["readOnlyHint"] = False
         self.dump(self.tools, tools)
         self.check_cli("incompatible_tools", *args)
+        tool["annotations"]["readOnlyHint"] = True
+        tools["result"]["tools"].append(tool)
+        self.dump(self.tools, tools)
+        self.check_cli("incompatible_tools", *args)
 
     def test_malformed_catalog_does_not_echo_input(self):
-        self.tools.write_text('{"result": "PRIVATE_MODEL_PATH", "result": []}', encoding="utf-8")
+        correct = json.dumps(TOOLS)
+        self.tools.write_text('{"result": "PRIVATE_MODEL_PATH", ' + correct[1:], encoding="utf-8")
         reply = self.check_cli("invalid_handshake", "--approve", self.approval(), *self.handshake())
         self.assertNotIn("PRIVATE_MODEL_PATH", json.dumps(reply))
 
+    def test_refuses_link_even_to_identical_skill(self):
+        skill = self.candidate / "SKILL.md"
+        skill.unlink()
+        skill.symlink_to(PACKAGE / "SKILL.md")
+        self.check_cli("unsafe_package_file")
+
+    def test_known_markdown_has_discoverable_frontmatter(self):
+        text = (self.candidate / "SKILL.md").read_text(encoding="utf-8")
+        opening, frontmatter, _ = text.split("---\n", 2)
+        self.assertEqual(opening, "")
+        self.assertIn("name: constructor-inquirer\n", frontmatter)
+        self.assertRegex(frontmatter, r"(?m)^description: Use when .+")
+
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

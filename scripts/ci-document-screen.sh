@@ -11,6 +11,31 @@
 set -u
 program="${1:?program}"
 display=":${2:?display number}"
+
+# Issue 171: profile the stock executable on one public part, then check the
+# document through the packaged application. Preserve every over-budget exit.
+profile_cube() {
+  work=$(mktemp -d) || exit 1
+  mkdir "$work/part" || exit 1
+  cp "tests/data/regression/Кубик монолит - угол 3.bzc" "$work/part/" || exit 1
+  bench=build/linux-release/bin/bz_openbench
+  sha256sum "$bench" "$work/part/"*.bzc || exit 1
+  failed=0
+  for attempt in 1 2 3; do
+    LD_LIBRARY_PATH="$(dirname "$program")/lib" timeout 90 "$bench" "$work/part"
+    status=$?
+    echo "bz_openbench run $attempt, exit $status"
+    if [ "$status" -ne 0 ]; then failed=1; fi
+  done
+  if ! command -v xdotool >/dev/null; then
+    cc -O2 scripts/dev/mini-xdotool.c -o "$work/xdotool" -l:libX11.so.6 -l:libXtst.so.6 || exit 1
+  fi
+  PATH="$work:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" cube_open_geometry' \
+    _ "$work" || failed=1
+  return "$failed"
+}
+
 mkdir -p shots
 Xvfb "$display" -screen 0 1600x1000x24 > /dev/null 2>&1 &
 xvfb=$!
@@ -48,6 +73,7 @@ python3 scripts/ppm2png.py shots/document-screen.ppm shots/document-screen.png -
   --chunk 4000 --annotate "document screen"
 if [ "$opened" -gt 0 ] && python3 -c "import sys; sys.exit(0 if float('${changed:-0}') >= 5 else 1)"; then
   echo "::notice title=Document screen::the window shows the open part (${changed}% of the screen changed)"
+  profile_cube
 else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1

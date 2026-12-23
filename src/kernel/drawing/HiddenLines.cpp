@@ -324,7 +324,7 @@ ModelEdge EdgeOf(const TopoDS_Edge& edge) {
 } // namespace
 
 std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double tolerance,
-                                            const SectionEdgeFilter* section) const {
+                                            const SectionEdgeFilter* section, bool /*centerOnly*/) const {
     if (!myData) return std::nullopt;
     const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
     const auto to2d = [&](const gp_Pnt& q) { return Vec2{q.X() * r.x + q.Y() * r.y + q.Z() * r.z, q.X() * u.x + q.Y() * u.y + q.Z() * u.z}; };

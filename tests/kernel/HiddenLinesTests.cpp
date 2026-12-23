@@ -144,6 +144,30 @@ TEST_CASE("dimension edges: picked on a view, found again after the plate grows"
     CHECK(again[1]->radius == doctest::Approx(5));
 }
 
+TEST_CASE("dimension supports: a centre mark and a shaft axis refer to actual round edges") {
+    const auto shapes = kernel::ViewShapes::Of(Plate());
+    const auto above = drawing::BasisOf(drawing::ViewDirection::Top);
+    const auto top = Look(shapes, drawing::ViewDirection::Top);
+    REQUIRE(top.marks.size() == 1);
+    const auto center = top.marks[0].center;
+    CHECK_FALSE(shapes.EdgeAt(above.eye, above.up, center, 0.1));
+    const auto hit = shapes.EdgeAt(above.eye, above.up, center, 0.1, nullptr, true);
+    REQUIRE(hit);
+    CHECK(hit->edge.kind == kernel::ModelEdge::Kind::Circle);
+    CHECK(hit->edge.center.z == doctest::Approx(30));
+    CHECK_FALSE(shapes.EdgeAt(above.eye, above.up, {60, 0}, 0.1, nullptr, true));
+    const auto front = drawing::BasisOf(drawing::ViewDirection::Front);
+    const auto side = Look(shapes, drawing::ViewDirection::Front);
+    REQUIRE(side.axes.size() == 1);
+    const auto rim = shapes.EdgeAt(front.eye, front.up, side.axes[0].a, 0.1, nullptr, true);
+    REQUIRE(rim);
+    const auto found = shapes.Resolve({rim->ref});
+    REQUIRE(found.size() == 1);
+    REQUIRE(found.front());
+    CHECK(found.front()->kind == kernel::ModelEdge::Kind::Circle);
+    CHECK(found.front()->radius == doctest::Approx(5));
+}
+
 TEST_CASE("dimension edges: section picking excludes removed edges and undisplayed contours") {
     const kernel::ViewShapes shapes = kernel::ViewShapes::Of(Plate());
     const drawing::ViewBasis front = drawing::BasisOf(drawing::ViewDirection::Front);

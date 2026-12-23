@@ -1406,14 +1406,12 @@ void Viewport::Sync(const kernel::Model& model) {
     // sketch, a later operation) leave most bodies as they were.
     std::vector<Impl::Shown> previous = std::move(m.shown);
     m.shown.clear();
-    // While an operation's ghost shows over the body as it was (the panel's
-    // «Предпросмотр результата» off): the bodies before it, from the cache.
+    // A sketch or an operation's ghost uses the preceding step. Never
+    // substitute the finished part while that cache entry is unavailable.
     static const std::vector<kernel::Body> none;
     const auto& after = model.GetImpl().bodiesAfter;
-    const std::vector<kernel::Body>& source = !m.bodiesBefore                          ? model.GetImpl().bodies
-                                              : *m.bodiesBefore == 0                   ? none
-                                              : *m.bodiesBefore <= after.size()        ? after[*m.bodiesBefore - 1]
-                                                                                       : model.GetImpl().bodies;
+    const bool cached = m.bodiesBefore && *m.bodiesBefore > 0 && *m.bodiesBefore <= after.size();
+    const auto& source = !m.bodiesBefore ? model.GetImpl().bodies : cached ? after[*m.bodiesBefore - 1] : none;
     for (const kernel::Body& body : source) {
         if (std::find(m.hiddenBodies.begin(), m.hiddenBodies.end(), body.id) != m.hiddenBodies.end()) continue;
         const auto same = std::find_if(previous.begin(), previous.end(), [&](const Impl::Shown& s) {
@@ -1458,7 +1456,13 @@ void Viewport::Sync(const kernel::Model& model) {
     // Decorations (cosmetic threads) that did not change keep theirs.
     std::vector<Handle(AIS_Shape)> oldDecorations = std::move(m.decorations);
     m.decorations.clear();
+    const auto& order = model.GetImpl().cachedOrder;
     for (const auto& [id, shape] : model.GetImpl().decorations) {
+        if (m.bodiesBefore) {
+            if (!cached || *m.bodiesBefore > order.size()) continue;
+            const auto stop = order.begin() + static_cast<std::ptrdiff_t>(*m.bodiesBefore);
+            if (std::find(order.begin(), stop, id) == stop) continue;
+        }
         const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
                                        [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
         if (kept != oldDecorations.end()) {

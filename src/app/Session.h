@@ -84,8 +84,9 @@ public:
 
     /// Show cached bodies before this step, or the final model when there is no cutoff.
     std::optional<std::size_t> ViewBefore(ObjectId ghost = {}) const {
-        if (ghost)
-            if (const int index = doc.IndexOf(ghost); index >= 0) return static_cast<std::size_t>(index);
+        const ObjectId feature = mode == EditMode::Sketch ? activeSketch : ghost;
+        if (!feature) return std::nullopt;
+        if (const int index = doc.IndexOf(feature); index >= 0) return static_cast<std::size_t>(index);
         return std::nullopt;
     }
 

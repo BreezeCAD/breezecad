@@ -926,8 +926,8 @@ void Application::UpdateDocument(AppContext& app) {
     if (!s) return;
     // Editing a sketch or an operation waits only for the part up to it;
     // what comes after is rebuilt once editing ends.
-    if (s->mode == EditMode::Sketch && s->doc.IndexOf(s->activeSketch) >= 0) {
-        s->LimitRebuild(static_cast<std::size_t>(s->doc.IndexOf(s->activeSketch)), false);
+    if (const auto sketch = s->ViewBefore()) {
+        s->LimitRebuild(sketch, false);
     } else if (const OperationEditor* op = myOps.Active(); op && s->doc.IndexOf(op->EditedFeature()) >= 0) {
         s->LimitRebuild(static_cast<std::size_t>(s->doc.IndexOf(op->EditedFeature())), true);
     } else {

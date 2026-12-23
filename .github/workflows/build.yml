@@ -548,6 +548,22 @@ jobs:
           mkdir -p "$stage" hover-evidence
           cp -r build/windows-mingw/bin/breezecad.exe build/windows-mingw/bin/assets "$stage/"
           bash scripts/deploy-runtime.sh "$stage" breezecad.exe "$prefix/bin"
+          portable="$(cygpath -u "$RUNNER_TEMP")/hover-portable"
+          mkdir "$portable"
+          { printf '%s\n' opengl32.dll libgallium_wgl.dll
+            pacman -Qlq mingw-w64-ucrt-x86_64-mesa | awk -F/ 'tolower($NF) ~ /\.dll$/ { print $NF }'
+          } > hover-evidence/mesa-dll-names.txt
+          for entry in "$stage/"*; do
+            if grep -Fxiq -- "$(basename "$entry")" hover-evidence/mesa-dll-names.txt; then
+              continue
+            fi
+            cp -r "$entry" "$portable/"
+          done
+          find "$portable" -type f -iname '*.dll' -printf '%f\n' > hover-evidence/portable-dll-names.txt
+          if grep -Fxi -f hover-evidence/mesa-dll-names.txt hover-evidence/portable-dll-names.txt; then
+            echo "Mesa provider DLL in the portable package" >&2
+            exit 1
+          fi
           mesa_bin="/ucrt64/bin"
           for dll in opengl32.dll libgallium_wgl.dll; do
             if [ -e "$stage/$dll" ]; then
@@ -559,6 +575,10 @@ jobs:
           pacman -Q mingw-w64-ucrt-x86_64-mesa > hover-evidence/mesa-version.txt
           pacman -Qk mingw-w64-ucrt-x86_64-mesa >> hover-evidence/mesa-version.txt
           echo "HOVER_MESA_BIN=$(cygpath -w "$mesa_bin")" >> "$GITHUB_ENV"
+          portable_sha="$(sha256sum "$portable/breezecad.exe" | cut -d' ' -f1)"
+          staged_sha="$(sha256sum "$stage/breezecad.exe" | cut -d' ' -f1)"
+          test "$portable_sha" = "$staged_sha"
+          printf 'workflow=%s\nproduct=160d9989438782fdd1868dbfc533f6f2b6f15b88\nbreezecad.exe.sha256=%s\n' "$GITHUB_SHA" "$portable_sha" > "$portable/revision.txt"
           printf '%s\n' "$GITHUB_SHA" > hover-evidence/source-sha.txt
           (cd "$stage" && sha256sum breezecad.exe opengl32.dll libgallium_wgl.dll) > hover-evidence/SHA256SUMS
       - uses: actions/setup-python@v5
@@ -571,6 +591,38 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17407178399/zip" > hover-fixture.zip
           echo 'dccbb5f4bda29c123e9a337ff3c2646bbe30650e1f889ca0cda3c239b5a5a5b4  hover-fixture.zip' | sha256sum --check
+      - name: Bundle the verified fixture for a real GPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          portable="$(cygpath -u "$RUNNER_TEMP")/hover-portable"
+          python -c 'from pathlib import Path; from zipfile import ZipFile; import sys; out = Path(sys.argv[1]) / "fixture"; out.mkdir(); z = ZipFile("hover-fixture.zip"); names = ("hover-fixture.bza", "plate.bzc"); [(out / n).write_bytes(z.read("control/" + n)) for n in names]' "$(cygpath -m "$portable")"
+          cat > "$portable/README.txt" <<'EOF'
+          Extract into a fresh temporary directory. No installer is needed.
+          Use only the included synthetic fixture and never save over your own files.
+          This build uses Windows' normal application data folders. Use a separate
+          Windows test account for profile isolation; keep the same account and GPU
+          settings for all comparisons. Close BreezeCAD between modes.
+          Open PowerShell in the extracted directory and clear software GL overrides:
+            Remove-Item Env:GALLIUM_DRIVER,Env:LIBGL_ALWAYS_SOFTWARE -ErrorAction SilentlyContinue
+          Set a fresh monitor path before each launch, for example:
+            $env:BZ_MONITOR = Join-Path $env:TEMP ("bz-hover-" + [guid]::NewGuid() + ".jsonl")
+          Clear both feature variables before choosing a mode:
+            Remove-Item Env:BZ_HOVER_IMMEDIATE,Env:BZ_COMPONENT_HOVER_OVERLAY -ErrorAction SilentlyContinue
+          Normal default: leave both variables absent.
+          Immediate only: set $env:BZ_HOVER_IMMEDIATE = '1'
+          Overlay: set both $env:BZ_HOVER_IMMEDIATE = '1' and $env:BZ_COMPONENT_HOVER_OVERLAY = '1'
+          Launch from the same PowerShell:
+            .\breezecad.exe .\fixture\hover-fixture.bza
+          Record the Graphics renderer line and repeat the same pointer path in each mode.
+          EOF
+          (cd "$portable" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > "$portable/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-hover-real-gpu
+          path: ${{ runner.temp }}/hover-portable
+          retention-days: 5
+          if-no-files-found: error
       - name: Prove Mesa loading and exercise the existing Windows hover driver
         shell: pwsh
         env:

@@ -186,6 +186,36 @@ constexpr double kSmallCircle = 12;    // ГОСТ 2.303: below this diameter, c
 
 } // namespace
 
+std::optional<CenterPick> PickCenterLine(const View& view, const ViewLines& lines, Vec2 sheet, double tolerance) {
+    if (!view.axes) return std::nullopt;
+    const double s = view.scale.Value();
+    const Vec2 p = ViewPointOf(view, sheet);
+    std::optional<CenterPick> best;
+    const auto consider = [&](Vec2 center, std::string_view kind, Vec2 q) {
+        const double d = (p - q).Length() * s;
+        if (d <= tolerance && (!best || d < best->distance)) best = CenterPick{center, kind, d};
+    };
+    for (const auto& m : lines.marks) {
+        const Vec2 d = p - m.center;
+        if (d.Length() * s <= tolerance) {
+            consider(m.center, "center", m.center);
+            continue;
+        }
+        const double r = m.radius + kAxisOverrun / s;
+        consider(m.center, "x", m.center + Vec2{std::clamp(d.x, -r, r), 0});
+        consider(m.center, "y", m.center + Vec2{0, std::clamp(d.y, -r, r)});
+    }
+    for (const auto& axis : lines.axes) {
+        const Vec2 d = axis.b - axis.a;
+        const double len = d.Length();
+        if (len < 1e-9) continue;
+        const Vec2 u = d / len;
+        const double t = std::clamp((p - axis.a).Dot(u), -kAxisOverrun / s, len + kAxisOverrun / s);
+        consider(t < len * 0.5 ? axis.a : axis.b, "axis", axis.a + u * t);
+    }
+    return best;
+}
+
 void AddView(SheetLayout& out, const View& view, const ViewLines& lines) {
     const double s = view.scale.Value();
     const auto place = [&](Vec2 p) { return view.at + p * s; };

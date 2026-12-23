@@ -70,6 +70,19 @@ struct ModelEdge {
     double radius = 0;
 };
 
+/// A selected point or centre line wraps the reference, so a reader that
+/// does not know it sees an unresolved edge rather than a different length.
+Json LinearReference(const Json& edge, const Json& at);
+const Json* LinearEdge(const Json& ref);
+Json LinearEnd(const View& view, const ModelEdge& edge, const Json& ref, Vec2 sheet, double tolerance);
+
+struct LinearSupport {
+    Vec2 point;       ///< on the sheet
+    Vec2 direction;   ///< unit for a line, zero for a point
+};
+
+std::optional<LinearSupport> SupportOf(const View& view, const ModelEdge& edge, const Json& ref);
+
 /// What a dimension measures in its view, on the sheet (mm).
 struct Measure {
     DimensionKind kind = DimensionKind::Linear;

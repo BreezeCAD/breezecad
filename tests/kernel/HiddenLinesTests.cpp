@@ -151,15 +151,15 @@ TEST_CASE("dimension supports: a centre mark and a shaft axis refer to actual ro
     REQUIRE(top.marks.size() == 1);
     const auto center = top.marks[0].center;
     CHECK_FALSE(shapes.EdgeAt(above.eye, above.up, center, 0.1));
-    const auto hit = shapes.EdgeAt(above.eye, above.up, center, 0.1, nullptr, true);
+    const auto hit = shapes.CircleAt(above.eye, above.up, center, 0.1);
     REQUIRE(hit);
     CHECK(hit->edge.kind == kernel::ModelEdge::Kind::Circle);
     CHECK(hit->edge.center.z == doctest::Approx(30));
-    CHECK_FALSE(shapes.EdgeAt(above.eye, above.up, {60, 0}, 0.1, nullptr, true));
+    CHECK_FALSE(shapes.CircleAt(above.eye, above.up, {60, 0}, 0.1));
     const auto front = drawing::BasisOf(drawing::ViewDirection::Front);
     const auto side = Look(shapes, drawing::ViewDirection::Front);
     REQUIRE(side.axes.size() == 1);
-    const auto rim = shapes.EdgeAt(front.eye, front.up, side.axes[0].a, 0.1, nullptr, true);
+    const auto rim = shapes.CircleAt(front.eye, front.up, side.axes[0].a, 0.1);
     REQUIRE(rim);
     const auto found = shapes.Resolve({rim->ref});
     REQUIRE(found.size() == 1);

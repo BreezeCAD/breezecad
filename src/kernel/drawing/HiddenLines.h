@@ -80,7 +80,9 @@ public:
     /// Project gives it) within `tolerance`; of edges that look the same from
     /// here, the one nearer the viewer. nullopt — none that near.
     std::optional<PickedEdge> EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double tolerance,
-                                     const SectionEdgeFilter* section = nullptr, bool centerOnly = false) const;
+                                     const SectionEdgeFilter* section = nullptr) const;
+    /// Map an already drawn centre mark or axis end to a circular rim.
+    std::optional<PickedEdge> CircleAt(Vec3 eye, Vec3 up, Vec2 center, double tolerance) const;
     /// The edges of `refs` as they are now (kernel::occt::ResolveEdges); nullopt for one not found.
     std::vector<std::optional<ModelEdge>> Resolve(const std::vector<doc::EdgeReference>& refs) const;
 

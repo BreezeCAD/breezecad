@@ -235,6 +235,61 @@ Vec2 SheetPointOf(const View& view, Vec3 model) { return view.at + ProjectPoint(
 Vec2 ViewPointOf(const View& view, Vec2 sheet) { return (sheet - view.at) / view.scale.Value(); }
 Vec2 DimensionAnchor(const View& view, const Dimension& dim) { return view.at + dim.at * view.scale.Value(); }
 
+Json LinearReference(const Json& edge, const Json& at) {
+    return Json{{"linearPoint", Json{{"edge", edge}, {"at", at}}}};
+}
+
+const Json* LinearEdge(const Json& ref) {
+    if (!ref.contains("linearPoint")) return &ref;
+    const auto& pick = ref.at("linearPoint");
+    if (ref.size() != 1 || !pick.is_object() || pick.size() != 2 || !pick.contains("at")) return nullptr;
+    const auto edge = pick.find("edge");
+    if (edge == pick.end() || !edge->is_object() || edge->contains("linearPoint")) return nullptr;
+    return &*edge;
+}
+
+Json LinearEnd(const View& view, const ModelEdge& edge, const Json& ref, Vec2 sheet, double tolerance) {
+    if (edge.kind != ModelEdge::Kind::Line) return ref;
+    const Vec2 a = SheetPointOf(view, edge.a), b = SheetPointOf(view, edge.b);
+    const double da = (sheet - a).Length(), db = (sheet - b).Length();
+    if (std::min(da, db) > tolerance || std::abs(da - db) < 1e-9) return ref;
+    // The order of an edge's vertices may reverse on rebuild. Keep the
+    // direction towards the chosen end in model coordinates, not its index.
+    const Vec3 u = (da < db ? edge.a - edge.b : edge.b - edge.a).Normalized();
+    return LinearReference(ref, Json::array({u.x, u.y, u.z}));
+}
+
+std::optional<LinearSupport> SupportOf(const View& view, const ModelEdge& edge, const Json& ref) {
+    const auto on = [&](Vec3 p) { return SheetPointOf(view, p); };
+    if (!ref.contains("linearPoint")) {
+        if (edge.kind == ModelEdge::Kind::Circle) return LinearSupport{on(edge.center), {}};
+        if (edge.kind != ModelEdge::Kind::Line) return std::nullopt;
+        const Vec2 a = on(edge.a), b = on(edge.b);
+        return LinearSupport{(a + b) * 0.5, (b - a).Normalized()};
+    }
+    if (!LinearEdge(ref)) return std::nullopt;
+    const Json& at = ref.at("linearPoint").at("at");
+    if (edge.kind == ModelEdge::Kind::Line) {
+        if (!at.is_array() || at.size() != 3 || !at[0].is_number() || !at[1].is_number() || !at[2].is_number())
+            return std::nullopt;
+        const Vec3 u{at[0].get<double>(), at[1].get<double>(), at[2].get<double>()};
+        if (!std::isfinite(u.Length()) || std::abs(u.Length() - 1) > 1e-6) return std::nullopt;
+        const double dot = (edge.b - edge.a).Normalized().Dot(u);
+        if (std::abs(dot) < 0.999) return std::nullopt;
+        return LinearSupport{on(dot > 0 ? edge.b : edge.a), {}};
+    }
+    if (edge.kind != ModelEdge::Kind::Circle || !at.is_string() || edge.radius <= 0) return std::nullopt;
+    const Vec3 axis = edge.axis.Normalized();
+    const double along = std::abs(axis.Dot(BasisOf(view).eye.Normalized()));
+    const Vec2 c = on(edge.center);
+    if (at == "axis" && along < 1e-6 && axis.Length() > 0) return LinearSupport{c, ProjectPoint(view, axis).Normalized()};
+    if (along <= 1 - 1e-6) return std::nullopt;
+    if (at == "center") return LinearSupport{c, {}};
+    if (at == "x") return LinearSupport{c, {1, 0}};
+    if (at == "y") return LinearSupport{c, {0, 1}};
+    return std::nullopt;
+}
+
 std::optional<Measure> MeasureOf(const View& view, const Dimension& dim, const std::vector<std::optional<ModelEdge>>& edges,
                                  std::string* why) {
     const auto fail = [&](const char* text) -> std::optional<Measure> {
@@ -244,6 +299,10 @@ std::optional<Measure> MeasureOf(const View& view, const Dimension& dim, const s
     if (edges.size() != dim.edges.size() || edges.empty()) return fail("Нет рёбер размера");
     for (const auto& e : edges)
         if (!e) return fail("Ребро размера пропало из модели");
+    const bool linearPoint = std::any_of(dim.edges.begin(), dim.edges.end(), [](const Json& ref) {
+        return ref.contains("linearPoint");
+    });
+    if (linearPoint && (dim.kind != DimensionKind::Linear || edges.size() != 2)) return fail("Нет рёбер размера");
     const ViewBasis basis = BasisOf(view);
     const Vec3 eye = basis.eye.Normalized();
     const double s = view.scale.Value();
@@ -317,7 +376,16 @@ std::optional<Measure> MeasureOf(const View& view, const Dimension& dim, const s
         if (e.kind == ModelEdge::Kind::Circle) return {on(e.center)};
         return {on(e.a), on(e.b)};
     };
-    if (edges.size() == 1) {
+    if (linearPoint) {
+        const auto a = SupportOf(view, e1, dim.edges[0]);
+        const auto b = SupportOf(view, *edges[1], dim.edges[1]);
+        if (!a || !b || std::abs(a->direction.Cross(b->direction)) > 1e-6) return fail("Ребро размера пропало из модели");
+        // Project a point onto the other support, or take the common normal of two parallel lines.
+        m.p1 = a->point;
+        m.p2 = b->point;
+        if (b->direction.Length() > 0) m.p2 = m.p2 + b->direction * (m.p1 - m.p2).Dot(b->direction);
+        else if (a->direction.Length() > 0) m.p1 = m.p1 + a->direction * (m.p2 - m.p1).Dot(a->direction);
+    } else if (edges.size() == 1) {
         if (e1.kind == ModelEdge::Kind::Circle) {
             if (std::abs(e1.axis.Normalized().Dot(eye)) > 0.99) return fail("Окружность видна целиком: поставьте диаметр");
             std::tie(m.p1, m.p2) = across(e1);

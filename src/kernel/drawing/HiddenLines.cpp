@@ -324,7 +324,7 @@ ModelEdge EdgeOf(const TopoDS_Edge& edge) {
 } // namespace
 
 std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double tolerance,
-                                            const SectionEdgeFilter* section, bool /*centerOnly*/) const {
+                                            const SectionEdgeFilter* section) const {
     if (!myData) return std::nullopt;
     const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
     const auto to2d = [&](const gp_Pnt& q) { return Vec2{q.X() * r.x + q.Y() * r.y + q.Z() * r.z, q.X() * u.x + q.Y() * u.y + q.Z() * u.z}; };
@@ -370,6 +370,32 @@ std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double t
     } catch (const Standard_Failure&) {
         return std::nullopt;
     }
+}
+
+std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, double tolerance) const {
+    if (!myData) return std::nullopt;
+    const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
+    std::optional<TopoDS_Edge> best;
+    double bestDepth = -1e300;
+    try {
+        for (TopExp_Explorer it(myData->shape, TopAbs_EDGE); it.More(); it.Next()) {
+            const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            const BRepAdaptor_Curve curve(edge);
+            if (curve.GetType() != GeomAbs_Circle) continue;
+            const gp_Pnt c = curve.Circle().Location();
+            const Vec3 p{c.X(), c.Y(), c.Z()};
+            if ((Vec2{p.Dot(r), p.Dot(u)} - center).Length() > tolerance) continue;
+            if (p.Dot(e) > bestDepth) {
+                best = edge;
+                bestDepth = p.Dot(e);
+            }
+        }
+        if (best) return PickedEdge{occt::DescribeEdge(*best, myData->shape), EdgeOf(*best)};
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 std::vector<std::optional<ModelEdge>> ViewShapes::Resolve(const std::vector<doc::EdgeReference>& refs) const {

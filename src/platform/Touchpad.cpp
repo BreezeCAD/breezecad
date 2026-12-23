@@ -162,6 +162,35 @@ void FindDevices() {
     if (info) XIFreeDeviceInfo(info);
 }
 
+bool SelectXInputMask(::Window window, XIEventMask& mask) {
+    // An X error here would end the program through Xlib's default handler.
+    gXFailed = false;
+    auto* const previous = XSetErrorHandler(OnXError);
+    XISelectEvents(gX.display, window, &mask, 1);
+    XSync(gX.display, False);
+    XSetErrorHandler(previous);
+    return !gXFailed;
+}
+
+bool SelectWindowEvents() {
+    unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {};
+    // Selecting XI_Motion even with no scroll valuators can leave GLFW's
+    // pointer position stale on X11 servers such as Xvfb.
+    if (!gX.axes.empty()) {
+        SetBit(bits, XI_Motion);
+        SetBit(bits, XI_Enter);
+    }
+#if defined(BZ_XI_GESTURES)
+    if (gX.gestures) {
+        SetBit(bits, XI_GesturePinchBegin);
+        SetBit(bits, XI_GesturePinchUpdate);
+        SetBit(bits, XI_GesturePinchEnd);
+    }
+#endif
+    XIEventMask mask{XIAllMasterDevices, static_cast<int>(sizeof bits), bits};
+    return SelectXInputMask(gX.window, mask);
+}
+
 void OnMotion(const XIDeviceEvent& e) {
     const auto axes = gX.axes.find(e.sourceid);
     if (axes == gX.axes.end()) return;
@@ -220,7 +249,10 @@ void Pump() {
         XGenericEventCookie* cookie = &event.xcookie;
         if (cookie->type != GenericEvent || cookie->extension != gX.opcode || !XGetEventData(gX.display, cookie)) continue;
         switch (cookie->evtype) {
-            case XI_HierarchyChanged: FindDevices(); break;
+            case XI_HierarchyChanged:
+                FindDevices();
+                if (!SelectWindowEvents()) log::Warn("Touchpad: the X server refused the updated touchpad events");
+                break;
             case XI_Enter: gX.last.clear(); break;   // valuators may jump while the pointer is elsewhere
             case XI_Motion: OnMotion(*static_cast<const XIDeviceEvent*>(cookie->data)); break;
 #if defined(BZ_XI_GESTURES)
@@ -323,30 +355,14 @@ void StartTouchpad(GLFWwindow* window) {
 #if defined(BZ_XI_GESTURES)
     gX.gestures = major > 2 || minor >= 4;
 #endif
-    FindDevices();
-
-    unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {};
-    SetBit(bits, XI_Motion);
-    SetBit(bits, XI_Enter);
-#if defined(BZ_XI_GESTURES)
-    if (gX.gestures) {
-        SetBit(bits, XI_GesturePinchBegin);
-        SetBit(bits, XI_GesturePinchUpdate);
-        SetBit(bits, XI_GesturePinchEnd);
-    }
-#endif
-    XIEventMask mask{XIAllMasterDevices, static_cast<int>(sizeof bits), bits};
+    // Subscribe before the initial device query so hotplug cannot be missed.
     unsigned char rootBits[XIMaskLen(XI_LASTEVENT)] = {};
     SetBit(rootBits, XI_HierarchyChanged);
     XIEventMask rootMask{XIAllDevices, static_cast<int>(sizeof rootBits), rootBits};
-    // An X error here would end the program through Xlib's default handler.
-    gXFailed = false;
-    auto* const previous = XSetErrorHandler(OnXError);
-    XISelectEvents(gX.display, gX.window, &mask, 1);
-    XISelectEvents(gX.display, DefaultRootWindow(gX.display), &rootMask, 1);
-    XSync(gX.display, False);
-    XSetErrorHandler(previous);
-    if (gXFailed || ::pipe(gX.stop) != 0) {
+    const bool hierarchySelected = SelectXInputMask(DefaultRootWindow(gX.display), rootMask);
+    if (hierarchySelected) FindDevices();
+
+    if (!hierarchySelected || !SelectWindowEvents() || ::pipe(gX.stop) != 0) {
         log::Warn("Touchpad: the X server refused the touchpad events");
         CloseX11();
         return;

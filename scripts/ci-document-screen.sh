@@ -52,3 +52,75 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# #164: keep the rendering control above, then exercise the actual desktop
+# input path. XTest generates X11 events at the window server. This checks an
+# Xvfb session, with no claim about physical devices or XWayland compositors.
+if ! command -v xdotool >/dev/null; then
+    sudo apt-get install -y -qq xdotool || exit 2
+fi
+xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash -s -- "$program" <<'BASH'
+set -euo pipefail
+program=$1
+config=$(mktemp -d)
+cleanup() {
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+    fi
+    rm -rf -- "$config"
+}
+trap cleanup EXIT
+
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 \
+    env -u LD_LIBRARY_PATH "$program" > shots/ubuntu-clicks.log 2>&1 &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
+xdotool windowmove "$window" 0 0
+xdotool windowsize "$window" 1440 900
+xdotool windowfocus --sync "$window"
+
+wait_for_title() {
+    local expected=$1 title
+    for _ in $(seq 1 40); do
+        title=$(xdotool getwindowname "$window") || return 1
+        case "$expected:$title" in
+            home:BreezeCAD|part:*' — BreezeCAD') return 0 ;;
+        esac
+        sleep 0.1
+    done
+    echo "Expected $expected; observed window title: $title"
+    return 1
+}
+
+# For a 1440 x 900 window at 1x, the HomeScreen.cpp button is centered
+# at x=340, y=211. The startup screenshot makes a miss auditable.
+wait_for_title home
+sleep 2
+import -window "$window" shots/ubuntu-clicks-home.png
+failed=0
+for attempt in $(seq 1 6); do
+    xdotool mousemove --window "$window" 340 211
+    sleep 1.2
+    xdotool click 1
+    if wait_for_title part; then
+        echo "ubuntu-clicks: click $attempt/6 opened a part"
+    else
+        echo "::error title=Ubuntu startup click::click $attempt/6 did not open a part"
+        import -window "$window" "shots/ubuntu-clicks-failed-$attempt.png"
+        failed=1
+        continue
+    fi
+    if [ "$attempt" -eq 1 ]; then
+        import -window "$window" shots/ubuntu-clicks-part.png
+    fi
+    # The keyboard close is a control; a failure here says nothing about click delivery.
+    xdotool key ctrl+w
+    if ! wait_for_title home; then
+        echo "::warning title=Ubuntu startup click control::could not return to home via Ctrl+W"
+        import -window "$window" shots/ubuntu-clicks-close-control.png
+        exit 2
+    fi
+done
+exit "$failed"
+BASH

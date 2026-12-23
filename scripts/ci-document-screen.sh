@@ -52,3 +52,13 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# Exercise the packaged application's document commands in the same Xvfb setup.
+# These scenarios use the file probe and real key events, no ImGui item hooks.
+bench_dir=$(mktemp -d) || exit 1
+if ! command -v xdotool >/dev/null; then
+  cc -O2 scripts/dev/mini-xdotool.c -o "$bench_dir/xdotool" -l:libX11.so.6 -l:libXtst.so.6 || exit 1
+fi
+PATH="$bench_dir:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
+  env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" \
+    asm_save_undo_failure asm_save_as_retry asm_export_threads' _ "$bench_dir"

@@ -9,6 +9,7 @@
 #include "document/EdgeFeature.h"
 #include "document/Recompute.h"
 #include "kernel/ContextProjection.h"
+#include "render/ViewportBodies.h"
 
 #include <doctest.h>
 #include <imgui.h>
@@ -288,7 +289,7 @@ TEST_CASE("editing a sketch shows only preceding bodies without rolling back the
     test::AddExtrude(s.doc, a.id, "30");
     auto& b = test::AddSketch(s.doc);
     test::AddRect(s.doc, b, {-5, -5}, {5, 5});
-    test::AddExtrude(s.doc, b.id, "30", doc::BooleanOp::Cut);
+    const ObjectId pocket = test::AddExtrude(s.doc, b.id, "30", doc::BooleanOp::Cut).id;
 
     doc::EdgeReference edge;
     edge.curve = doc::CurveKind::Line;
@@ -297,7 +298,7 @@ TEST_CASE("editing a sketch shows only preceding bodies without rolling back the
     edge.faces = {{{doc::SurfaceKind::Plane, {0, -1, 0}}, {doc::SurfaceKind::Plane, {0, 0, 1}}}};
     auto fillet = std::make_unique<doc::FilletFeature>();
     fillet->id = s.doc.Ids().Next();
-    const ObjectId first = a.id, second = b.id, last = fillet->id;
+    const ObjectId first = a.id, second = b.id;
     fillet->name = "Fillet";
     fillet->edges = {edge};
     fillet->radius.expression = "5";
@@ -317,18 +318,30 @@ TEST_CASE("editing a sketch shows only preceding bodies without rolling back the
             return part.model.ProjectSection(middle, part.ViewBefore().value_or(part.doc.FeatureCount()));
         };
         REQUIRE(section().size() == 8);   // outer rectangle and through cut
-        CHECK(part.ViewBefore(last) == 4u);   // operation ghost without result preview
+        const auto view = [&] { return render::ViewportBodies{part.ViewBefore()}; };
+        CHECK(view().CanPreview());
+        CHECK(&view().Source(part.model) == &part.model.GetImpl().bodies);
+        CHECK(render::ViewportBodies{99u}.Source(part.model).empty());
+        CHECK(part.ViewBefore(pocket) == 3u);   // operation ghost without result preview
         part.mode = app::EditMode::Sketch;
         part.activeSketch = first;
         CHECK(part.ViewBefore() == 0u);
         CHECK(section().empty());
+        CHECK(view().Source(part.model).empty());
+        CHECK_FALSE(view().CanPreview());
         part.activeSketch = second;
         CHECK(part.ViewBefore() == 2u);
         CHECK(section().size() == 4);
+        REQUIRE(view().Source(part.model).size() == 1);
+        CHECK(&view().Source(part.model) == &part.model.GetImpl().bodiesAfter.at(1));
+        CHECK_FALSE(view().CanPreview());
+        CHECK_FALSE(view().IncludesDecoration(part.model, pocket));
         CHECK(part.model.ProjectEdge(edge, middle, part.ViewBefore().value_or(0)).HasValue());
         part.mode = app::EditMode::Model;
         part.activeSketch = {};
         CHECK_FALSE(part.ViewBefore().has_value());
+        CHECK(view().CanPreview());
+        CHECK(&view().Source(part.model) == &part.model.GetImpl().bodies);
         CHECK(section().size() == 8);
         CHECK(part.model.Revision() == revision);
         CHECK(part.history.GetMark() == mark);
@@ -343,7 +356,14 @@ TEST_CASE("editing a sketch shows only preceding bodies without rolling back the
     REQUIRE(s.model.Volume() == Approx(finished).epsilon(1e-6));
 
     const auto path = std::filesystem::temp_directory_path() / ("bz-sketch-" + s.autosaveKey + ".bzc");
-    REQUIRE(s.WriteFile(path, "tests"));
+    const std::vector<std::uint8_t> picture{137, 80, 78, 71};
+    REQUIRE(s.WriteFile(path, "tests", picture));
+    s.mode = app::EditMode::Sketch;
+    s.activeSketch = second;
+    REQUIRE(s.WriteFile(path, "tests"));   // no replacement from the intermediate view
+    const auto kept = doc::ReadBzcPreview(path);
+    REQUIRE(kept);
+    CHECK(*kept == picture);
     auto loaded = doc::LoadBzc(path);
     std::filesystem::remove(path);
     REQUIRE(loaded);

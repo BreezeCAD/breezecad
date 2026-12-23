@@ -331,7 +331,6 @@ jobs:
     # system's own packages would tie it to the build machine's glibc.
     runs-on: ubuntu-24.04
     env:
-      CCACHE_DIR: ${{ runner.temp }}/breeze-ccache
       CCACHE_MAXSIZE: 256M
       CCACHE_COMPILERCHECK: content
       BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
@@ -430,9 +429,11 @@ jobs:
           occt=$(awk '/define OCC_VERSION_COMPLETE/ {gsub(/"/, "", $3); print $3}' .deps/occt/include/opencascade/Standard_Version.hxx)
           echo "::notice title=Linux toolchain::$($CXX -dumpfullversion), OCCT $occt (cache: ${{ steps.occt.outputs.cache-hit == 'true' && 'hit' || 'built' }}), GLFW $(grep -h 'define GLFW_VERSION_M' "$CONDA_PREFIX"/include/GLFW/glfw3.h | awk '{printf "%s.", $3}')"
           cat .deps/occt/occt-build.txt
-      - name: C/C++ cache week
+      - name: Set up C/C++ cache
         id: ccache-week
-        run: echo "period=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "CCACHE_DIR=$RUNNER_TEMP/breeze-ccache" >> "$GITHUB_ENV"
+          echo "period=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Restore C/C++ cache
         id: ccache
         uses: actions/cache/restore@v4

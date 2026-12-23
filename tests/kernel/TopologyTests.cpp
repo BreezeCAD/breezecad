@@ -1,4 +1,7 @@
 #include "../Fixtures.h"
+#include "core/PathText.h"
+#include "document/BzcFile.h"
+#include "document/EdgeFeature.h"
 #include "kernel/Model.h"
 #include "kernel/Topology.h"
 #include "kernel/occt/FaceMatch.h"
@@ -6,6 +9,7 @@
 #include "kernel/occt/ModelImpl.h"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <doctest.h>
@@ -229,6 +233,59 @@ TEST_CASE("a sketch whose face is gone says so instead of moving to another face
     model.Rebuild(d);
     CHECK(pin.status.state == doc::FeatureState::Warning);
     CHECK(pin.placement.frame.origin.z == doctest::Approx(20.0));
+}
+
+TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges") {
+    const auto file = PathFromUtf8(BZ_SOURCE_DIR) / "tests" / "data" / "regression" / PathFromUtf8("Кубик монолит - угол 3.bzc");
+    auto d = doc::LoadBzc(file);
+    REQUIRE(d.HasValue());
+    auto* chamfer = d->FindAs<doc::ChamferFeature>(ObjectId{231});
+    REQUIRE(chamfer);
+    REQUIRE(chamfer->edges.size() == 16);
+    const auto index = static_cast<std::size_t>(d->IndexOf(chamfer->id));
+    const auto stop = kernel::Model::Stopped::ShowAtStop;
+    kernel::Model model;
+    model.RebuildUpTo(*d, index - 1, stop);
+    const double before = model.Volume();
+    const auto source = kernel::DescribeTopology(model);
+    const auto exact = std::ranges::count_if(chamfer->edges, [&](const auto& ref) {
+        return std::ranges::count(source.edges, ref, &kernel::EdgeInfo::ref) == 1;
+    });
+    CAPTURE(exact);
+
+    const auto checkPads = [&] {
+        model.RebuildUpTo(*d, index, stop);
+        INFO(chamfer->status.message);
+        REQUIRE(chamfer->status.state == doc::FeatureState::Ok);
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+
+        // Each 3.3 x 2 pad loses the integral of 3.3*2 - (3.3-2t)*(2-2t) for 0 <= t <= 0.49.
+        constexpr double cut = 0.49;
+        CHECK(before - model.Volume() == doctest::Approx(4 * cut * cut * (5.3 - 4 * cut / 3)).epsilon(1e-6));
+        const auto result = kernel::DescribeTopology(model);
+        for (double x : {-0.5, 30.25})
+            for (double z : {11.61, 19.31}) {
+                const auto pad = std::ranges::find_if(result.faces, [&](const auto& face) {
+                    const Vec3 centre = (face.boxMin + face.boxMax) * 0.5;
+                    return face.kind == doc::SurfaceKind::Plane && (centre - Vec3{x, 12.45, z}).Length() < 1e-6;
+                });
+                REQUIRE(pad != result.faces.end());
+                CHECK(pad->area == doctest::Approx(2.32 * 1.02).epsilon(1e-7));
+            }
+    };
+    checkPads();
+
+    // Halfway between the two matching left pads there is no unique edge.
+    const auto saved = chamfer->edges.front();
+    chamfer->edges.front().middle.z = 14.46;
+    d->MarkChanged(index);
+    model.RebuildUpTo(*d, index, stop);
+    CHECK(chamfer->status.state == doc::FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(before).epsilon(1e-9));
+    chamfer->edges.front() = saved;
+    d->MarkChanged(index);
+    checkPads();
 }
 
 TEST_SUITE_END();

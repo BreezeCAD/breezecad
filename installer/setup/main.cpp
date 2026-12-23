@@ -34,17 +34,18 @@
 #include <imgui_impl_opengl3.h>
 #include <unistd.h>
 #include <clocale>
-#include <cstdio>
 #include <langinfo.h>
 #include <string_view>
 #endif
 #include <miniz.h>
+#include <nlohmann/json.hpp>
 #include <stb_image.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -52,6 +53,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <thread>
 
 #ifndef BZ_SETUP_VERSION
@@ -1892,15 +1894,39 @@ int Unpack(const fs::path& zip, const fs::path& dir, const std::string& version)
     return 0;
 }
 
+std::string LanguageFromSettings(std::istream& in) {
+    const auto settings = nlohmann::json::parse(in, nullptr, false);
+    if (!settings.is_object()) return {};
+    const auto language = settings.find("language");
+    if (language == settings.end() || !language->is_string()) return {};
+    return language->get<std::string>();
+}
+
 std::string LanguageFromSettings() {
     std::ifstream in(ConfigDir() / L"settings.json");
-    std::string text{std::istreambuf_iterator<char>(in), {}};
-    const auto at = text.find("\"language\"");
-    if (at == std::string::npos) return {};
-    const auto q1 = text.find('"', text.find(':', at) + 1);
-    const auto q2 = q1 == std::string::npos ? q1 : text.find('"', q1 + 1);
-    if (q2 == std::string::npos) return {};
-    return text.substr(q1 + 1, q2 - q1 - 1);
+    return LanguageFromSettings(in);
+}
+
+std::string TestSettingsLanguage() {
+    const struct {
+        const char* name;
+        const char* settings;
+        const char* expected;
+    } cases[] = {
+        {"plain", R"({"language":"ru"})", "ru"},
+        {"nested first", R"({"future":{"language":"en"},"language":"ru","uiScale":1.25})", "ru"},
+        {"nested only", R"({"future":{"language":"en"}})", ""},
+        {"wrong type", R"({"language":42,"theme":"dark"})", ""},
+        {"malformed", R"({"language":"en")", ""},
+        {"missing", "", ""},
+    };
+    for (const auto& test : cases) {
+        std::istringstream in(test.settings);
+        const std::string actual = LanguageFromSettings(in);
+        if (actual != test.expected)
+            return std::format("settings language ({}): got '{}', expected '{}'", test.name, actual, test.expected);
+    }
+    return {};
 }
 
 #ifndef _WIN32
@@ -1960,6 +1986,12 @@ int main(int argc, char** argv) {
         const fs::path dir = args[1];
         fs::path result = dir;
         result += L".result";
+        if (const std::string problem = TestSettingsLanguage(); !problem.empty()) {
+            std::fprintf(stderr, "%s\n", problem.c_str());
+            std::ofstream(result) << problem;
+            return 1;
+        }
+        std::puts("settings language: 6 checks passed");
         std::string error;
         const auto m = bz::setup::LoadManifest(error);
         if (m) {

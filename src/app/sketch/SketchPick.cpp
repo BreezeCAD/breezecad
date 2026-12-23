@@ -112,7 +112,7 @@ Vec2 ClosestOnCurve(const sketch::Sketch& sk, ObjectId curve, Vec2 p) {
     return center + dir * r;
 }
 
-SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore) {
+SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore, bool /*axes*/) {
     SketchHit best;
     float bestDistance = PointRadius();
     for (const auto& p : sk.points) {

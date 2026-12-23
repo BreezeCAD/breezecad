@@ -167,3 +167,29 @@ TEST_CASE("привязка: существующая точка важнее в
     CHECK(snap.kind == SnapKind::Point);
     CHECK(snap.point == a);
 }
+
+TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("constraint picking can target the local sketch axes without stealing geometry or the origin") {
+    const SketchView view = TopView();
+    IdGenerator ids;
+    sketch::Sketch sk;
+    const ObjectId origin = sk.EnsureOrigin(ids);
+    const auto pick = [&](Vec2 p) { return HitTest(sk, view, At(view, p), {}, {}, true); };
+    CHECK(pick({0.2, 0.1}).id == origin);
+    CHECK(pick({0, 0}).axis == SketchAxis::None);
+    CHECK(pick({-22, 0.3}).axis == SketchAxis::X);
+    CHECK(pick({0.2, 17}).axis == SketchAxis::Y);
+    CHECK_FALSE(pick({4, 6}));
+    CHECK_FALSE(HitTest(sk, view, At(view, {18, 0}), {}));
+    CHECK(sk.lines.empty());
+    CHECK(sk.points.size() == 1);
+
+    const ObjectId p = sk.AddPoint(ids, {12, 0});
+    const ObjectId line = sk.AddLine(ids, p, sk.AddPoint(ids, {26, 0}));
+    CHECK(pick({12, 0}).id == p);
+    CHECK(pick({17, 0}).id == line);
+    CHECK(pick({17, 0}).axis == SketchAxis::None);
+}
+
+TEST_SUITE_END();

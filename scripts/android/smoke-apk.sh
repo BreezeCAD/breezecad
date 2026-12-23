@@ -357,15 +357,26 @@ fi
 # 16. The phone's Revolve angle: open the tool with its shortcut, then use
 # the visible extent control, field and numpad through Android input.
 revolve_angle() {
-    local cx cy cw fx fy fw fh nx ny nw nh nl kh
+    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh
     adb logcat -c || return 1
     start touchkeys,phone,new,sketch,revolve-profile 25
     adb shell input keyevent KEYCODE_R || return 1
     shot 16-revolve-full 2
     read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
     if [ -z "${cw:-}" ]; then
-        echo "step revolve-angle: FAILED — no visible Angle choice"
-        return 1
+        read -r ix iy iw ih < <(blog | sed -n 's/.*Touch: choices ##island-choices at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+        if [ -z "${iw:-}" ]; then
+            echo "step revolve-angle: FAILED — no tool choice island after the Revolve shortcut"
+            return 1
+        fi
+        adb shell input swipe "$(dp $((ix + iw - 12)))" "$(dp $((iy + ih / 2)))" \
+            "$(dp $((ix + 12)))" "$(dp $((iy + ih / 2)))" 600 || return 1
+        shot 16-scroll-revolve-choices 2
+        read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+        if [ -z "${cw:-}" ]; then
+            echo "step revolve-angle: FAILED — Angle choice was not observed after scrolling the island"
+            return 1
+        fi
     fi
     adb shell input tap "$(dp $((cx + cw / 2)))" "$(dp $((cy + 15)))" || return 1
     shot 16a-revolve-angle 2
@@ -398,7 +409,7 @@ revolve_angle() {
         echo "step revolve-angle: FAILED — $(blog | grep -o 'Numpad: enter .*' | tail -1)"
         return 1
     fi
-    echo 'step revolve-angle: the angle field accepted 45'
+    echo 'step revolve-angle: calculator submitted 45 after the angle field was tapped'
 }
 if ! revolve_angle; then broken=1; fi
 check revolve-angle

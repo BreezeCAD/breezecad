@@ -418,10 +418,17 @@ TEST_CASE("a deleted dimension still referenced does not come back under a new o
 }
 
 TEST_CASE("unit changes distinguish addition and subtraction from signed exponents") {
-    struct Case { const char* text; double mm; const char* converted; };
-    for (const Case& c : {Case{"10+5", 15.0, "(10+5)*1mm"}, Case{"10-5", 5.0, "(10-5)*1mm"},
-                          Case{"1e-2+3", 3.01, "(1e-2+3)*1mm"}, Case{"1E+2", 100.0, "1E+2mm"},
-                          Case{"1e-2", 0.01, "1e-2mm"}}) {
+    // With a zero prefix the original short suffix is sufficient. Adding
+    // parentheses here would exceed the parser's depth or length limit.
+    const std::string deep = "0+" + std::string(198, '-') + "5";
+    const std::string longSum = std::string(4090, '0') + "0+5";
+    struct Case { std::string text; double mm; std::string converted; };
+    const Case cases[] = {
+        {"10+5", 15.0, "(10+5)*1mm"}, {"10-5", 5.0, "(10-5)*1mm"},
+        {"1e-2+3", 3.01, "(1e-2+3)*1mm"}, {"1E+2", 100.0, "1E+2mm"}, {"1e-2", 0.01, "1e-2mm"},
+        {deep, 5.0, deep + "mm"}, {longSum, 5.0, longSum + "mm"},
+    };
+    for (const Case& c : cases) {
         CAPTURE(c.text);
         Plate plate;
         auto& depth = plate.doc.FindAs<ExtrudeFeature>(plate.extrudeId)->distance;
@@ -433,13 +440,18 @@ TEST_CASE("unit changes distinguish addition and subtraction from signed exponen
         inch.length = LengthUnit::Inch;
         doc::History history;
         history.Execute(plate.doc, doc::SetUnits(inch));
+        CHECK(plate.doc.units.length == LengthUnit::Inch);
         REQUIRE(plate.doc.EvaluateParameters() == 0);
         CHECK(depth.value == doctest::Approx(c.mm));
         CHECK(depth.expression == c.converted);
 
         history.Undo(plate.doc);
+        CHECK(plate.doc.units.length == LengthUnit::Millimeter);
         CHECK(depth.expression == c.text);
+        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        CHECK(depth.value == doctest::Approx(c.mm));
         history.Redo(plate.doc);
+        CHECK(plate.doc.units.length == LengthUnit::Inch);
         REQUIRE(plate.doc.EvaluateParameters() == 0);
         CHECK(depth.value == doctest::Approx(c.mm));
     }

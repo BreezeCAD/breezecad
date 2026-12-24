@@ -221,11 +221,9 @@ def check_assembly_pixels(images, profiles, camera, geometry, viewport_red):
 
 
 def disable(bench):
-    bench.key("ctrl+k")
-    bench.type("Settings")
-    # The packaged command search can consume Return in its text field.
-    # Select the visible command row below the header with a real click.
-    x, y, w, h = word(bench, "settings-search", "Settings", min_y=36)
+    # The brand menu is at the top left at the fixture's fixed 100% scale.
+    bench.click_at(30, 20)
+    x, y, w, h = word(bench, "main-menu", "Settings", min_y=36)
     bench.click_at(x + w // 2, y + h // 2)
     x, y, w, h = word(bench, "settings", "Modules")
     bench.click_at(x + w // 2, y + h // 2)

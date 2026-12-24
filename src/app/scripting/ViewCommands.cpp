@@ -72,7 +72,7 @@ Session& SyncedView(AppContext& app) {
     Session& s = Active(app);
     Rebuild(s);
     app.viewport.Sync(s.model);
-    app.viewport.SetLook(s.doc.look, &s, s.doc.LookRevision());
+    app.SyncViewportLook(s);
     app.viewport.SetDisplayStyle(app.shell.displayStyle);
     return s;
 }

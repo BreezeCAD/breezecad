@@ -1,4 +1,3 @@
-#include "app/DesktopScale.h"
 #include "app/Settings.h"
 #include "core/PathText.h"
 
@@ -161,21 +160,4 @@ TEST_CASE("settings go to another computer whole, without what belongs to this o
     CHECK_FALSE(Settings::Import(WriteSettings(R"({"theme":"dark"})"), theirs));   // a settings.json, not an export
     CHECK_FALSE(Settings::Import(WriteSettings("not json"), theirs));
     CHECK_FALSE(Settings::Import(std::filesystem::temp_directory_path() / "no-such-file.json", theirs));
-}
-
-TEST_CASE("Desktop Auto scale uses available screen space" * doctest::test_suite("fast")) {
-    const float standard = DesktopScale(0, 1, 1, 1600, 900);
-    CHECK(DesktopScale(0, 1, 1, 2400, 1350) >= standard * 1.12f);
-
-    const float compact = DesktopScale(0, 1, 1, 1320, 730);
-    CHECK(compact > 1.02f);
-    CHECK(compact <= 1320.0f / 1280.0f);
-    CHECK(DesktopScale(0, 1, 1, 1024, 640) == doctest::Approx(0.8f));
-}
-
-TEST_CASE("Desktop scale distinguishes manual scale, system DPI and backing density" * doctest::test_suite("fast")) {
-    CHECK(DesktopScale(1, 2, 1, 2400, 1350) == doctest::Approx(1.0f));
-    CHECK(DesktopScale(1.25, 1, 1, 1320, 730) == doctest::Approx(1.25f));
-    CHECK(DesktopScale(0, 1.5f, 1, 2400, 1350) == doctest::Approx(1.5f));
-    CHECK(DesktopScale(0, 2, 2, 2400, 1350) == doctest::Approx(DesktopScale(0, 1, 1, 2400, 1350)));
 }

@@ -116,6 +116,10 @@ Json StateOf(AppContext& app) {
     if (!s || app.workspace.ShowsHome()) return j;
     j["title"] = s->Title();
     j["type"] = std::string(s->DocumentType());
+    if (!s->drawing && app.shell.viewportSession == s) {
+        j["viewport_size"] = Json::array({app.shell.viewportMax.x - app.shell.mobile.viewMin.x,
+                                         app.shell.viewportMax.y - app.shell.mobile.viewMin.y});
+    }
     j["modified"] = s->IsModified();
     j["can_undo"] = s->CanUndo();
     j["can_redo"] = s->CanRedo();

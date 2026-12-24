@@ -295,7 +295,10 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         if (session.assembly) {
             for (const assembly::Component& c : session.assembly->assembly.components) {
                 const auto part = assembly::ResolvePartPath(session.path, c.path);
-                if (part != file && !SameFile(part, file)) continue;
+                // Before the first save the part has a name but no file identity.
+                // Its parent can still be reached via "." or a directory symlink.
+                const bool sameEntry = part.filename() == file.filename() && SameFile(part.parent_path(), file.parent_path());
+                if (part != file && !sameEntry && !SameFile(part, file)) continue;
                 const std::string message = Trf("Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.",
                                                 ToUtf8(file.filename()));
                 if (error) *error = message;

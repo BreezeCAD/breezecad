@@ -21,16 +21,22 @@ struct Dim {
     bool operator==(const Dim&) const = default;
 };
 
+/// Track literals and sums of literals when choosing where to write a unit.
+/// Names may change later, even if they happen to be zero now.
+enum class NumericForm { Other, DirectSuffix, GroupedSum };
+
 struct Value {
     double      v = 0.0;
     Dim         dim;
     std::size_t from = 0, to = 0;   ///< the text it was read from
+    NumericForm form = NumericForm::Other;
 };
 
 /// A plain part of an expression that took the field's unit (see Adopt).
 struct Adoption {
     std::size_t from = 0, to = 0;
     Dim         dim;
+    bool        directSuffix;
 };
 
 Dim DimOf(Quantity q) {
@@ -104,7 +110,8 @@ public:
 
     /// Converts a plain number to `dim` by applying the document units.
     Value Adopt(Value plain, Dim dim) const {
-        if (dim == Dim{1, 0} || dim == Dim{0, 1}) myAdopted.push_back({plain.from, plain.to, dim});
+        if (dim == Dim{1, 0} || dim == Dim{0, 1})
+            myAdopted.push_back({plain.from, plain.to, dim, plain.form == NumericForm::DirectSuffix});
         if (dim == Dim{1, 0}) plain.v = myUnits.ToInternal(plain.v, Quantity::Length);
         if (dim == Dim{0, 1}) plain.v = myUnits.ToInternal(plain.v, Quantity::Angle);
         plain.dim = dim;
@@ -140,6 +147,10 @@ private:
             if (!sum) return sum;
             sum->from = lhs->from;
             sum->to = rhs->to;
+            // A zero prefix needs no scaling. Keep the shorter spelling so
+            // a valid sum at the length or nesting limit still parses.
+            if (lhs->form != NumericForm::Other && rhs->form != NumericForm::Other)
+                sum->form = lhs->v == 0.0 ? NumericForm::DirectSuffix : NumericForm::GroupedSum;
             lhs = sum;
         }
     }
@@ -223,17 +234,19 @@ private:
             ++myPos;
             v->from = from;
             v->to = myPos;
+            v->form = NumericForm::Other;
             return v;
         }
-        const auto spanned = [&](Expected<Value> v) {
+        const auto spanned = [&](Expected<Value> v, NumericForm form) {
             if (v) {
                 v->from = from;
                 v->to = myPos;
+                v->form = form;
             }
             return v;
         };
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') return spanned(ParseNumber());
-        if (IsIdentStart(c)) return spanned(ParseName());
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.') return spanned(ParseNumber(), NumericForm::DirectSuffix);
+        if (IsIdentStart(c)) return spanned(ParseName(), NumericForm::Other);
         if (c == '\0') return Error{"Пустое выражение"};
         return Error{std::format("Неожиданный символ «{}»", c)};
     }
@@ -413,23 +426,6 @@ Expected<double> EvaluateExpression(std::string_view text, Quantity expected,
     return v.v;
 }
 
-namespace {
-
-/// True when `text` is a single number with nothing after it ("12,5").
-bool PlainNumber(std::string_view text) {
-    if (text.empty() || !(std::isdigit(static_cast<unsigned char>(text.front())) || text.front() == '.')) return false;
-    // The parser already validated this span. A sign outside an exponent
-    // needs the unit on the whole expression, not just its last operand.
-    for (std::size_t i = 1; i < text.size(); ++i) {
-        const char c = text[i];
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == ',' || c == 'e' || c == 'E') continue;
-        if ((c != '+' && c != '-') || (text[i - 1] != 'e' && text[i - 1] != 'E')) return false;
-    }
-    return true;
-}
-
-} // namespace
-
 std::string ExpressionInUnits(std::string_view text, Quantity expected, const UnitSystem& from, const UnitSystem& to,
                               const NameLookup& lookup) {
     if (from.length == to.length && from.angle == to.angle) return std::string(text);
@@ -442,7 +438,7 @@ std::string ExpressionInUnits(std::string_view text, Quantity expected, const Un
     if (v.dim.IsNone() && !want.IsNone()) v = parser.Adopt(v, want);
 
     // Every adopted part whose unit changes gets the old unit written out:
-    // "(" before it and ")*1mm" after it, or just "mm" after a lone number.
+    // "(" before it and ")*1mm" after it, or just "mm" if a suffix is enough.
     struct Insert {
         std::size_t at;
         long long   order;   // at one place: closings of inner parts first, then openings of outer ones
@@ -455,7 +451,7 @@ std::string ExpressionInUnits(std::string_view text, Quantity expected, const Un
         const std::string_view unit = length ? ToId(from.length) : ToId(from.angle);
         const std::string_view part = text.substr(a.from, a.to - a.from);
         const auto size = static_cast<long long>(a.to - a.from);   // shorter = inner
-        if (PlainNumber(part)) {
+        if (a.directSuffix && !part.empty() && part.front() != '+' && part.front() != '-') {
             inserts.push_back({a.to, -(1LL << 40) + size, std::string(unit)});
         } else {
             inserts.push_back({a.from, (1LL << 40) - size, "("});

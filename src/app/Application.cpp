@@ -199,7 +199,11 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
     progress(Tr("Создание окна…"));
     if (!myWindow.Create(windowConfig)) return false;
     beta::WriteSystemInfo(myWindow, mySettings.language.empty() ? std::string("system") : mySettings.language);
-    crash::NoteGraphics(myWindow.OpenGLRenderer() + ", OpenGL " + myWindow.OpenGLVersion());
+    const std::string& renderer = myWindow.OpenGLRenderer();
+    myStats.softwareRendering = renderer.find("llvmpipe") != std::string::npos ||
+                                renderer.find("softpipe") != std::string::npos ||
+                                renderer.find("Microsoft Basic Render Driver") != std::string::npos;
+    crash::NoteGraphics(renderer + ", OpenGL " + myWindow.OpenGLVersion());
 
 #if defined(BZ_MOBILE)
     StartMobile();

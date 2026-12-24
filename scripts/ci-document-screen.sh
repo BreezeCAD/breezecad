@@ -56,6 +56,7 @@ fi
 # #34: the software renderer must be identified in the FPS tooltip. Capture
 # the actual window after a native X11 hover. A test environment without the
 # expected renderer or the existing tooltip cannot establish the regression.
+python3 scripts/i18n/extract.py || exit 2
 if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
     sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng || exit 2
 fi

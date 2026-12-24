@@ -56,9 +56,13 @@ fi
 # Exercise the packaged application's document commands in the same Xvfb setup.
 # These scenarios use the file probe and real key events, no ImGui item hooks.
 bench_dir=$(mktemp -d) || exit 1
+# The runner has X11 runtime libraries but no Xlib.h. Keep the two XTest
+# dependencies and the tool inside this job, without installing system packages.
 if ! command -v xdotool >/dev/null; then
-  cc -O2 scripts/dev/mini-xdotool.c -o "$bench_dir/xdotool" -l:libX11.so.6 -l:libXtst.so.6 || exit 1
+  (cd "$bench_dir" && apt-get download xdotool libxdo3 libxtst6 &&
+    for pkg in *.deb; do dpkg-deb -x "$pkg" . || exit 1; done) || exit 1
 fi
-PATH="$bench_dir:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
-  env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" \
+PATH="$bench_dir/usr/bin:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
+  env LD_LIBRARY_PATH="$bench_dir/usr/lib/x86_64-linux-gnu:$bench_dir/usr/lib" \
+  bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" \
     asm_save_undo_failure asm_save_as_retry asm_export_threads' _ "$bench_dir"

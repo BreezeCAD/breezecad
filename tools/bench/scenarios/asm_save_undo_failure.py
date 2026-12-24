@@ -2,7 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from _asm import check, comp, make_plate
+from _asm import check, make_plate
 
 
 def run(new):
@@ -22,14 +22,19 @@ def run(new):
         b.settle()
 
         def thickness(expected):
-            box = comp(b, cid)["box"]
-            actual = box["max"][2] - box["min"][2]
+            # Measure the two actual faces. Display bounds can include meshing deflection.
+            def plane_z(sign):
+                plane, = b.run("assembly.faces", component=cid, kind="plane", normal=[0, 0, sign])["faces"]
+                return plane["point"][2]
+
+            actual = plane_z(1) - plane_z(-1)
             print(f"plate thickness {actual:.6f} mm, expected {expected}", flush=True)
             check(abs(actual - expected) < 1e-4, f"expected {expected} mm, got {actual}")
 
         thickness(17)
         b.run("app.new_part")
         busy = b.try_run("doc.save", path=str(part))
+        print("busy path", busy, flush=True)
         check("error" in busy and part.read_bytes() == before, "overwrote a busy part")
         b.run("doc.save", path=str(folder / "free.bzc"))
         b.run("doc.close")
@@ -45,15 +50,16 @@ def run(new):
         blocker = Path(str(part) + ".saving")
         blocker.mkdir()
         refused = b.try_run("doc.save", path=str(part))
+        print("writer refusal", refused, flush=True)
         check("error" in refused and str(folder) in refused["error"], f"expected a write failure: {refused}")
         blocker.rmdir()
         check(saved == (part.read_bytes(), assembly.read_bytes()), "failed write changed the saved files")
         b.run("app.activate", index=0)
         b.settle()
-        b.run("doc.undo")
+        print("undo", b.run("doc.undo"), flush=True)
         b.settle()
         thickness(13)
-        b.run("doc.redo")
+        print("redo", b.run("doc.redo"), flush=True)
         b.settle()
         thickness(17)
         check(saved == (part.read_bytes(), assembly.read_bytes()), "undo or redo wrote to disk")

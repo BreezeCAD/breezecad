@@ -1903,13 +1903,13 @@ bool Viewport::BeginPhoto(const PhotoOptions& o) {
     // The explicit looks both use the document's own opacity and materials.
     const bool inheritTransparent = o.look == Look::Default && m.style == DisplayStyle::Transparent;
     const DisplayStyle shot = inheritTransparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+    m.photo = std::move(job);   // make the view available to the capture cleanup
     if (o.look == Look::Cinematic) {
         // Camera-relative studio lights belong to the capture view. The
         // interactive view keeps its lights and the scene keeps its materials.
-        job->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(0.55, -0.5, -1.0), Quantity_Color(0.32, 0.24, 0.16, Quantity_TOC_RGB), true));
-        job->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(-0.65, -0.1, -1.0), Quantity_Color(0.11, 0.21, 0.29, Quantity_TOC_RGB), true));
+        m.photo->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(0.55, -0.5, -1.0), Quantity_Color(0.32, 0.24, 0.16, Quantity_TOC_RGB), true));
+        m.photo->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(-0.65, -0.1, -1.0), Quantity_Color(0.11, 0.21, 0.29, Quantity_TOC_RGB), true));
     }
-    m.photo = std::move(job);   // own the previous style before changing the scene
     if (shot != m.style) {
         m.style = shot;
         m.ApplyStyleAll();

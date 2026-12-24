@@ -248,11 +248,13 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
     kernel::Model model;
     model.RebuildUpTo(*d, index - 1, stop);
     const double before = model.Volume();
-    const auto source = kernel::DescribeTopology(model);
-    const auto exact = std::ranges::count_if(chamfer->edges, [&](const auto& ref) {
-        return std::ranges::count(source.edges, ref, &kernel::EdgeInfo::ref) == 1;
-    });
-    CHECK(exact == 16);
+    const auto original = chamfer->edges;
+    const auto checkOriginalEdges = [&] {
+        const auto source = kernel::DescribeTopology(model);
+        for (const auto& ref : original)
+            CHECK(std::ranges::count(source.edges, ref, &kernel::EdgeInfo::ref) == 1);
+    };
+    checkOriginalEdges();
 
     const auto checkPads = [&] {
         model.RebuildUpTo(*d, index, stop);
@@ -273,12 +275,13 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
                 });
                 REQUIRE(pad != result.faces.end());
                 CHECK(pad->area == doctest::Approx(2.32 * 1.02).epsilon(1e-7));
+                CHECK(pad->boxMax.y - pad->boxMin.y == doctest::Approx(2.32).epsilon(1e-6));
+                CHECK(pad->boxMax.z - pad->boxMin.z == doctest::Approx(1.02).epsilon(1e-6));
             }
     };
     checkPads();
 
     // Halfway between the two matching left pads there is no unique edge.
-    const auto saved = chamfer->edges.front();
     chamfer->edges.front().middle.z = 14.46;
     d->MarkChanged(index);
     model.RebuildUpTo(*d, index, stop);
@@ -287,7 +290,8 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
     REQUIRE(model.GetImpl().bodies.size() == 1);
     CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
     CHECK(model.Volume() == doctest::Approx(before).epsilon(1e-9));
-    chamfer->edges.front() = saved;
+    checkOriginalEdges();
+    chamfer->edges = original;
     d->MarkChanged(index);
     checkPads();
 }

@@ -460,9 +460,9 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
         std::vector<TopoDS_Edge> found;
         std::vector<std::size_t> which;
         double miss = 0;
-        // A unique unchanged signature identifies the selected edge even on
-        // repeated features. Moved or duplicate matches still need separation.
-        const auto resolved = occt::ResolveEdges(f.edges, it->shape, &ambiguous, nullptr, true);
+        // A signature has neither edge length nor body ID. Prefer an unchanged
+        // edge only on a single body, preserving the existing choice across bodies.
+        const auto resolved = occt::ResolveEdges(f.edges, it->shape, &ambiguous, nullptr, bodies.size() == 1);
         for (std::size_t k = 0; k < resolved.size(); ++k)
             if (resolved[k]) {
                 found.push_back(*resolved[k]);

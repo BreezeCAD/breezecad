@@ -2,10 +2,16 @@
 #include "document/BzcFile.h"
 #include "document/HoleFeature.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
+#include "kernel/occt/ModelImpl.h"
 
+#include <BRepCheck_Analyzer.hxx>
 #include <nlohmann/json.hpp>
 
 #include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -273,6 +279,66 @@ TEST_CASE("a blind hole shallower than its counterbore or countersink is refused
     p.d.MarkChanged(2);
     model.Rebuild(p.d);
     CHECK(hole.status.state == FeatureState::Ok);
+}
+
+TEST_CASE("a decimal countersink must leave cylindrical depth before the blind bottom (#26)") {
+    Plate p;
+    auto& hole = p.AddHole(HoleType::Countersink, false);
+    hole.sinkDiameter.expression = "16.2";
+    kernel::Model model;
+    const auto rebuild = [&](const char* depth) {
+        hole.depth.expression = depth;
+        p.d.MarkChanged(2);
+        model.Rebuild(p.d);
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+    };
+
+    // The 90 degree countersink from radius 8.1 to 5 ends exactly 3.1 mm below the top.
+    for (const char* depth : {"3.09", "3.1"}) {
+        rebuild(depth);
+        CAPTURE(hole.depth.expression);
+        CHECK(hole.status.state == FeatureState::Error);
+        CHECK(hole.status.message.find("Зенковка") != std::string::npos);
+        CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+        CHECK(kernel::DescribeTopology(model).faces.size() == 6);
+    }
+
+    constexpr double coneVolumeInPi = 3.1 / 3 * (65.61 + 40.5 + 25);
+    rebuild("3.1001");   // a real 0.0001 mm land is not roundoff
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 0.0025)).epsilon(1e-7));
+
+    rebuild("3.2");
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    // Frustum plus a 0.1 mm long cylinder.
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 2.5)).epsilon(1e-7));
+    const auto t = kernel::DescribeTopology(model);
+    const auto cone = std::ranges::find(t.faces, doc::SurfaceKind::Cone, &kernel::FaceInfo::kind);
+    REQUIRE(cone != t.faces.end());
+    CHECK(cone->boxMax.z == doctest::Approx(30).epsilon(1e-7));
+    CHECK(cone->boxMin.z == doctest::Approx(26.9).epsilon(1e-7));
+    CHECK(cone->boxMax.x - cone->boxMin.x == doctest::Approx(16.2).epsilon(1e-7));
+    const auto wall = std::ranges::find(t.faces, doc::SurfaceKind::Cylinder, &kernel::FaceInfo::kind);
+    REQUIRE(wall != t.faces.end());
+    REQUIRE(wall->axis);
+    CHECK(wall->axis->radius == doctest::Approx(5).epsilon(1e-8));
+    CHECK(wall->boxMax.z == doctest::Approx(26.9).epsilon(1e-7));
+    CHECK(wall->boxMin.z == doctest::Approx(26.8).epsilon(1e-7));
+    const auto bottom = std::ranges::find_if(t.faces, [](const auto& face) {
+        return face.kind == doc::SurfaceKind::Plane && face.normal.z > 0.999 && std::abs(face.point.z - 26.8) < 1e-6;
+    });
+    REQUIRE(bottom != t.faces.end());
+    CHECK(bottom->area == doctest::Approx(25 * kPi).epsilon(1e-8));
+
+    rebuild("3.1");
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    hole.throughAll = true;   // the blind depth no longer constrains the hole
+    rebuild("3.1");
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 26.9 * 25)).epsilon(1e-7));
 }
 
 TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") {

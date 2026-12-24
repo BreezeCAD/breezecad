@@ -2333,6 +2333,7 @@
     "Файл .bzmod — или просто перетащите его в окно": "A .bzmod file — or just drag it into the window",
     "Файл STEP пуст: в нём нет данных": "The STEP file is empty: it has no data",
     "Файл STL обрезан: заявлено граней {}, есть {} — прочитаны имеющиеся": "The STL file is cut short: {} facets declared, {} present — those present were read",
+    "Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.": "File “{}” is a component of this assembly. Choose a different file name.",
     "Файл большой: импорт может занять несколько минут. Его можно отменить в любой момент.": "The file is large: the import may take a few minutes. It can be cancelled at any moment.",
     "Файл детали": "Part file",
     "Файл детали появится рядом со сборкой при её сохранении": "The part file will appear next to the assembly when it is saved",

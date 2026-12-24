@@ -184,3 +184,7 @@ for attempt in 1 2 3; do
     BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
         env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
 done
+
+# Check component file ownership in the packaged application.
+BZ_BIN="$program" timeout 120 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_save_component_target' _ "$bench_dir/save"

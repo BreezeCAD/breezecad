@@ -372,6 +372,48 @@ std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double t
     }
 }
 
+std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, Vec3 axis, double tolerance) const {
+    if (!myData) return std::nullopt;
+    const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
+    const bool endOn = std::abs(axis.Dot(e)) > 1 - 1e-6;
+    const Vec2 direction = Vec2{axis.Dot(r), axis.Dot(u)}.Normalized();
+    if (!endOn && direction.Length() == 0) return std::nullopt;
+    std::optional<TopoDS_Edge> best;
+    double bestDepth = -1e300;
+    try {
+        for (TopExp_Explorer it(myData->shape, TopAbs_EDGE); it.More(); it.Next()) {
+            const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            const BRepAdaptor_Curve curve(edge);
+            if (curve.GetType() != GeomAbs_Circle) continue;
+            const auto circle = curve.Circle();
+            const auto n = circle.Axis().Direction();
+            // Distinct shafts can share a projected end. Use the same
+            // directions and tolerances as AddAxes before comparing depth.
+            const Vec3 normal{n.X(), n.Y(), n.Z()};
+            const double along = std::abs(normal.Dot(e));
+            if (endOn) {
+                if (along <= 1 - 1e-6) continue;
+            } else {
+                if (along >= 1e-6) continue;
+                const Vec2 side{normal.Dot(r), normal.Dot(u)};
+                if (std::abs(direction.Cross(side.Normalized())) > 1e-6) continue;
+            }
+            const gp_Pnt c = circle.Location();
+            const Vec3 p{c.X(), c.Y(), c.Z()};
+            if ((Vec2{p.Dot(r), p.Dot(u)} - center).Length() > tolerance) continue;
+            if (p.Dot(e) > bestDepth) {
+                best = edge;
+                bestDepth = p.Dot(e);
+            }
+        }
+        if (best) return PickedEdge{occt::DescribeEdge(*best, myData->shape), EdgeOf(*best)};
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 std::vector<std::optional<ModelEdge>> ViewShapes::Resolve(const std::vector<doc::EdgeReference>& refs) const {
     std::vector<std::optional<ModelEdge>> out(refs.size());
     if (!myData || refs.empty()) return out;

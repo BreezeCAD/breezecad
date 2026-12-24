@@ -898,6 +898,7 @@ dw::Dimension ToolDimension(const DimensionTool& t, const dw::View& view, Vec2 c
     dim.edges = t.refs;
     dim.at    = dw::ViewPointOf(view, cursor);
     if (t.kind != dw::DimensionKind::Linear) return dim;
+    if (t.edges.size() == 1) dw::PrepareLinearLength(view, dim, t.edges.front());
     std::vector<std::optional<dw::ModelEdge>> edges(t.edges.begin(), t.edges.end());
     dim.axis = dw::DimensionAxis::Aligned;
     const auto m = dw::MeasureOf(view, dim, edges);
@@ -914,8 +915,8 @@ dw::Dimension ToolDimension(const DimensionTool& t, const dw::View& view, Vec2 c
 const char* ToolPrompt(const DimensionTool& t) {
     switch (t.kind) {
         case dw::DimensionKind::Linear:
-            return t.edges.empty() ? N_("Линейный размер: укажите ребро на виде (Esc — выйти)")
-                   : t.edges.size() == 1 ? N_("Второе ребро — размер между ними; щелчок мимо рёбер — длина этого ребра")
+            return t.edges.empty() ? N_("Линейный размер. Выберите ребро, его конец, центр или осевую (Esc — выйти)")
+                   : t.edges.size() == 1 ? N_("Выберите вторую опору. Для длины прямого ребра щёлкните в пустом месте")
                                          : N_("Щелчок — поставить размер. Выше или ниже — горизонтальный, сбоку — вертикальный");
         case dw::DimensionKind::Diameter:
             return t.edges.empty() ? N_("Диаметр: укажите окружность или дугу (Esc — выйти)") : N_("Щелчок — поставить размер");
@@ -944,7 +945,16 @@ DimensionDrag& DimDrag() {
 }
 
 /// An edge picked for a dimension, drawn over the view.
-void DrawPickedEdge(ImDrawList* dl, const SheetView& sv, const dw::View& v, const dw::ModelEdge& e, ImU32 color, float width) {
+void DrawPickedEdge(ImDrawList* dl, const SheetView& sv, const dw::View& v, const dw::ModelEdge& e,
+                    const dw::Json& ref, ImU32 color, float width) {
+    if (ref.contains("linearPoint")) {
+        if (const auto pick = dw::SupportOf(v, e, ref)) {
+            const Vec2 p = pick->point;
+            if (pick->direction.Length() == 0) dl->AddCircleFilled(sv.ToScreen(p), width * 1.6f, color);
+            else dl->AddLine(sv.ToScreen(p - pick->direction * 4), sv.ToScreen(p + pick->direction * 4), color, width);
+        }
+        return;
+    }
     std::vector<ImVec2> points;
     if (e.kind == dw::ModelEdge::Kind::Circle) {
         Vec3 x = e.axis.Cross(Vec3{0, 0, 1});
@@ -1105,7 +1115,7 @@ void RegisterDrawingActions(AppContext& app) {
         return d && d->Sheet().kind == dw::SheetKind::Drawing;
     };
     a.Add({"drawing.dimLinear", N_("Линейный размер"), "sk-dimension", 0,
-           N_("Длина ребра или расстояние между двумя рёбрами вида; размер следует за моделью (ГОСТ 2.307)"), onSheet,
+           N_("Длина ребра или расстояние между точками, рёбрами, центрами и осевыми (ГОСТ 2.307)"), onSheet,
            [&app] { StartDimension(app, dw::DimensionKind::Linear); }, 0, N_("размер длина расстояние")});
     a.Add({"drawing.dimDiameter", N_("Диаметральный размер"), "sk-circle", 0, N_("Диаметр окружности или дуги вида — со знаком Ø"), onSheet,
            [&app] { StartDimension(app, dw::DimensionKind::Diameter); }, 0, N_("размер диаметр отверстие вал")});
@@ -1404,7 +1414,9 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
                 bool took = false;
                 if (tool.edges.size() < tool.Needs()) {
                     dw::Json ref;
-                    const auto e = views.EdgeAt(app.workspace, d, *v, at, 6.0 / d.zoom, ref);
+                    const bool linear = tool.kind == dw::DimensionKind::Linear &&
+                                        (!tool.rebind || tool.rebind->dimension.edges.size() == 2);
+                    const auto e = views.EdgeAt(app.workspace, d, *v, at, 6.0 / d.zoom, ref, linear);
                     const bool fits = e && (tool.kind == dw::DimensionKind::Linear ||
                                             (tool.kind == dw::DimensionKind::Angle ? e->kind == dw::ModelEdge::Kind::Line
                                                                                    : e->kind == dw::ModelEdge::Kind::Circle));
@@ -1413,6 +1425,16 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
                         tool.refs.push_back(std::move(ref));
                         tool.edges.push_back(*e);
                         took = true;
+                        if (linear && !tool.rebind && tool.edges.size() == 2 &&
+                            (tool.refs[0].contains("linearPoint") || tool.refs[1].contains("linearPoint"))) {
+                            const auto dim = ToolDimension(tool, *v, at);
+                            std::string reason;
+                            if (!dw::MeasureOf(*v, dim, {tool.edges[0], tool.edges[1]}, &reason)) {
+                                app.notes.Info(Tr(reason));
+                                tool.refs.pop_back();
+                                tool.edges.pop_back();
+                            }
+                        }
                         if (tool.rebind && tool.edges.size() == tool.Needs()) {
                             if (CommitReboundDimension(app, d, *v, tool)) {
                                 tool.active = false;
@@ -1694,7 +1716,8 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     if (tool.active && tool.view)
         for (const dw::View& v : onSheet)
             if (v.id == tool.view)
-                for (const dw::ModelEdge& e : tool.edges) DrawPickedEdge(dl, view, v, e, ui::ToU32(c.accent), ui.S(3));
+                for (std::size_t i = 0; i < tool.edges.size(); ++i)
+                    DrawPickedEdge(dl, view, v, tool.edges[i], tool.refs[i], ui::ToU32(c.accent), ui.S(3));
     if (balloonGhost && balloonView) {
         dw::SheetLayout ghost;
         dw::AddBalloon(ghost, *balloonView, *balloonGhost, views.BalloonTarget(app.workspace, d, *balloonView, *balloonGhost));
@@ -1757,7 +1780,7 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     const std::size_t newer = sheet.views.size() - onSheet.size() + sheet.annotations.size() - dw::DimensionsOf(sheet).size() - dw::BalloonsOf(sheet).size();
     std::string note;
     if (tool.active && tool.rebind)
-        note = Trf("Перепривязка размера: укажите ребро {} из {} (Esc — отменить)", tool.edges.size() + 1, tool.Needs());
+        note = Trf("Перепривязка размера. Укажите опору {} из {} (Esc — отменить)", tool.edges.size() + 1, tool.Needs());
     else if (tool.active) note = Tr(ToolPrompt(tool));
     else if (pointer.active)
         note = pointer.picked ? Tr("Щелчок — место полки с номером (Esc — выйти)") : Tr("Позиция: щелчок по детали на виде сборки (Esc — выйти)");

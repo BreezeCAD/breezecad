@@ -972,12 +972,7 @@ void Application::UpdateDocument(AppContext& app) {
     } else {
         myViewport.SetContext(nullptr);
     }
-    if (s->assembly) {
-        const doc::Look& look = s->assembly->ShownLook();
-        myViewport.SetLook(look, s, s->assembly->ShownLookRevision());
-    } else {
-        myViewport.SetLook(s->doc.look, s, s->doc.LookRevision());
-    }
+    app.SyncViewportLook(*s);
     myViewport.SetDisplayStyle(myShell.displayStyle);
     myViewport.SetQuality(mySettings.graphics);
     myViewport.SetLive(mySettings.LiveView());

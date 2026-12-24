@@ -162,6 +162,16 @@ Json Answer(AppContext& app, const Json& request) {
     const std::string op = request.value("op", std::string());
     if (op == "items") return {{"items", Items(request)}};
     if (op == "state") return {{"state", StateOf(app)}};
+    if (op == "history_frame") {
+        // Read what is currently displayed, without view.snapshot's Rebuild/Sync.
+        const auto camera = app.viewport.FitCamera({0, 0, -1}, {0, 1, 0}, {}, 1.15, 1.5);
+        const auto image = app.viewport.Snapshot(camera, 480, 320);
+        if (!image) throw std::runtime_error("history frame unavailable");
+        std::ofstream out(S().dir / "top.rgba", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(image->rgba.data()), static_cast<std::streamsize>(image->rgba.size()));
+        if (!out) throw std::runtime_error("cannot save history frame");
+        return {{"scale", camera.scale}};
+    }
     if (op == "project") return Project(app, request, false);
     if (op == "sketch_project") return Project(app, request, true);
     if (op == "run") return {{"reply", Json::parse(scripting::Run(app, request.at("request").dump()))}};

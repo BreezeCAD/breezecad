@@ -49,8 +49,11 @@ def probe(op, **fields):
     tmp = folder / "request.tmp"
     tmp.write_text(json.dumps(dict(id=seq, op=op, **fields)), encoding="utf-8")
     tmp.replace(folder / "request.json")
-    for _ in range(500):
+    for i in range(500):
         assert app.poll() is None, "application exited"
+        if seq == 0 and op == "state" and i and i % 60 == 0:
+            tmp.write_text(json.dumps(dict(id=seq, op=op)), encoding="utf-8")
+            tmp.replace(folder / "request.json")
         reply = folder / "reply.json"
         if reply.exists():
             r = json.loads(reply.read_text(encoding="utf-8"))
@@ -96,23 +99,31 @@ def click(name, caret=False):
 
 
 def capture(name):
-    sp.run(["import", "-window", "root", str(shots / ("history179-" + name + "-screen.png"))], check=True)
-    data = run("view.snapshot", view="top", width=480, height=320)
+    screen = shots / ("history179-" + name + "-screen.png")
+    sp.run(["import", "-window", "root", str(screen)], check=True)
+    if name in ("A179", "B179", "exit-B179"):
+        thumb = sp.check_output(["convert", str(screen), "-resize", "800x500", "-colors", "128", "PNG8:-"])
+        encoded = base64.b64encode(thumb).decode()
+        for start in range(0, len(encoded), 3400):
+            print("H179-SCREEN", name, start, encoded[start:start + 3400])
+    data = probe("history_frame")
     path = shots / ("history179-" + name + ".png")
-    path.write_bytes(base64.b64decode(data["image_png_base64"]))
+    sp.run(["convert", "-size", "480x320", "-depth", "8", "rgba:" + str(folder / "top.rgba"), str(path)], check=True)
     pixels = sp.check_output(["convert", str(path), "-alpha", "off", "-depth", "8", "rgb:-"])
     assert len(pixels) == 480 * 320 * 3
 
-    def patch(x):
-        return [sum(pixels[3 * (480 * y + x + dx) + c] for y in range(155, 165) for dx in range(-2, 3)) / 50
+    def patch(x, row=160):
+        return [sum(pixels[3 * (480 * y + x + dx) + c] for y in range(row - 5, row + 5) for dx in range(-2, 3)) / 50
                 for c in range(3)]
 
     # A top view with a 1.15 margin: x = 31/449 are the outside edges.
     # Measure contrast across the left edge and across the central through hole.
     edge = math.dist(patch(18), patch(45))
     hole = math.dist(patch(240), patch(280))
-    print("history179", name, "edge", round(edge, 2), "hole", round(hole, 2), data["camera"])
-    return edge, hole
+    # The R5 along y=-40 occupies rows 282..299.
+    fillet = math.dist(patch(160, 292), patch(160, 267))
+    print("history179", name, "edge", round(edge, 2), "hole", round(hole, 2), "fillet", round(fillet, 2), data["scale"])
+    return edge, hole, fillet
 
 
 def check():
@@ -126,6 +137,7 @@ def check():
         wait("model")
         if op == "new_body":
             box = capture("box")
+    unrounded = capture("cut")
     edge = next(e["edge"] for e in run("part.edges")["edges"] if math.dist(e["middle"], [0, -40, 30]) < 0.01)
     run("feature.fillet", edges=[edge], radius=5)
     wait("model")
@@ -161,8 +173,11 @@ def check():
     solid = min(box[0], final[0]) / 2
     cut = (box[1] + final[1]) / 2
     tests = {"A empty": results["A179"][0] < solid, "B box": results["B179"][0] >= solid and results["B179"][1] < cut}
+    assert final[2] > unrounded[2] + 3, ("fillet reference", unrounded, final)
+    rounded = (unrounded[2] + final[2]) / 2
+    tests["B before fillet"] = results["B179"][2] < rounded
     for key in ("exit-A179", "exit-B179"):
-        tests[key] = results[key][0] >= solid and results[key][1] > cut
+        tests[key] = results[key][0] >= solid and results[key][1] > cut and results[key][2] > rounded
     print("history179", tests)
     assert all(tests.values()), tests
 

@@ -73,10 +73,10 @@ for background in ("dark", "light"):
             clear = pixel(name, max(0, left - 12), hy)
             if statistics.median(difference(p, clear) for p in region(name, hx, hy)) > 12:
                 raise AssertionError(f"{name}: blocked bore at x={x}")
-        hx, hy = project(23, 8)
+        hx, _ = project(23, 8)
         _, edge_y = project(23, 13)
-        clear = pixel(name, max(0, left - 12), hy)
         wall_y = edge_y - max(4, round((bottom - top) / 30))
+        clear = pixel(name, max(0, left - 12), wall_y)
         if statistics.median(difference(p, clear) for p in region(name, hx, wall_y)) < 13:
             raise AssertionError(f"{name}: no readable wall beside the bore")
         cx, cy = project(0, -5)

@@ -926,8 +926,8 @@ void Application::UpdateDocument(AppContext& app) {
     if (!s) return;
     // Editing a sketch or an operation waits only for the part up to it;
     // what comes after is rebuilt once editing ends.
-    if (s->mode == EditMode::Sketch && s->doc.IndexOf(s->activeSketch) >= 0) {
-        s->LimitRebuild(static_cast<std::size_t>(s->doc.IndexOf(s->activeSketch)), false);
+    if (const auto sketch = s->ViewBefore()) {
+        s->LimitRebuild(sketch, false);
     } else if (const OperationEditor* op = myOps.Active(); op && s->doc.IndexOf(op->EditedFeature()) >= 0) {
         s->LimitRebuild(static_cast<std::size_t>(s->doc.IndexOf(op->EditedFeature())), true);
     } else {
@@ -952,12 +952,11 @@ void Application::UpdateDocument(AppContext& app) {
         for (const auto& f : s->doc.Features())
             if (f->hidden) hidden.push_back(f->id);
         myViewport.SetHiddenBodies(std::move(hidden));
-        // An operation with a ghost and «Предпросмотр результата» off: the
-        // body as it was before it.
-        std::optional<std::size_t> before;
+        // An operation with a ghost and «Предпросмотр результата» off.
+        ObjectId ghost;
         if (const OperationEditor* op = myOps.Active(); op && !mySettings.previewResult && myOps.ShowsToolGhost(op))
-            if (const int index = s->doc.IndexOf(op->EditedFeature()); index >= 0) before = static_cast<std::size_t>(index);
-        myViewport.ShowBodiesBefore(before);
+            ghost = op->EditedFeature();
+        myViewport.ShowBodiesBefore(s->ViewBefore(ghost));
         myViewport.Sync(s->model);
     }
     // A part edited in place: the assembly around it follows its changes

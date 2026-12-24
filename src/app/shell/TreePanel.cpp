@@ -39,6 +39,11 @@
 #include "ui/Menus.h"
 #include "ui/Widgets.h"
 
+#if defined(BZ_MOBILE)
+#include "core/Log.h"
+#include "platform/Mobile.h"
+#endif
+
 #include <optional>
 #include <unordered_map>
 
@@ -293,12 +298,28 @@ void ToggleHidden(Session& session, ObjectId id) {
     session.Execute(doc::SetHidden(id, !f->hidden, f->hidden ? Trf("Показать {}", f->name) : Trf("Скрыть {}", f->name)));
 }
 
+#if defined(BZ_MOBILE)
+void LogRevolveAcceptancePoint(const doc::Feature& feature, const char* control) {
+    static const bool enabled = platform::mobile::TestCommands().find(",revolve-acceptance") != std::string::npos;
+    if (!enabled || feature.Type() != doc::RevolveFeature::kType || !ImGui::IsItemVisible()) return;
+    const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+    const ImVec2 centre{(low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f};
+    const ImDrawList* draw = ImGui::GetWindowDrawList();
+    if (centre.y < draw->GetClipRectMin().y || centre.y >= draw->GetClipRectMax().y) return;
+    log::Info("Revolve acceptance touch: {} {} {:.0f} {:.0f}", control, feature.id.value, centre.x, centre.y);
+}
+#endif
+
 void ContextMenu(AppContext& app, Session& session, const doc::Feature& f, std::size_t index) {
     ui::Ui& ui = app.ui;
     ui::MenuStyle style(ui);   // before Begin: must outlive the End call
     if (!ImGui::BeginPopupContextItem("##feature-menu")) return;
     const ObjectId id = f.id;
-    if (ui::MenuItem(ui, Tr("Редактировать"), nullptr, "ui-edit")) app.Later([&app, &session, id] { EditFeature(app, session, id); });
+    const bool editClicked = ui::MenuItem(ui, Tr("Редактировать"), nullptr, "ui-edit");
+#if defined(BZ_MOBILE)
+    LogRevolveAcceptancePoint(f, "menu");
+#endif
+    if (editClicked) app.Later([&app, &session, id] { EditFeature(app, session, id); });
     if (const auto* op = dynamic_cast<const doc::SketchSolidFeature*>(&f)) {
         const ObjectId sk = op->sketch;
         if (ui::MenuItem(ui, Tr("Редактировать эскиз"), nullptr, "tree-sketch"))
@@ -524,6 +545,9 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
             return true;
         }
         const RowResult r = Row(app, "##feature", f.name, style, rowW);
+#if defined(BZ_MOBILE)
+        LogRevolveAcceptancePoint(f, "tree");
+#endif
         ContextMenu(app, session, f, index);
         // Rows accept the dragged end-of-part marker.
         if (ImGui::BeginDragDropTarget()) {

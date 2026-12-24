@@ -359,7 +359,7 @@ revolve_angle() {
     local ix iy iw ih cx cy cw fx fy fw fh panel_x panel_bottom
     local nx ny nw nh nl kh submitted
     adb logcat -c || return 2
-    start touchkeys,phone,new,sketch,revolve-profile 25
+    start touchkeys,phone,new,sketch,revolve-profile,revolve-acceptance 25
     shot 16-revolve-entry 0
     # Fixed 160-dpi emulator layout: the second icon of Create on the right.
     adb shell input tap $((w - $(dp 92))) "$(dp 143)" || return 2
@@ -428,12 +428,160 @@ revolve_angle() {
     fi
     echo 'step revolve-angle: Angle field visible and calculator submitted 45'
 }
-if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -ge 320 ]; then
-    if ! revolve_angle; then broken=1; fi
+
+# 17. Commit a real body, then long-press its row and edit the same operation.
+# Model readings come from the normal frame, independent of this test's oracle.
+revolve_sample() {
+    local phase=$1 angle=$2 sample attempt
+    for attempt in 1 2 3 4 5 6 7 8; do
+        sample=$(blog | sed -n 's/.*Revolve acceptance: //p' | tail -1)
+        if awk -v phase="$phase" -v angle="$angle" '$1 == phase && $5 == angle { found = 1 } END { exit !found }' <<< "$sample"; then
+            printf '%s\n' "$sample"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "step revolve-geometry: no $phase reading for $angle degrees; latest: $sample" >&2
+    return 1
+}
+
+revolve_measure() {
+    local phase=$1 angle=$2 id=$3 span=$4 sample
+    sample=$(revolve_sample "$phase" "$angle") || return 1
+    echo "step revolve-geometry: $sample"
+    # Cross-section area 20 mm² and centroid radius 3 mm. Span of the
+    # quarter sector is 4x10x4; the full annulus is 8x10x8.
+    awk -v id="$id" -v deg="$angle" -v span="$span" '
+        function abs(x) { return x < 0 ? -x : x }
+        {
+            if (NF != 10) exit 1
+            for (i=6; i<=10; ++i) if ($i !~ /^-?[0-9]+(\.[0-9]+)?$/) exit 1
+            radians = deg * atan2(0, -1) / 180
+            if ($2 != id || $3 != 1 || $4 != "deg" || $5 != deg ||
+                abs($6 - radians) > 0.000001 || abs($7 - 60 * radians) > 0.001 ||
+                (span > 0 && (abs($8 - span) > 0.001 || abs($9 - 10) > 0.001 || abs($10 - span) > 0.001))) exit 1
+        }
+    ' <<< "$sample" || { echo "step revolve-geometry: FAILED — $phase $angle° has the wrong identity, units or shape"; return 1; }
+}
+
+revolve_done() {
+    local ox oy bw bh
+    read -r ox oy < <(blog | sed -n 's/.*Touch: row1 cancel at [0-9-]*,[0-9-]* ok at \([0-9-]*\),\([0-9-]*\).*/\1 \2/p' | tail -1)
+    read -r bw bh < <(blog | sed -n 's/.*Touch: row2 ctrl at .* size \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+    [ -n "${bh:-}" ] && [ -n "${oy:-}" ] || return 2
+    adb shell input tap "$(dp $((ox + bw / 2)))" "$(dp $((oy + bh / 2)))" || return 2
+    shot "17-built-$1" 2
+}
+
+revolve_reopen() {
+    local id=$1 angle=$2 x y menu_before menu_after
+    read -r x y < <(blog | sed -n "s/.*Revolve acceptance touch: tree $id //p" | tail -1)
+    if [ -z "${y:-}" ]; then
+        echo 'step revolve-geometry: setup failed — the committed operation row is not visible'
+        return 2
+    fi
+    menu_before=$(blog | grep -c "Revolve acceptance touch: menu $id ")
+    adb shell input swipe "$(dp "$x")" "$(dp "$y")" "$(dp "$x")" "$(dp "$y")" 750 || return 2
+    shot "17-menu-$angle" 2
+    menu_after=$(blog | grep -c "Revolve acceptance touch: menu $id ")
+    if [ "$menu_after" -le "$menu_before" ]; then
+        echo 'step revolve-geometry: setup failed — long press did not open Edit for that operation'
+        return 2
+    fi
+    read -r x y < <(blog | sed -n "s/.*Revolve acceptance touch: menu $id //p" | tail -1)
+    adb shell input tap "$(dp "$x")" "$(dp "$y")" || return 2
+    shot "17-reopened-$angle" 2
+}
+
+revolve_enter() {
+    local before=$1 digits=$2 nx ny nw nh nl kh row col digit i fx fy fw fh submitted
+    # Reopening may focus the ordinary expression field and open the keypad.
+    if [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+        [ -n "${fh:-}" ] || return 2
+        adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 2
+        sleep 1
+    fi
+    read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
+    if [ -z "${nl:-}" ] || [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        echo 'step revolve-geometry: setup failed — no calculator for the reopened angle'
+        return 2
+    fi
+    kh=$(((nh - nl - 4) / 4))
+    adb shell input tap "$(dp $((nx + nw / 2)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if [ "$(blog | grep -o 'Numpad: caret to [0-9]*' | tail -1)" != "Numpad: caret to ${#before}" ]; then
+        echo "step revolve-geometry: setup failed — caret did not reach the end of $before"
+        return 2
+    fi
+    for ((i=0; i<${#before}; ++i)); do
+        adb shell input tap "$(dp $((nx + nw * 13 / 14)))" "$(dp $((ny + nl + 4 + kh / 2)))" || return 2
+    done
+    for ((i=0; i<${#digits}; ++i)); do
+        digit=${digits:i:1}
+        if [ "$digit" -eq 0 ]; then row=3; col=0
+        else row=$(( (9 - digit) / 3 )); col=$(( (digit - 1) % 3 )); fi
+        adb shell input tap "$(dp $((nx + nw * (2 * col + 1) / 14)))" "$(dp $((ny + nl + 4 + kh * row + kh / 2)))" || return 2
+    done
+    adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 2
+    shot "17-entered-$digits" 2
+    submitted=$(blog | grep -o 'Numpad: enter "[^"]*"' | tail -1)
+    if [ "$submitted" != "Numpad: enter \"$digits\"" ]; then
+        echo "step revolve-geometry: FAILED — expected calculator input $digits, saw '$submitted'"
+        return 1
+    fi
+}
+
+revolve_display_override() {
+    adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p'
+}
+
+revolve_acceptance() (
+    local sample id override target
+    sample=$(revolve_sample preview 45) || return 1
+    read -r _ id _ <<< "$sample"
+    revolve_measure preview 45 "$id" 0 || return 1
+    revolve_done 45 || return 2
+    revolve_measure built 45 "$id" 0 || return 1
+
+    # Preserve the compact field check. Give the tree room for its operation row on re-edit.
+    override=$(revolve_display_override) || return 2
+    trap 'result=$?
+        if ! adb shell wm size "${override:-reset}" >/dev/null || [ "$(revolve_display_override)" != "$override" ]; then
+            echo "step revolve-geometry: setup failed — Android display size was not restored"
+            exit 2
+        fi
+        exit "$result"' EXIT
+    if [ "${size%x*}" -lt "${size#*x}" ]; then target=480x640; else target=640x480; fi
+    adb shell wm size "$target" || return 2
+    shot 17-revolve-tall-tree 2
+
+    revolve_reopen "$id" 45 || return 2
+    revolve_measure preview 45 "$id" 0 || return 1
+    revolve_enter 45 90 || return 1
+    revolve_measure preview 90 "$id" 4 || return 1
+    revolve_done 90 || return 2
+    revolve_measure built 90 "$id" 4 || return 1
+
+    revolve_reopen "$id" 90 || return 2
+    revolve_measure preview 90 "$id" 4 || return 1
+    revolve_enter 90 360 || return 1
+    revolve_measure preview 360 "$id" 8 || return 1
+    revolve_done 360 || return 2
+    revolve_measure built 360 "$id" 8 || return 1
+    echo "step revolve-geometry: $id rebuilt after re-edit from 45° to 90° to 360°"
+)
+
+if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -eq 320 ]; then
+    if revolve_angle; then
+        if ! revolve_acceptance; then broken=1; fi
+    else
+        broken=1
+    fi
     check revolve-angle
     blog > "$OUT/breezecad-revolve.log"
 else
-    echo 'step revolve-angle: skipped — requires the 640px, 160dpi emulator layout'
+    echo 'step revolve-angle: skipped — requires the 640x320, 160dpi emulator layout'
 fi
 
 
@@ -443,7 +591,7 @@ if [ $failed -ne 0 ] || [ -z "$(alive)" ]; then
     exit 1
 fi
 if [ $broken -ne 0 ]; then
-    echo "a check failed (steps 13–16 above)"
+    echo "a check failed (steps 13–17 above)"
     exit 1
 fi
 echo "smoke test passed"

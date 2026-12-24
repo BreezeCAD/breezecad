@@ -50,6 +50,7 @@ def run(new):
                   "same target", target.read_bytes() == baseline[1], "dirty", state["modified"],
                   "undo", state["can_undo"], flush=True)
             check("error" in result, f"overwrote component via {target.name}")
+            check(target.name in result["error"] and os.path.samefile(part, alias), "wrong refusal or broken link")
             check(unchanged == (True, True) and target.read_bytes() == baseline[1], "overwrote a file")
             check(state["modified"] and state["can_undo"] and components() == before, "lost pending edit")
             active, = [d for d in b.run("app.documents") if d["active"]]

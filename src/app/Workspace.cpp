@@ -258,22 +258,7 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
 
 bool Workspace::GatherParts(Session& session, const std::filesystem::path& from, const std::filesystem::path& to,
                             Notifications& notes) {
-    if (!session.assembly) return true;
-    assembly::PartFolder folder;
-    folder.newFile = [&to](const std::string& name) { return platform::NewFileBeside(to, name); };
-    folder.written = [](const std::filesystem::path& file) { return platform::FileWritten(file); };
-    folder.subfolders = platform::PartsInSubfolders();
-    const assembly::GatherResult gathered = assembly::GatherParts(session.assembly->assembly, from, to, folder);
-    for (const std::string& p : gathered.problems) notes.Error(Tr(p));
-    if (!gathered.copied.empty()) {
-        std::string names;
-        for (const std::string& n : gathered.copied) names += (names.empty() ? "" : ", ") + n;
-        notes.Info(Trf("Детали скопированы в папку сборки: {}", names));
-        log::Info("Assembly {}: parts copied beside it: {}", ToUtf8(to.filename()), names);
-    }
-    if (!gathered.ok)
-        if (const std::string why = platform::BesideProblem(to); !why.empty()) notes.Error(Tr(why));
-    return gathered.ok;
+    return !session.assembly || GatherAssemblyParts(session.assembly->assembly, from, to, notes);
 }
 
 bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested, Notifications& notes, Settings& settings,
@@ -327,6 +312,31 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
     if (platform::mobile::IsImported(target)) {
         std::error_code ec;
         std::filesystem::create_directories(target.parent_path(), ec);
+    }
+#endif
+    const auto finishSave = [&] {
+        session.MarkSaved();
+        session.unsavedSince = -1.0;
+        settings.AddRecent(target);
+        notes.Success(Trf("Сохранено: {}", ToUtf8(target.filename())));
+        log::Info("Saved {}", ToUtf8(target));
+        return true;
+    };
+#if !defined(BZ_MOBILE)
+    // A Save As to another directory can prepare its copies without changing this session.
+    if (session.assembly && !session.path.empty() &&
+        session.path.parent_path().lexically_normal() != target.parent_path().lexically_normal() &&
+        !SameFile(session.path.parent_path(), target.parent_path())) {
+        std::vector<std::uint8_t> preview;
+        if (previewMaker && ActiveTab() == &session) preview = previewMaker();
+        const Status status = SaveAssemblyCopy(session, target, kGenerator, preview, notes);
+        if (!status) {
+            if (error) *error = status.GetError().message;
+            notes.Error(Trf("Не удалось сохранить: {}", Tr(status.GetError().message)));
+            return false;
+        }
+        session.path = target;
+        return finishSave();
     }
 #endif
     // An assembly takes its parts along: each one lies in its folder (a part
@@ -405,12 +415,7 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         log::Error("Saved {} locally, but could not write it to its document", ToUtf8(target));
         return false;
     }
-    session.MarkSaved();
-    session.unsavedSince = -1.0;
-    settings.AddRecent(target);
-    notes.Success(Trf("Сохранено: {}", ToUtf8(target.filename())));
-    log::Info("Saved {}", ToUtf8(target));
-    return true;
+    return finishSave();
 }
 
 bool Workspace::Export(Session& session, ExportFormat format, Notifications& notes) {

@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,16 @@ bool WriteEditedParts(Session& assembly, const std::vector<std::vector<ObjectId>
 /// they would stop following. Parts that have such projections are taken
 /// into memory to be written with the assembly.
 void RenameContext(Session& assembly, const std::string& from, const std::string& to);
+
+/// Copies external parts beside an assembly, reporting the result.
+bool GatherAssemblyParts(assembly::Assembly& assembly, const std::filesystem::path& from,
+                         const std::filesystem::path& target, Notifications& notes);
+
+#if !defined(BZ_MOBILE)
+/// Save an existing assembly to another directory, then adopt the copied paths.
+Status SaveAssemblyCopy(Session& assembly, const std::filesystem::path& target, std::string_view generator,
+                        std::span<const std::uint8_t> preview, Notifications& notes);
+#endif
 
 /// Why a matching part held by this assembly cannot be opened or replaced in another tab.
 std::optional<std::string> BusyPartReason(const Session& owner, const AssemblyState::PartEdit& edit,

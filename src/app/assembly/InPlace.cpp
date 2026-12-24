@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
 
 namespace bz::app {
 namespace {
@@ -534,14 +535,7 @@ void RenameContext(Session& as, const std::string& from, const std::string& to) 
     for (const Component& c : st.assembly.components) {
         const doc::Document* part = st.geometry.PartOf(c.id);
         if (!part) continue;
-        bool uses = false;
-        for (const auto& f : part->Features()) {
-            if (const auto* sk = dynamic_cast<const doc::SketchFeature*>(f.get()))
-                for (const doc::ContextProjection& p : sk->contextProjections) uses = uses || p.assembly == from;
-            if (const auto* ex = dynamic_cast<const doc::ExtrudeFeature*>(f.get()); ex && ex->toContext)
-                uses = uses || ex->toContext->assembly == from;
-        }
-        if (!uses) continue;
+        if (!UsesPartContext(*part, from)) continue;
         const std::filesystem::path file = assembly::ResolvePartPath(as.path, c.path);
         if (std::find(done.begin(), done.end(), file) != done.end()) continue;
         done.push_back(file);
@@ -555,17 +549,215 @@ void RenameContext(Session& as, const std::string& from, const std::string& to) 
             edit->session->RebuildNow();   // shown from memory from now on: built first
             st.geometry.UsePartInMemory(file, &edit->session->doc, &edit->session->model);
         }
-        for (const auto& f : edit->session->doc.Features()) {
-            if (auto* sk = dynamic_cast<doc::SketchFeature*>(f.get()))
-                for (doc::ContextProjection& p : sk->contextProjections)
-                    if (p.assembly == from) p.assembly = to;
-            if (auto* ex = dynamic_cast<doc::ExtrudeFeature*>(f.get()); ex && ex->toContext && ex->toContext->assembly == from)
-                ex->toContext->assembly = to;
-        }
+        RenamePartContext(edit->session->doc, from, to);
         edit->session->history.MarkUnsaved();   // written with the assembly
     }
     st.ForgetAdaptState();
 }
+
+namespace {
+namespace fs = std::filesystem;
+
+// Own only new outputs in the destination. Never remove files already there.
+class AssemblySaveFiles {
+public:
+    explicit AssemblySaveFiles(const fs::path& target) : myTarget(target) {}
+    ~AssemblySaveFiles() {
+#if !defined(BZ_MOBILE)
+        for (const auto& file : myFiles) {
+            std::error_code ec;
+            if (fs::is_regular_file(fs::symlink_status(file, ec))) fs::remove(file, ec);
+            if (ec && ec != std::errc::no_such_file_or_directory)
+                log::Error("Assembly copy cleanup {}: {}", ToUtf8(file), ec.message());
+        }
+#endif
+    }
+
+    fs::path NewPart(const std::string& name) {
+        fs::path file = platform::NewFileBeside(myTarget, name);
+        // NewFileBeside follows symlinks. A dangling link is still occupied.
+        if (file.empty() || !IsFree(file) || !IsFree(TemporarySavePath(file))) return {};
+        myFiles.push_back(file);
+        return file;
+    }
+
+    void Commit() { myFiles.clear(); }
+
+    static bool IsFree(const fs::path& path) {
+        std::error_code ec;
+        const auto type = fs::symlink_status(path, ec).type();
+        return type == fs::file_type::not_found && (!ec || ec == std::errc::no_such_file_or_directory);
+    }
+
+    static fs::path TemporarySavePath(fs::path path) {
+        path += ".saving";
+        return path;
+    }
+
+private:
+    const fs::path& myTarget;
+    std::vector<fs::path> myFiles;
+};
+
+assembly::GatherResult GatherBeside(assembly::Assembly& assembly, const fs::path& from, const fs::path& target,
+                                     Notifications& notes, AssemblySaveFiles* pending = nullptr) {
+    assembly::PartFolder folder;
+    folder.newFile = [&](const std::string& name) {
+        return pending ? pending->NewPart(name) : platform::NewFileBeside(target, name);
+    };
+    folder.written = platform::FileWritten;
+    folder.subfolders = platform::PartsInSubfolders();
+    auto result = assembly::GatherParts(assembly, from, target, folder);
+    for (const std::string& problem : result.problems) notes.Error(Tr(problem));
+    if (!result.ok)
+        if (const std::string why = platform::BesideProblem(target); !why.empty()) notes.Error(Tr(why));
+    return result;
+}
+
+void ReportCopiedParts(const assembly::GatherResult& gathered, const fs::path& target, Notifications& notes) {
+    if (gathered.copied.empty()) return;
+    std::string names;
+    for (const std::string& name : gathered.copied) names += (names.empty() ? "" : ", ") + name;
+    notes.Info(Trf("Детали скопированы в папку сборки: {}", names));
+    log::Info("Assembly {}: parts copied beside it: {}", ToUtf8(target.filename()), names);
+}
+
+} // namespace
+
+bool GatherAssemblyParts(assembly::Assembly& assembly, const fs::path& from, const fs::path& target, Notifications& notes) {
+    const auto gathered = GatherBeside(assembly, from, target, notes);
+    ReportCopiedParts(gathered, target, notes);
+    return gathered.ok;
+}
+
+#if !defined(BZ_MOBILE)
+namespace {
+
+struct AssemblySaveTarget {
+    const fs::path& source;
+    const fs::path& destination;
+    std::string     oldContext;
+    std::string     newContext;
+    std::string_view generator;
+    std::string     kernelVersion;
+};
+
+// Rewrite only edited or renamed parts; repeated occurrences share one output.
+Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const AssemblySaveTarget& save,
+                          AssemblySaveFiles& files) {
+    std::map<fs::path, fs::path> preparedParts;
+
+    for (Component& c : prepared.components) {
+        const fs::path source = assembly::ResolvePartPath(save.source, c.path);
+        AssemblyState::PartEdit* edit = st.EditOf(source);
+        const fs::path& key = edit ? edit->file : source;
+        const auto [entry, first] = preparedParts.try_emplace(key, source);
+        if (first) {
+            const doc::Document* part = edit && edit->session ? &edit->session->doc : st.geometry.PartOf(c.id);
+            std::optional<doc::Document> loaded;
+            if (!part && save.oldContext != save.newContext) {
+                auto disk = doc::LoadBzc(source);
+                if (disk) {
+                    loaded.emplace(std::move(*disk));
+                    part = &*loaded;
+                }
+            }
+            const bool rename = part && save.oldContext != save.newContext && UsesPartContext(*part, save.oldContext);
+            const bool needsWrite = edit && edit->session;
+            if (rename || needsWrite) {
+                // Persist evaluated parameter values just as an ordinary in-place save does.
+                if (needsWrite) edit->session->RebuildNow();
+                entry->second = files.NewPart(assembly::CopyName(source, save.destination, save.source));
+                const fs::path& output = entry->second;
+                if (output.empty())
+                    return Error{std::format("Не удалось скопировать деталь «{}» в папку сборки", ToUtf8(source.stem()))};
+                std::optional<doc::Document> renamed;
+                if (rename) {
+                    renamed.emplace(part->Clone());
+                    RenamePartContext(*renamed, save.oldContext, save.newContext);
+                    part = &*renamed;
+                }
+                std::vector<std::uint8_t> partPreview;
+                if (auto oldPreview = doc::ReadBzcPreview(source)) partPreview = std::move(*oldPreview);
+                if (const Status s = doc::SaveBzc(*part, output, save.generator, save.kernelVersion, partPreview); !s)
+                    return Error{std::format("Деталь «{}» не записана: {}", ToUtf8(output.filename()), s.GetError().message)};
+            }
+        }
+        c.path = assembly::RelativePartPath(save.source, entry->second);
+    }
+
+    return Status::Ok();
+}
+
+// Adopt new links and mark parts clean only after the assembly file is written.
+void AdoptSavedPartPaths(AssemblyState& st, assembly::Assembly& prepared, const AssemblySaveTarget& save) {
+    std::map<fs::path, fs::path> paths;
+    for (std::size_t i = 0; i < prepared.components.size(); ++i) {
+        Component& current = st.assembly.components[i];
+        const auto source = assembly::ResolvePartPath(save.source, current.path);
+        const auto output = assembly::ResolvePartPath(save.destination, prepared.components[i].path);
+        if (auto* edit = st.EditOf(source)) paths.try_emplace(edit->file, output);
+        paths.try_emplace(source, output);
+        current.path = std::move(prepared.components[i].path);
+    }
+    st.RebaseHistory(save.source, save.destination, paths, save.oldContext, save.newContext);
+    const Session* activePart = st.InPlaceSession();
+    const auto discard = [&](const AssemblyState::PartEdit& edit) {
+        return edit.unused && !edit.created && edit.session.get() != activePart;
+    };
+    for (AssemblyState::PartEdit& edit : st.parts) {
+        const auto part = paths.find(edit.file);
+        edit.unused = part == paths.end();
+        if (edit.unused) {
+            if (discard(edit)) st.geometry.ForgetPartInMemory(edit.file);
+            continue;
+        }
+        if (const fs::path& output = part->second; output != edit.file) {
+            st.geometry.ForgetPartInMemory(edit.file);
+            edit.file = output;
+            if (edit.session) st.geometry.UsePartInMemory(edit.file, &edit.session->doc, &edit.session->model);
+        }
+        if (edit.session) {
+            edit.session->path = edit.file;
+            if (RenamePartContext(edit.session->doc, save.oldContext, save.newContext)) edit.session->doc.MarkChanged();
+            edit.session->MarkSaved();
+        }
+        edit.created = false;
+    }
+    std::erase_if(st.parts, discard);
+    st.assembly.Touch();
+    if (save.oldContext != save.newContext) st.ForgetAdaptState();
+}
+
+} // namespace
+
+Status SaveAssemblyCopy(Session& as, const fs::path& target, std::string_view generator,
+                        std::span<const std::uint8_t> preview, Notifications& notes) {
+    // A symlink may make GatherParts resolve beside a different assembly.
+    // A pre-existing writer temporary file is also outside this save's ownership.
+    std::error_code ec;
+    const auto type = fs::symlink_status(target, ec);
+    if ((ec && ec != std::errc::no_such_file_or_directory) || fs::is_symlink(type) ||
+        SameFile(as.path, target) || !AssemblySaveFiles::IsFree(AssemblySaveFiles::TemporarySavePath(target)))
+        return Error{std::format("Не удалось заменить файл: {}", ToUtf8(target))};
+
+    AssemblyState& st = *as.assembly;
+    const AssemblySaveTarget save{as.path, target, as.ContextName(), ToUtf8(target.stem()), generator,
+                                  kernel::GeometryKernelVersion()};
+    AssemblySaveFiles files(target);
+    assembly::Assembly prepared = st.assembly;
+    if (const Status written = WriteAssemblyParts(st, prepared, save, files); !written) return written;
+    const auto gathered = GatherBeside(prepared, save.source, target, notes, &files);
+    if (!gathered.ok) return Error{N_("Сборка НЕ сохранена: не все её детали удалось положить рядом с ней")};
+    if (const Status written = assembly::SaveAssembly(prepared, target, generator, save.kernelVersion, preview); !written)
+        return written;
+
+    files.Commit();
+    AdoptSavedPartPaths(st, prepared, save);
+    ReportCopiedParts(gathered, target, notes);
+    return Status::Ok();
+}
+#endif
 
 std::optional<std::string> BusyPartReason(const Session& owner, const AssemblyState::PartEdit& edit,
                                           const std::filesystem::path& file) {

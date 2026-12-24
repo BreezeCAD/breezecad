@@ -191,9 +191,9 @@ std::optional<CenterPick> PickCenterLine(const View& view, const ViewLines& line
     const double s = view.scale.Value();
     const Vec2 p = ViewPointOf(view, sheet);
     std::optional<CenterPick> best;
-    const auto consider = [&](Vec2 center, std::string_view kind, Vec2 q) {
+    const auto consider = [&](Vec2 center, std::string_view kind, Vec2 q, Vec2 direction = {}) {
         const double d = (p - q).Length() * s;
-        if (d <= tolerance && (!best || d < best->distance)) best = CenterPick{center, kind, d};
+        if (d <= tolerance && (!best || d < best->distance)) best = CenterPick{center, kind, d, direction};
     };
     for (const auto& m : lines.marks) {
         const Vec2 d = p - m.center;
@@ -211,7 +211,7 @@ std::optional<CenterPick> PickCenterLine(const View& view, const ViewLines& line
         if (len < 1e-9) continue;
         const Vec2 u = d / len;
         const double t = std::clamp((p - axis.a).Dot(u), -kAxisOverrun / s, len + kAxisOverrun / s);
-        consider(t < len * 0.5 ? axis.a : axis.b, "axis", axis.a + u * t);
+        consider(t < len * 0.5 ? axis.a : axis.b, "axis", axis.a + u * t, u);
     }
     return best;
 }

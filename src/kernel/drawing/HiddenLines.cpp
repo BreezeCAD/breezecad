@@ -372,7 +372,7 @@ std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double t
     }
 }
 
-std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, Vec3 /*axis*/, double tolerance) const {
+std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, Vec3 axis, double tolerance) const {
     if (!myData) return std::nullopt;
     const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
     std::optional<TopoDS_Edge> best;
@@ -383,7 +383,12 @@ std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, V
             if (BRep_Tool::Degenerated(edge)) continue;
             const BRepAdaptor_Curve curve(edge);
             if (curve.GetType() != GeomAbs_Circle) continue;
-            const gp_Pnt c = curve.Circle().Location();
+            const auto circle = curve.Circle();
+            const auto n = circle.Axis().Direction();
+            // The ends of perpendicular shafts can coincide in projection.
+            // Filter by the direction actually selected before comparing depth.
+            if (std::abs(axis.Dot(Vec3{n.X(), n.Y(), n.Z()})) < 1 - 1e-6) continue;
+            const gp_Pnt c = circle.Location();
             const Vec3 p{c.X(), c.Y(), c.Z()};
             if ((Vec2{p.Dot(r), p.Dot(u)} - center).Length() > tolerance) continue;
             if (p.Dot(e) > bestDepth) {

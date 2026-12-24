@@ -915,8 +915,8 @@ dw::Dimension ToolDimension(const DimensionTool& t, const dw::View& view, Vec2 c
 const char* ToolPrompt(const DimensionTool& t) {
     switch (t.kind) {
         case dw::DimensionKind::Linear:
-            return t.edges.empty() ? N_("Линейный размер: укажите ребро на виде (Esc — выйти)")
-                   : t.edges.size() == 1 ? N_("Второе ребро — размер между ними; щелчок мимо рёбер — длина этого ребра")
+            return t.edges.empty() ? N_("Линейный размер. Выберите ребро, его конец, центр или осевую (Esc — выйти)")
+                   : t.edges.size() == 1 ? N_("Выберите вторую опору. Для длины прямого ребра щёлкните в пустом месте")
                                          : N_("Щелчок — поставить размер. Выше или ниже — горизонтальный, сбоку — вертикальный");
         case dw::DimensionKind::Diameter:
             return t.edges.empty() ? N_("Диаметр: укажите окружность или дугу (Esc — выйти)") : N_("Щелчок — поставить размер");
@@ -1115,7 +1115,7 @@ void RegisterDrawingActions(AppContext& app) {
         return d && d->Sheet().kind == dw::SheetKind::Drawing;
     };
     a.Add({"drawing.dimLinear", N_("Линейный размер"), "sk-dimension", 0,
-           N_("Длина ребра или расстояние между двумя рёбрами вида; размер следует за моделью (ГОСТ 2.307)"), onSheet,
+           N_("Длина ребра или расстояние между точками, рёбрами, центрами и осевыми (ГОСТ 2.307)"), onSheet,
            [&app] { StartDimension(app, dw::DimensionKind::Linear); }, 0, N_("размер длина расстояние")});
     a.Add({"drawing.dimDiameter", N_("Диаметральный размер"), "sk-circle", 0, N_("Диаметр окружности или дуги вида — со знаком Ø"), onSheet,
            [&app] { StartDimension(app, dw::DimensionKind::Diameter); }, 0, N_("размер диаметр отверстие вал")});
@@ -1780,7 +1780,7 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     const std::size_t newer = sheet.views.size() - onSheet.size() + sheet.annotations.size() - dw::DimensionsOf(sheet).size() - dw::BalloonsOf(sheet).size();
     std::string note;
     if (tool.active && tool.rebind)
-        note = Trf("Перепривязка размера: укажите ребро {} из {} (Esc — отменить)", tool.edges.size() + 1, tool.Needs());
+        note = Trf("Перепривязка размера. Укажите опору {} из {} (Esc — отменить)", tool.edges.size() + 1, tool.Needs());
     else if (tool.active) note = Tr(ToolPrompt(tool));
     else if (pointer.active)
         note = pointer.picked ? Tr("Щелчок — место полки с номером (Esc — выйти)") : Tr("Позиция: щелчок по детали на виде сборки (Esc — выйти)");

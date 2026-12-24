@@ -259,7 +259,13 @@ Json LinearEnd(const View& view, const ModelEdge& edge, const Json& ref, Vec2 sh
     return LinearReference(ref, Json::array({u.x, u.y, u.z}));
 }
 
-void PrepareLinearLength(const View&, Dimension&, const ModelEdge&) {}
+void PrepareLinearLength(const View& view, Dimension& dim, const ModelEdge& edge) {
+    if (dim.edges.size() != 1 || edge.kind != ModelEdge::Kind::Line) return;
+    const Json& ref = dim.edges.front();
+    if (!ref.contains("linearPoint") || !SupportOf(view, edge, ref)) return;
+    const Json raw = *LinearEdge(ref);
+    dim.edges.front() = raw;
+}
 
 std::optional<LinearSupport> SupportOf(const View& view, const ModelEdge& edge, const Json& ref) {
     const auto on = [&](Vec3 p) { return SheetPointOf(view, p); };
@@ -382,11 +388,24 @@ std::optional<Measure> MeasureOf(const View& view, const Dimension& dim, const s
         const auto a = SupportOf(view, e1, dim.edges[0]);
         const auto b = SupportOf(view, *edges[1], dim.edges[1]);
         if (!a || !b || std::abs(a->direction.Cross(b->direction)) > 1e-6) return fail("Ребро размера пропало из модели");
-        // Project a point onto the other support, or take the common normal of two parallel lines.
+        // Intersect along the requested measurement direction. With no
+        // horizontal/vertical lock the common normal gives the distance.
+        const auto foot = [&](Vec2 p, LinearSupport line) {
+            const Vec2 u = line.direction, d = p - line.point;
+            if (dim.axis == DimensionAxis::Horizontal) {
+                if (std::abs(u.y) < 1e-9) return p;
+                return line.point + u * (d.y / u.y);
+            }
+            if (dim.axis == DimensionAxis::Vertical) {
+                if (std::abs(u.x) < 1e-9) return p;
+                return line.point + u * (d.x / u.x);
+            }
+            return line.point + u * d.Dot(u);
+        };
         m.p1 = a->point;
         m.p2 = b->point;
-        if (b->direction.Length() > 0) m.p2 = m.p2 + b->direction * (m.p1 - m.p2).Dot(b->direction);
-        else if (a->direction.Length() > 0) m.p1 = m.p1 + a->direction * (m.p2 - m.p1).Dot(a->direction);
+        if (b->direction.Length() > 0) m.p2 = foot(m.p1, *b);
+        else if (a->direction.Length() > 0) m.p1 = foot(m.p2, *a);
     } else if (edges.size() == 1) {
         if (e1.kind == ModelEdge::Kind::Circle) {
             if (std::abs(e1.axis.Normalized().Dot(eye)) > 0.99) return fail("Окружность видна целиком: поставьте диаметр");

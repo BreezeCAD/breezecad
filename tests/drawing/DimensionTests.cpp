@@ -373,6 +373,15 @@ TEST_CASE("a linear centre or axis reference follows the cylinder, not a rim end
     m = MeasureOf(v, d, {hole, Line({0, 0, 10}, {40, 0, 10})});
     REQUIRE(m);
     CHECK(m->value == doctest::Approx(15));
+    // A directed measurement intersects an oblique line along the chosen
+    // direction. The component of its shortest normal would only be 8.5.
+    const auto oblique = Line({0, 0, 0}, {40, 0, 40});
+    for (const auto axis : {DimensionAxis::Horizontal, DimensionAxis::Vertical}) {
+        d.axis = axis;
+        m = MeasureOf(v, d, {hole, oblique});
+        REQUIRE(m);
+        CHECK(m->value == doctest::Approx(17));
+    }
     d.axis = DimensionAxis::Aligned;
     d.edges[0] = Ref({});
     m = MeasureOf(v, d, {Line({0, 0, 0}, {40, 0, 0}), Line({0, 0, 30}, {40, 0, 30})});

@@ -57,6 +57,10 @@ fi
 # the actual window after a native X11 hover. A test environment without the
 # expected renderer or the existing tooltip cannot establish the regression.
 python3 scripts/i18n/extract.py || exit 2
+if ! grep -Fq '"Программная отрисовка на процессоре": ""' translations/template.json; then
+    echo "::warning title=FPS tooltip setup::the interface string was not extracted"
+    exit 2
+fi
 if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
     sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng || exit 2
 fi

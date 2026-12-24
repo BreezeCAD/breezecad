@@ -95,7 +95,7 @@ changed_from_stock = sum(difference(stock[4*i:4*i+3], studio[4*i:4*i+3]) >= 12 f
 wall = project(0, 20)
 wall_deltas = [difference(a, b) for a, b in zip(region("stock-front-dark", *wall), region("studio-front-dark", *wall))]
 if changed_from_stock < 0.08 * len(section) or statistics.median(wall_deltas) < 12:
-    raise AssertionError(f"studio glass did not change the stock shader: {changed_from_stock}/{len(section)}, wall {wall_deltas}")
+    raise AssertionError(f"studio lighting did not change the stock glass pixels: {changed_from_stock}/{len(section)}, wall {wall_deltas}")
 rows["stock_control"] = {"changed_model_pixels": changed_from_stock, "mask_pixels": len(section)}
 
 stock_iso, studio_iso = images["stock-iso-dark"], images["studio-iso-dark"]

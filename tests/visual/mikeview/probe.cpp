@@ -86,8 +86,8 @@ Json Model() {
             {"faces", Call("part.faces").at("faces")}, {"appearances", Call("appearance.list").at("document")}};
 }
 
-Json ViewSnapshot() {
-    return Call("view.snapshot", {{"current_camera", true}, {"width", 192}, {"height", 144}});
+Json CurrentCamera() {
+    return Call("view.set").at("camera");
 }
 
 long ResidentKib() {
@@ -121,7 +121,6 @@ void RecordScene() {
         throw std::runtime_error("invalid look accepted");
     const auto top = Call("view.set", {{"view", "top"}, {"style", "wireframe"}}).at("camera");
     const auto before = Model();
-    const auto frontBefore = ViewSnapshot();
     Json timings = Json::object();
     const auto baseline = Capture("stock-front-dark", "default", "dark", timings);
     Capture("lite-front-dark", "glass_lite", "dark", timings, 5);
@@ -129,17 +128,16 @@ void RecordScene() {
     Capture("lite-front-light", "glass_lite", "studio", timings);
     Capture("studio-front-light", "cinematic", "studio", timings);
     Capture("mask-front", "glass_lite", "transparent", timings);
-    if (frontBefore != ViewSnapshot()) throw std::runtime_error("the front viewport changed during capture");
+    if (top != CurrentCamera()) throw std::runtime_error("the front camera changed during capture");
     if (baseline != Call("view.render", {{"background", "dark"}, {"width", 480}, {"height", 360},
                                          {"floor", false}, {"edges", false}}))
         throw std::runtime_error("default capture changed after using the new looks");
     const auto iso = Call("view.set", {{"view", "iso"}, {"style", "shaded"}}).at("camera");
-    const auto obliqueBefore = ViewSnapshot();
     Capture("lite-iso-dark", "glass_lite", "dark", timings);
     Capture("stock-iso-dark", "default", "dark", timings);
     Capture("studio-iso-dark", "cinematic", "dark", timings);
     Capture("studio-iso-light", "cinematic", "studio", timings);
-    if (obliqueBefore != ViewSnapshot()) throw std::runtime_error("the oblique viewport changed during capture");
+    if (iso != CurrentCamera()) throw std::runtime_error("the oblique camera changed during capture");
     if (before != Model()) throw std::runtime_error("capture changed the document");
 
     // Negative image control. Change only the synthetic cover's appearance

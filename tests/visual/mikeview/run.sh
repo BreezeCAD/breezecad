@@ -41,6 +41,7 @@ for ((i = 0; i < 180; ++i)); do
 done
 if [[ -s "$proof/failed.json" ]]; then
   cat "$proof/failed.json"
+  tail -n 40 "$proof/app.log"
   exit 1
 fi
 if [[ ! -s "$installed" || ! -s "$proof/passed.json" ]]; then

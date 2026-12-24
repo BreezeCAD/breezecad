@@ -176,6 +176,10 @@ exit "$failed"
 BASH
 done
 
+# Run the capture probe independently of the assembly scenarios.
+mikeview_status=0
+bash tests/visual/mikeview/run.sh "$program" legacy || mikeview_status=$?
+
 # Assembly-joint acceptance on the same packaged executable and scripting queue.
 bench_dir=$(mktemp -d)
 trap 'rm -rf -- "$bench_dir"' EXIT
@@ -184,3 +188,4 @@ for attempt in 1 2 3; do
     BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
         env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
 done
+exit "$mikeview_status"

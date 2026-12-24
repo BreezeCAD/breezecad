@@ -2,10 +2,16 @@
 #include "document/BzcFile.h"
 #include "document/HoleFeature.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
+#include "kernel/occt/ModelImpl.h"
 
+#include <BRepCheck_Analyzer.hxx>
 #include <nlohmann/json.hpp>
 
 #include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -318,6 +324,54 @@ TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") 
     doc::HoleFeature back;
     REQUIRE(back.LoadFields(j));
     CHECK(back.sketch == sk.id);
+}
+
+TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#27)") {
+    Plate p;
+    auto& hole = p.AddHole(HoleType::Simple, false);
+    hole.depth.expression = "10";
+    kernel::Model model;
+    const auto drill = [&](double x) {
+        hole.centres = {{0, 0}, {x, 0}};
+        p.d.MarkChanged(2);
+        model.Rebuild(p.d);
+        INFO(hole.status.message);
+        CHECK(hole.Dependencies().empty());   // part.tree omits uses for manual centres
+        REQUIRE(hole.centres.size() == 2);
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+    };
+
+    // The plate ends at x = 60. An R5 drill at x = 70 cannot reach it.
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK_FALSE(hole.status.message.empty());
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+    CHECK(kernel::DescribeTopology(model).faces.size() == 6);
+
+    // Its axis can be outside while the cutter still takes a circular segment.
+    drill(63);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    const double segment = 25 * std::acos(3.0 / 5) - 3 * 4;
+    CHECK(Cut(model) == doctest::Approx(10 * (25 * kPi + segment)).epsilon(1e-7));
+
+    drill(30);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(2 * 250 * kPi).epsilon(1e-8));
+    const auto result = kernel::DescribeTopology(model);
+    CHECK(std::ranges::count(result.faces, doc::SurfaceKind::Cylinder, &kernel::FaceInfo::kind) == 2);
+    for (double x : {0.0, 30.0}) {
+        const auto wall = std::ranges::find_if(result.faces, [=](const auto& f) {
+            return f.kind == doc::SurfaceKind::Cylinder && f.axis && std::abs(f.axis->axisPoint.x - x) < 1e-7;
+        });
+        REQUIRE(wall != result.faces.end());
+        CHECK(wall->axis->radius == doctest::Approx(5));
+        CHECK(wall->boxMin.z == doctest::Approx(20).epsilon(1e-7));
+        CHECK(wall->boxMax.z == doctest::Approx(30).epsilon(1e-7));
+    }
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
 }
 
 TEST_SUITE_END();

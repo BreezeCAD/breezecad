@@ -14,6 +14,7 @@
 #include <gp_Ax2.hxx>
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace bz::kernel::occt {
@@ -61,8 +62,14 @@ Status CheckSizes(const doc::HoleFeature& f) {
     // the bottom and the bottom came out wrong (#26).
     if (!f.throughAll && f.type == doc::HoleType::Counterbore && f.headDepth.value >= f.depth.value)
         return Error{"Цековка глубже отверстия: увеличьте глубину отверстия или уменьшите цековку"};
-    if (!f.throughAll && f.type == doc::HoleType::Countersink && (f.sinkDiameter.value - f.diameter.value) / 2 >= f.depth.value)
-        return Error{"Зенковка глубже отверстия: увеличьте глубину отверстия или уменьшите зенковку"};
+    if (!f.throughAll && f.type == doc::HoleType::Countersink) {
+        const double coneDepth = (f.sinkDiameter.value - f.diameter.value) / 2;
+        // Decimal inputs can round in opposite directions. Bound the subtraction
+        // error at the scale of the diameters, even for a shallow countersink.
+        const double roundoff = std::numeric_limits<double>::epsilon() * f.sinkDiameter.value;
+        if (f.depth.value - coneDepth <= roundoff)
+            return Error{"Зенковка глубже отверстия: увеличьте глубину отверстия или уменьшите зенковку"};
+    }
     return Status::Ok();
 }
 

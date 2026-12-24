@@ -296,17 +296,23 @@ TEST_CASE("a decimal countersink must leave cylindrical depth before the blind b
 
     // The 90 degree countersink from radius 8.1 to 5 ends exactly 3.1 mm below the top.
     for (const char* depth : {"3.09", "3.1"}) {
-        CAPTURE(depth);
         rebuild(depth);
+        CAPTURE(hole.depth.expression);
         CHECK(hole.status.state == FeatureState::Error);
+        CHECK(hole.status.message.find("Зенковка") != std::string::npos);
         CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
         CHECK(kernel::DescribeTopology(model).faces.size() == 6);
     }
 
+    constexpr double coneVolumeInPi = 3.1 / 3 * (65.61 + 40.5 + 25);
+    rebuild("3.1001");   // a real 0.0001 mm land is not roundoff
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 0.0025)).epsilon(1e-7));
+
     rebuild("3.2");
     REQUIRE(hole.status.state == FeatureState::Ok);
     // Frustum plus a 0.1 mm long cylinder.
-    CHECK(Cut(model) == doctest::Approx(kPi * (3.1 / 3 * (65.61 + 40.5 + 25) + 2.5)).epsilon(1e-7));
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 2.5)).epsilon(1e-7));
     const auto t = kernel::DescribeTopology(model);
     const auto cone = std::ranges::find(t.faces, doc::SurfaceKind::Cone, &kernel::FaceInfo::kind);
     REQUIRE(cone != t.faces.end());
@@ -328,6 +334,11 @@ TEST_CASE("a decimal countersink must leave cylindrical depth before the blind b
     rebuild("3.1");
     CHECK(hole.status.state == FeatureState::Error);
     CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    hole.throughAll = true;   // the blind depth no longer constrains the hole
+    rebuild("3.1");
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 26.9 * 25)).epsilon(1e-7));
 }
 
 TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") {

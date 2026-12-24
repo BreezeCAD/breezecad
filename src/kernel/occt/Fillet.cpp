@@ -78,6 +78,11 @@ EdgeShape ShapeOf(const TopoDS_Edge& edge, const TopTools_IndexedDataMapOfShapeL
     return out;
 }
 
+void AppendLocation(std::string& where, Vec3 point) {
+    if (!where.empty()) where += ", ";
+    where += std::format("({:.2f}; {:.2f}; {:.2f})", point.x, point.y, point.z);
+}
+
 /// Runs a fillet-like builder and checks the result.
 ///
 /// OCCT builds a fillet or chamfer that stops where its edge stops (at a
@@ -90,7 +95,7 @@ EdgeShape ShapeOf(const TopoDS_Edge& edge, const TopTools_IndexedDataMapOfShapeL
 /// millimetre of each edge (concave edges gain it, convex lose).
 template <class Builder, class AddEdge, class Section>
 Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double size, AddEdge add, Section section,
-                             const char* what, const char* tooBig) {
+                             const char* what, const char* tooBig, std::string* warning) {
     if (edges.empty()) return Error{std::format("Выберите рёбра для операции «{}»", what)};
     if (size <= 1e-6) return Error{"Размер должен быть больше нуля"};
     TopTools_IndexedDataMapOfShapeListOfShape faces;
@@ -108,7 +113,21 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
         }
     try {
         Builder builder(body);
-        for (const TopoDS_Edge& e : edges) add(builder, e, faces);
+        std::size_t missed = 0;
+        std::string where;
+        for (const TopoDS_Edge& e : edges) {
+            add(builder, e, faces);
+            if (!warning || edges.size() == 1) continue;
+            // A seam can be silently skipped while the other contours build.
+            // Query contour membership only for seams, not for every selected edge.
+            const auto* sides = faces.Seek(e);
+            if (!sides || sides->IsEmpty() || !sides->First().IsSame(sides->Last())) continue;
+            if (!BRep_Tool::IsClosed(e, TopoDS::Face(sides->First())) || builder.Contour(e) != 0) continue;
+            const BRepAdaptor_Curve c(e);
+            const gp_Pnt p = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
+            AppendLocation(where, {p.X(), p.Y(), p.Z()});
+            ++missed;
+        }
         // Leave the builder in this frame so it can be released after a fault.
         // A failed trial then reaches the same fallbacks as a normal refusal.
         std::string fault;
@@ -143,8 +162,15 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
             }
             return Error{tooBig};
         }
+        // A rejected result must not pass its warning on to a later attempt.
+        const auto accepted = [&](const TopoDS_Shape& shape) -> Expected<TopoDS_Shape> {
+            if (warning && missed)
+                *warning = std::format("Операция «{}» выполнена частично. Обработано рёбер: {} из {}. Пропущены швы у {}",
+                                       what, edges.size() - missed, edges.size(), where);
+            return shape;
+        };
         TopoDS_Shape result = builder.Shape();
-        if (BRepCheck_Analyzer(result).IsValid()) return result;
+        if (BRepCheck_Analyzer(result).IsValid()) return accepted(result);
 
         // The edges the operation went along: those chosen and those it
         // carried on to over smooth joints.
@@ -168,7 +194,7 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
         }
         log::Info("{}: OCCT left the result open at an edge's end; healed (volume change {:.4f} mm3, expected {:.4f})", what, gained,
                   expected);
-        return healed;
+        return accepted(healed);
     } catch (const Standard_Failure& failure) {
         // OCCT gave up inside, typically where the chosen edge stops against
         // another face: the whole outline of the pocket often builds when
@@ -215,16 +241,20 @@ TopoDS_Face ReferenceFace(const TopoDS_Edge& edge, const TopTools_IndexedDataMap
 
 namespace {
 
-Expected<TopoDS_Shape> FilletOnce(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius) {
+std::string PartialFilletWarning(std::size_t total, std::size_t missed, const std::string& where) {
+    return std::format("Сопряжение построено на {} рёбрах из {}: не строятся рёбра у {} — уменьшите радиус или уберите их из выбора",
+                       total - missed, total, where);
+}
+
+Expected<TopoDS_Shape> FilletOnce(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius,
+                                  std::string* warning = nullptr) {
     return Build<BRepFilletAPI_MakeFillet>(
         body, edges, radius, [radius](BRepFilletAPI_MakeFillet& b, const TopoDS_Edge& e, const auto&) { b.Add(radius, e); },
         [radius](const TopoDS_Edge&, const EdgeShape& s) {
             return radius * radius * (1.0 / std::tan(s.opening / 2) - (kPi - s.opening) / 2);
         },
-        "Сопряжение", "Не удалось построить сопряжение: радиус слишком большой для этих рёбер?");
+        "Сопряжение", "Не удалось построить сопряжение: радиус слишком большой для этих рёбер?", warning);
 }
-
-std::string Where(const doc::EdgeReference& e) { return std::format("({:.2f}; {:.2f}; {:.2f})", e.middle.x, e.middle.y, e.middle.z); }
 
 } // namespace
 
@@ -232,7 +262,7 @@ Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<To
     // The fallbacks below rebuild the fillet several times: only while that
     // stays cheap (a rebuild runs on every change further up the tree).
     const auto started = std::chrono::steady_clock::now();
-    Expected<TopoDS_Shape> all = FilletOnce(body, edges, radius);
+    Expected<TopoDS_Shape> all = FilletOnce(body, edges, radius, warning);
     const double once = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     if (all || edges.size() < 2) {
         if (!all && edges.size() == 1 && once * 7 < 1.0) {
@@ -278,27 +308,27 @@ Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<To
     if (pending.size() == edges.size()) return all;   // none on its own either: the first message says why
     if (!pending.empty()) {
         std::string where;
-        for (const std::size_t i : pending) where += (where.empty() ? "" : ", ") + Where(refs[i]);
+        for (const std::size_t i : pending) AppendLocation(where, refs[i].middle);
         log::Warn("Сопряжение: {} of {} edges built one by one, not built at {}", edges.size() - pending.size(), edges.size(), where);
-        if (warning)
-            *warning = std::format("Сопряжение построено на {} рёбрах из {}: не строятся рёбра у {} — уменьшите радиус или уберите их из выбора",
-                                   edges.size() - pending.size(), edges.size(), where);
+        if (warning) *warning = PartialFilletWarning(edges.size(), pending.size(), where);
     } else {
         log::Info("Сопряжение: built edge by edge ({} edges) where all at once failed", edges.size());
     }
     return shape;
 }
 
-Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance) {
+Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance,
+                                   std::string* warning) {
     return Build<BRepFilletAPI_MakeChamfer>(
         body, edges, distance, [distance](BRepFilletAPI_MakeChamfer& b, const TopoDS_Edge& e, const auto&) { b.Add(distance, e); },
         [distance](const TopoDS_Edge&, const EdgeShape& s) { return distance * distance * std::sin(s.opening) / 2; }, "Фаска",
-        "Не удалось построить фаску: расстояние слишком большое для этих рёбер?");
+        "Не удалось построить фаску: расстояние слишком большое для этих рёбер?", warning);
 }
 
-Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const ChamferSize& size) {
+Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const ChamferSize& size,
+                                   std::string* warning) {
     using doc::ChamferMode;
-    if (size.mode == ChamferMode::EqualDistance) return MakeChamfer(body, edges, size.distance);
+    if (size.mode == ChamferMode::EqualDistance) return MakeChamfer(body, edges, size.distance, warning);
     if (size.mode == ChamferMode::TwoDistances && size.distance2 <= 1e-6) return Error{"Размер должен быть больше нуля"};
     if (size.mode == ChamferMode::DistanceAngle && (size.angle <= 1e-6 || size.angle >= kPi / 2 - 1e-6))
         return Error{"Угол фаски должен быть больше 0° и меньше 90°"};
@@ -321,7 +351,7 @@ Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<T
                 other = size.distance * std::sin(size.angle) / std::max(1e-6, std::sin(kPi - s.opening - size.angle));
             return size.distance * other * std::sin(s.opening) / 2;
         },
-        "Фаска", "Не удалось построить фаску: размер слишком большой для этих рёбер?");
+        "Фаска", "Не удалось построить фаску: размер слишком большой для этих рёбер?", warning);
 }
 
 } // namespace bz::kernel::occt

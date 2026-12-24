@@ -2,10 +2,16 @@
 #include "document/BzcFile.h"
 #include "document/HoleFeature.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
+#include "kernel/occt/ModelImpl.h"
 
+#include <BRepCheck_Analyzer.hxx>
 #include <nlohmann/json.hpp>
 
 #include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -275,6 +281,66 @@ TEST_CASE("a blind hole shallower than its counterbore or countersink is refused
     CHECK(hole.status.state == FeatureState::Ok);
 }
 
+TEST_CASE("a decimal countersink must leave cylindrical depth before the blind bottom (#26)") {
+    Plate p;
+    auto& hole = p.AddHole(HoleType::Countersink, false);
+    hole.sinkDiameter.expression = "16.2";
+    kernel::Model model;
+    const auto rebuild = [&](const char* depth) {
+        hole.depth.expression = depth;
+        p.d.MarkChanged(2);
+        model.Rebuild(p.d);
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+    };
+
+    // The 90 degree countersink from radius 8.1 to 5 ends exactly 3.1 mm below the top.
+    for (const char* depth : {"3.09", "3.1"}) {
+        rebuild(depth);
+        CAPTURE(hole.depth.expression);
+        CHECK(hole.status.state == FeatureState::Error);
+        CHECK(hole.status.message.find("Зенковка") != std::string::npos);
+        CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+        CHECK(kernel::DescribeTopology(model).faces.size() == 6);
+    }
+
+    constexpr double coneVolumeInPi = 3.1 / 3 * (65.61 + 40.5 + 25);
+    rebuild("3.1001");   // a real 0.0001 mm land is not roundoff
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 0.0025)).epsilon(1e-7));
+
+    rebuild("3.2");
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    // Frustum plus a 0.1 mm long cylinder.
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 2.5)).epsilon(1e-7));
+    const auto t = kernel::DescribeTopology(model);
+    const auto cone = std::ranges::find(t.faces, doc::SurfaceKind::Cone, &kernel::FaceInfo::kind);
+    REQUIRE(cone != t.faces.end());
+    CHECK(cone->boxMax.z == doctest::Approx(30).epsilon(1e-7));
+    CHECK(cone->boxMin.z == doctest::Approx(26.9).epsilon(1e-7));
+    CHECK(cone->boxMax.x - cone->boxMin.x == doctest::Approx(16.2).epsilon(1e-7));
+    const auto wall = std::ranges::find(t.faces, doc::SurfaceKind::Cylinder, &kernel::FaceInfo::kind);
+    REQUIRE(wall != t.faces.end());
+    REQUIRE(wall->axis);
+    CHECK(wall->axis->radius == doctest::Approx(5).epsilon(1e-8));
+    CHECK(wall->boxMax.z == doctest::Approx(26.9).epsilon(1e-7));
+    CHECK(wall->boxMin.z == doctest::Approx(26.8).epsilon(1e-7));
+    const auto bottom = std::ranges::find_if(t.faces, [](const auto& face) {
+        return face.kind == doc::SurfaceKind::Plane && face.normal.z > 0.999 && std::abs(face.point.z - 26.8) < 1e-6;
+    });
+    REQUIRE(bottom != t.faces.end());
+    CHECK(bottom->area == doctest::Approx(25 * kPi).epsilon(1e-8));
+
+    rebuild("3.1");
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    hole.throughAll = true;   // the blind depth no longer constrains the hole
+    rebuild("3.1");
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(kPi * (coneVolumeInPi + 26.9 * 25)).epsilon(1e-7));
+}
+
 TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") {
     Plate p;
     // A sketch on the plate's top face plane (z = 30) with two circles and a construction one.
@@ -318,6 +384,71 @@ TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") 
     doc::HoleFeature back;
     REQUIRE(back.LoadFields(j));
     CHECK(back.sketch == sk.id);
+}
+
+TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#27)") {
+    Plate p;
+    auto& hole = p.AddHole(HoleType::Simple, false);
+    hole.depth.expression = "10";
+    kernel::Model model;
+    const auto drill = [&](double x) {
+        hole.centres = {{0, 0}, {x, 0}};
+        p.d.MarkChanged(2);
+        model.Rebuild(p.d);
+        INFO(hole.status.message);
+        CHECK(hole.Dependencies().empty());   // part.tree omits uses for manual centres
+        REQUIRE(hole.centres.size() == 2);
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+    };
+
+    // The plate ends at x = 60. An R5 drill at x = 70 cannot reach it.
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(hole.status.message == "Под отверстием нет материала");
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+    CHECK(kernel::DescribeTopology(model).faces.size() == 6);
+
+    // Its axis can be outside while the cutter still takes a circular segment.
+    drill(63);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    const double segment = 25 * std::acos(3.0 / 5) - 3 * 4;
+    CHECK(Cut(model) == doctest::Approx(10 * (25 * kPi + segment)).epsilon(1e-7));
+
+    drill(30);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(2 * 250 * kPi).epsilon(1e-8));
+    const auto result = kernel::DescribeTopology(model);
+    CHECK(std::ranges::count(result.faces, doc::SurfaceKind::Cylinder, &kernel::FaceInfo::kind) == 2);
+    for (double x : {0.0, 30.0}) {
+        const auto wall = std::ranges::find_if(result.faces, [=](const auto& f) {
+            return f.kind == doc::SurfaceKind::Cylinder && f.axis && std::abs(f.axis->axisPoint.x - x) < 1e-7;
+        });
+        REQUIRE(wall != result.faces.end());
+        CHECK(std::abs(wall->axis->axisPoint.y) < 1e-7);
+        CHECK(wall->axis->radius == doctest::Approx(5));
+        CHECK(wall->boxMin.z == doctest::Approx(20).epsilon(1e-7));
+        CHECK(wall->boxMax.z == doctest::Approx(30).epsilon(1e-7));
+    }
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    hole.throughAll = true;
+    drill(30);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(2 * 750 * kPi).epsilon(1e-8));
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    // Only the R8 counterbore reaches the plate, the R5 shank misses it.
+    hole.throughAll = false;
+    hole.type = HoleType::Counterbore;
+    drill(66);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    const double headSegment = 64 * std::acos(6.0 / 8) - 6 * std::sqrt(28.0);
+    CHECK(Cut(model) == doctest::Approx(5 * (89 * kPi + headSegment)).epsilon(1e-7));
 }
 
 TEST_SUITE_END();

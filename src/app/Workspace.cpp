@@ -236,6 +236,7 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
     // A part edited in an assembly is saved with it (into its copy beside it).
     if (session.host) return Save(*session.host, saveAs, notes, settings);
     std::filesystem::path target = session.path;
+    std::filesystem::path selected;
     if (target.empty() || saveAs) {
         if (const std::string problem = platform::FileDialogProblem(); !problem.empty()) {
             notes.Error(problem);
@@ -245,12 +246,12 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
         const std::string ext = type ? type->extension : std::string(".bzc");
         const std::string name = session.assembly ? Tr("Сборка BreezeCAD") : Tr("Деталь BreezeCAD");
         const auto chosen = platform::ShowSaveDialog(Tr("Сохранить документ"), SaveFolder(session, settings) / PathFromUtf8(session.Title() + ext),
-                                                     {{name, "*" + ext}}, ext);
+                                                     {{name, "*" + ext}}, ext, &selected);
         if (!chosen) return false;
         target = *chosen;
     }
     const bool asked = target != session.path;
-    const bool saved = SaveTo(session, target, notes, settings);
+    const bool saved = SaveTo(session, target, notes, settings, nullptr, selected);
     if (saved && asked) settings.lastSaveFolder = target.parent_path();
     return saved;
 }
@@ -276,7 +277,7 @@ bool Workspace::GatherParts(Session& session, const std::filesystem::path& from,
 }
 
 bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested, Notifications& notes, Settings& settings,
-                       std::string* error) {
+                       std::string* error, const std::filesystem::path& selected) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
     // Check without releasing any in-memory parts: a failed save must preserve undo.
@@ -312,6 +313,9 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         }
         return false;
     };
+    // Selecting a component like plate.bzc must fail before plate.bzc.bza can
+    // trigger a context rename and rewrite the assembly's linked parts.
+    if (!selected.empty() && selected != requested && isProtectedTarget(selected)) return false;
     if (isProtectedTarget(requested)) return false;
     // Android: a projects-folder document whose copy lies apart from the
     // others (made by 0.2.3.x) is saved beside them from now on.

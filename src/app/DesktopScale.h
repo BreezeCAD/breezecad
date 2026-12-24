@@ -5,7 +5,8 @@
 namespace bz::app {
 
 /// Interface scale in window coordinates, before rasterising fonts at framebuffer density.
-inline float DesktopScale(double setting, float contentScale, float framebufferScale, int width, int height) {
+inline float DesktopScale(double setting, float contentScale, float framebufferScale, int width, int height,
+                          int = 0, int = 0) {
     if (setting > 0) return static_cast<float>(setting);
     float scale = contentScale / framebufferScale;
     if (width > 0 && height > 0) {

@@ -827,6 +827,7 @@ void DrawModuleSettings(AppContext& app, float width) {
 
     if (ui::SecondaryButton(ui, "##module-install", Tr("Установить модуль…"), nullptr, {ui.S(190), ui.S(30)}, app.modules != nullptr))
         app.Later([&app] { InstallModule(app); });
+    if (ui::probeName) ui::probeName("module", "install");
     ui::ItemTooltip(ui, Tr("Файл .bzmod — или просто перетащите его в окно"));
     ImGui::SameLine(0, ui.S(16));
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ui.S(6));

@@ -230,4 +230,26 @@ TEST_CASE("read-only API: components, properties from the part, placed bodies") 
     CHECK(m.Shown().Bodies().size() == 2);
 }
 
+TEST_CASE("exporting a mesh does not change the component bounds read from the assembly") {
+    Fixture f;
+    kernel::AssemblyModel model;
+    model.Update(f.a, f.assemblyFile);
+    const auto before = model.ComponentBounds(f.pin);
+    REQUIRE(before);
+    const auto revision = model.Shown().Revision();
+
+    SUBCASE("STL") { REQUIRE(model.Shown().ExportStl(f.dir / "unit.stl")); }
+    SUBCASE("3MF") { REQUIRE(model.Shown().Export3mf(f.dir / "unit.3mf")); }
+
+    const auto after = model.ComponentBounds(f.pin);
+    REQUIRE(after);
+    CHECK(model.Shown().Revision() == revision);
+    CHECK(after->min.x == before->min.x);
+    CHECK(after->min.y == before->min.y);
+    CHECK(after->min.z == before->min.z);
+    CHECK(after->max.x == before->max.x);
+    CHECK(after->max.y == before->max.y);
+    CHECK(after->max.z == before->max.z);
+}
+
 TEST_SUITE_END();

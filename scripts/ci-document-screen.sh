@@ -179,6 +179,11 @@ done
 # Assembly-joint acceptance on the same packaged executable and scripting queue.
 bench_dir=$(mktemp -d)
 trap 'rm -rf -- "$bench_dir"' EXIT
+
+# Export native and imported geometry without mutating the displayed assembly.
+BZ_BIN="$program" timeout 180 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_mesh_readback' _ "$bench_dir/mesh"
+
 for attempt in 1 2 3; do
     echo "Assembly joint acceptance, run $attempt of 3"
     BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \

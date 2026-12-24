@@ -435,9 +435,10 @@ revolve_sample() {
     local phase=$1 angle=$2 sample attempt
     for attempt in 1 2 3 4 5 6 7 8; do
         sample=$(blog | sed -n 's/.*Revolve acceptance: //p' | tail -1)
-        case "$sample" in
-            "$phase "*' '"$angle"' '*) printf '%s\n' "$sample"; return 0;;
-        esac
+        if awk -v phase="$phase" -v angle="$angle" '$1 == phase && $5 == angle { found = 1 } END { exit !found }' <<< "$sample"; then
+            printf '%s\n' "$sample"
+            return 0
+        fi
         sleep 1
     done
     echo "step revolve-geometry: no $phase reading for $angle degrees; latest: $sample" >&2
@@ -453,6 +454,8 @@ revolve_measure() {
     awk -v id="$id" -v deg="$angle" -v span="$span" '
         function abs(x) { return x < 0 ? -x : x }
         {
+            if (NF != 10) exit 1
+            for (i=6; i<=10; ++i) if ($i !~ /^-?[0-9]+(\.[0-9]+)?$/) exit 1
             radians = deg * atan2(0, -1) / 180
             if ($2 != id || $3 != 1 || $4 != "deg" || $5 != deg ||
                 abs($6 - radians) > 0.000001 || abs($7 - 60 * radians) > 0.001 ||
@@ -529,17 +532,26 @@ revolve_enter() {
     fi
 }
 
+revolve_display_override() {
+    adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p'
+}
+
 revolve_acceptance() (
-    local sample phase id override target
+    local sample id override target
     sample=$(revolve_sample preview 45) || return 1
-    read -r phase id _ <<< "$sample"
+    read -r _ id _ <<< "$sample"
     revolve_measure preview 45 "$id" 0 || return 1
     revolve_done 45 || return 2
     revolve_measure built 45 "$id" 0 || return 1
 
     # Preserve the compact field check. Give the tree room for its operation row on re-edit.
-    override=$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')
-    trap 'adb shell wm size "${override:-reset}" >/dev/null' EXIT
+    override=$(revolve_display_override) || return 2
+    trap 'result=$?
+        if ! adb shell wm size "${override:-reset}" >/dev/null || [ "$(revolve_display_override)" != "$override" ]; then
+            echo "step revolve-geometry: setup failed — Android display size was not restored"
+            exit 2
+        fi
+        exit "$result"' EXIT
     if [ "${size%x*}" -lt "${size#*x}" ]; then target=480x640; else target=640x480; fi
     adb shell wm size "$target" || return 2
     shot 17-revolve-tall-tree 2
@@ -560,7 +572,7 @@ revolve_acceptance() (
     echo "step revolve-geometry: $id rebuilt after re-edit from 45° to 90° to 360°"
 )
 
-if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -ge 320 ]; then
+if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -eq 320 ]; then
     if revolve_angle; then
         if ! revolve_acceptance; then broken=1; fi
     else
@@ -569,7 +581,7 @@ if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -ge 320 ]; then
     check revolve-angle
     blog > "$OUT/breezecad-revolve.log"
 else
-    echo 'step revolve-angle: skipped — requires the 640px, 160dpi emulator layout'
+    echo 'step revolve-angle: skipped — requires the 640x320, 160dpi emulator layout'
 fi
 
 

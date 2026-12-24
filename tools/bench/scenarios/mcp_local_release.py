@@ -1,14 +1,17 @@
 """Install the official local MCP module through Settings on the CI display."""
+import base64
 import json
 import math
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
-from bench import check
+from bench import BenchError, check
 
 
 def chooser(b):
@@ -29,13 +32,26 @@ def select_package(b, path):
     b.click("module:install", window="##settings")
     window, = wait_for(lambda: chooser(b), "native module picker did not open")
     b._x("windowfocus", "--sync", window, check=True)
+    time.sleep(0.5)
     b._x("key", "--clearmodifiers", "ctrl+l", check=True)
-    b._x("type", "--clearmodifiers", str(path), check=True)
+    time.sleep(0.5)
+    b._x("key", "--clearmodifiers", "ctrl+a", check=True)
+    b._x("type", "--clearmodifiers", "--delay", "35", "--", str(path), check=True)
+    time.sleep(0.5)
     b._x("key", "--clearmodifiers", "Return", check=True)
-    time.sleep(0.6)
+    time.sleep(1.5)
     if window in chooser(b):
         b._x("key", "--clearmodifiers", "Return", check=True)
-    wait_for(lambda: not chooser(b), "native picker did not close after file selection")
+    try:
+        wait_for(lambda: not chooser(b), f"native picker did not accept {path.name}")
+    except BenchError:
+        snap = subprocess.run(["import", "-window", window, "-resize", "650x", "-colors", "64", "png:-"],
+                              env=dict(os.environ, DISPLAY=b.display), capture_output=True, timeout=5)
+        if snap.returncode == 0:
+            encoded = base64.b64encode(snap.stdout).decode("ascii")
+            for offset in range(0, len(encoded), 4000):
+                print("MCP picker PNG: " + encoded[offset:offset + 4000], flush=True)
+        raise
     b.settle()
 
 
@@ -90,19 +106,24 @@ def call(rpc, name, **args):
 
 def run(new):
     b = new(settings={"language": "ru", "uiScale": 1.0}, env={"XDG_CURRENT_DESKTOP": "GNOME"})
-    module = Path(os.environ["BZ_MCP_TEST_PACKAGE"])
+    source = Path(os.environ["BZ_MCP_TEST_PACKAGE"])
+    documents = b.home / "Documents"
+    documents.mkdir(exist_ok=True)
+    module = documents / source.name
+    shutil.copyfile(source, module)
     endpoint = b.home / ".config" / "breezecad" / "mcp" / "connection.json"
     check(not endpoint.exists(), "MCP ran before any explicit installation")
     b.click("shell:main-menu")
     b.click("shell:settings")
     b.click("seg:settings-tab|Модули", window="##settings")
-    bad = b.work / "invalid.bzmod"
+    bad = documents / "invalid.bzmod"
     bad.write_text("not a module archive", encoding="utf-8")
     select_package(b, bad)
     notes = b.state()["notes"]
     check(any(note["kind"] == "error" and "не ZIP" in note["text"] for note in notes),
           "the invalid archive did not produce the expected UI refusal")
     check(not endpoint.exists(), "a rejected archive activated MCP")
+    print("MCP UI: native picker selected the invalid archive and the application refused it", flush=True)
     select_package(b, module)
     notes = b.state()["notes"]
     check(any(note["kind"] == "success" and "установлен и работает" in note["text"] for note in notes),

@@ -1928,6 +1928,9 @@ void Viewport::Impl::EndPhoto() {
     std::unique_ptr<PhotoJob> job = std::move(photo);
     if (!job->fbo.IsNull()) job->view->View()->FBORelease(job->fbo);
     job->view->Remove();
+    // Removing the photo view can leave OCCT's shared shader manager
+    // without a context. Redisplay below must use the surviving window.
+    if (const Handle(OpenGl_Context) gl = GlContext(); !gl.IsNull()) gl->MakeCurrent();
     if (job->style != style) {
         style = job->style;
         ApplyStyleAll();

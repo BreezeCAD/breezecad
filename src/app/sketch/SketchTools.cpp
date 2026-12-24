@@ -1590,9 +1590,12 @@ void SketchEditor::HandleConstraint(AppContext& app, Session& session, const Ske
     const bool center = myTool == SketchTool::Symmetric && myPicks.size() == 2 && origin && myHover.id == origin->id;
     if (myHover.axis != SketchAxis::None || center) {
         auto before = f->Clone();
-        if (ConstrainToGrid(f->sketch, session.doc.Ids(), myPicks, myHover)) {
+        bool redundant = false;
+        if (ConstrainToGrid(f->sketch, session.doc.Ids(), myPicks, myHover, &redundant)) {
             session.doc.MarkChanged(static_cast<std::size_t>(session.doc.IndexOf(f->id)));
             session.CommitInPlaceEdit(std::move(before), Tr(InfoOf(myTool).label));
+        } else if (redundant) {
+            app.notes.Info(Tr("Это ограничение уже следует из других — оно не нужно"));
         } else {
             app.notes.Error(Tr("Ограничение противоречит существующим"));
         }

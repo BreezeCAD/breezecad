@@ -100,7 +100,7 @@ constexpr std::array<SketchToolInfo, 34> kTools{{
     {SketchTool::PatternCircular, N_("Круговой"), "sk-pattern-circular", N_("Выберите элементы, щёлкните центр и задайте число копий")},
     {SketchTool::Mirror, N_("Зеркало"), "sk-mirror", N_("Выберите элементы, затем «Линия зеркала» и щёлкните линию")},
     {SketchTool::Dimension, N_("Размер"), "sk-dimension", N_("Выберите отрезок, окружность или две точки")},
-    {SketchTool::Coincident, N_("Совпадение"), "c-coincident", N_("Выберите две точки или точку и кривую")},
+    {SketchTool::Coincident, N_("Совпадение"), "c-coincident", N_("Выберите точку, затем другую точку, кривую или ось X или Y")},
     {SketchTool::Horizontal, N_("Горизонтальность"), "c-horizontal", N_("Выберите отрезок или две точки")},
     {SketchTool::Vertical, N_("Вертикальность"), "c-vertical", N_("Выберите отрезок или две точки")},
     {SketchTool::Parallel, N_("Параллельность"), "c-parallel", N_("Выберите два отрезка")},
@@ -111,7 +111,7 @@ constexpr std::array<SketchToolInfo, 34> kTools{{
     {SketchTool::Fix, N_("Фиксация"), "c-fix", N_("Выберите точку, которую нужно закрепить")},
     {SketchTool::Midpoint, N_("Середина"), "c-midpoint", N_("Выберите точку и отрезок")},
     {SketchTool::Concentric, N_("Концентричность"), "c-concentric", N_("Выберите две окружности или дуги")},
-    {SketchTool::Symmetric, N_("Симметрия"), "c-symmetric", N_("Выберите две точки или два отрезка, затем линию симметрии")},
+    {SketchTool::Symmetric, N_("Симметрия"), "c-symmetric", N_("Выберите две точки или два отрезка, затем прямую, ось X или Y либо начало координат")},
 }};
 
 /// Sketch geometry plus dimension labels, in sketch coordinates.

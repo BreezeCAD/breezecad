@@ -33,7 +33,8 @@ SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse
 
 /// One point on X/Y or two points/lines symmetric about X/Y or the origin.
 /// The sketch and its ids change together, only if the resulting system solves.
-bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target);
+bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target,
+                     bool* redundant = nullptr);
 
 enum class SnapKind : unsigned char { None, Point, Midpoint, Curve, Grid, Intersection };
 

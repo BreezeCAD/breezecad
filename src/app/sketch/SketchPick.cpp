@@ -171,7 +171,9 @@ SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse
     return best;
 }
 
-bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target) {
+bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target,
+                     bool* redundant) {
+    if (redundant) *redundant = false;
     using sketch::ConstraintType;
     const bool center = target.axis == SketchAxis::None;
     if (center && (!sk.Origin() || target.id != sk.Origin()->id)) return false;
@@ -179,46 +181,61 @@ bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<Obj
     IdGenerator next = ids;
     const ObjectId origin = trial.EnsureOrigin(next);
     const bool x = target.axis == SketchAxis::X;
-    const auto apply = [&](ConstraintType type, ObjectId a, ObjectId b, ObjectId axis = {}) {
+    bool changed = false;
+    const auto apply = [&](ConstraintType type, ObjectId a, ObjectId b) {
         sketch::Constraint c;
         c.type = type;
-        c.refs = {a, b, axis};
-        if (sketch::IsRedundant(trial, c)) return false;
+        c.refs = {a, b, {}};
+        if (sketch::IsRedundant(trial, c)) {
+            // A shared vertex may already lie on the axis. A fixed vertex
+            // away from it, however, makes the whole operation impossible.
+            const Vec2 d = trial.PositionOf(a) - trial.PositionOf(b);
+            if (type == ConstraintType::Horizontal) return std::abs(d.y) < 1e-7;
+            if (type == ConstraintType::Vertical) return std::abs(d.x) < 1e-7;
+            return d.Length() < 1e-7;
+        }
         trial.AddConstraint(next, c);
+        changed = true;
         return true;
     };
-    if (picks.size() == 1 && !center && sk.FindPoint(picks[0])) {
-        if (!apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, picks[0], origin)) return false;
-    } else if (picks.size() == 2 && picks[0] != picks[1]) {
-        // Use the ordinary sketch relations. Axis symmetry needs a line;
-        // share a fixed construction segment from the origin between pairs.
-        ObjectId axis;
-        if (!center) {
-            const Vec2 end = x ? Vec2{1, 0} : Vec2{0, 1};
-            for (const auto& line : trial.lines) {
-                if (!line.construction || line.start != origin || line.projected) continue;
-                for (const auto& c : trial.constraints)
-                    if (c.type == ConstraintType::Fix && c.refs[0] == line.end && c.fixedAt == end) axis = line.id;
-                if (axis) break;
+    const auto onTarget = [&](ObjectId p) {
+        if (p == origin) return true;
+        if (center) return apply(ConstraintType::Coincident, p, origin);
+        return apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, p, origin);
+    };
+    const auto pair = [&](ObjectId a, ObjectId b) {
+        if (a == b) return onTarget(a);
+        if (a == origin || b == origin) return false;
+        // The perpendicular bisector of the segment must be the chosen
+        // coordinate axis. No arbitrary fixed point on the grid is needed.
+        if (!center && !apply(x ? ConstraintType::Vertical : ConstraintType::Horizontal, a, b)) return false;
+        ObjectId line;
+        for (const auto& l : trial.lines)
+            if ((l.start == a && l.end == b) || (l.start == b && l.end == a)) {
+                line = l.id;
+                break;
             }
-            if (!axis) {
-                sketch::Constraint fixed;
-                fixed.type = ConstraintType::Fix;
-                fixed.fixedAt = end;
-                fixed.refs[0] = trial.AddPoint(next, end);
-                trial.AddConstraint(next, fixed);
-                axis = trial.AddLine(next, origin, fixed.refs[0], true);
-            }
+        if (!line) line = trial.AddLine(next, a, b, true);
+        for (const auto& c : trial.constraints)
+            if (c.type == ConstraintType::Midpoint && c.refs[1] == line) return onTarget(c.refs[0]);
+
+        sketch::Constraint mid;
+        mid.type = ConstraintType::Midpoint;
+        mid.refs[1] = line;
+        if (center) {
+            mid.refs[0] = origin;
+            if (sketch::IsRedundant(trial, mid))
+                return (trial.PositionOf(a) + trial.PositionOf(b)).Length() < 1e-7;
+            changed = true;
+        } else {
+            mid.refs[0] = trial.AddPoint(next, (trial.PositionOf(a) + trial.PositionOf(b)) * 0.5);
         }
-        const auto pair = [&](ObjectId a, ObjectId b) {
-            if (a == b || a == origin || b == origin) return false;
-            if (axis) return apply(ConstraintType::Symmetric, a, b, axis);
-            // Central symmetry: the origin bisects the segment joining the points.
-            for (const auto& l : trial.lines)
-                if ((l.start == a && l.end == b) || (l.start == b && l.end == a))
-                    return apply(ConstraintType::Midpoint, origin, l.id);
-            return apply(ConstraintType::Midpoint, origin, trial.AddLine(next, a, b, true));
-        };
+        trial.AddConstraint(next, mid);
+        return onTarget(mid.refs[0]);
+    };
+    if (picks.size() == 1 && !center && sk.FindPoint(picks[0])) {
+        if (!onTarget(picks[0])) return false;
+    } else if (picks.size() == 2 && picks[0] != picks[1]) {
         if (sk.FindPoint(picks[0]) && sk.FindPoint(picks[1])) {
             if (!pair(picks[0], picks[1])) return false;
         } else {
@@ -228,10 +245,16 @@ bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<Obj
             Vec2 image = sk.PositionOf(a->start);
             if (center || !x) image.x = -image.x;
             if (center || x) image.y = -image.y;
-            const bool straight = (sk.PositionOf(b->start) - image).Length() <= (sk.PositionOf(b->end) - image).Length();
+            const bool straight = a->start == b->start || a->end == b->end ||
+                                  (a->start != b->end && a->end != b->start &&
+                                   (sk.PositionOf(b->start) - image).Length() <= (sk.PositionOf(b->end) - image).Length());
             if (!pair(a->start, straight ? b->start : b->end) || !pair(a->end, straight ? b->end : b->start)) return false;
         }
     } else {
+        return false;
+    }
+    if (!changed) {
+        if (redundant) *redundant = true;
         return false;
     }
     if (!sketch::Solve(trial).converged) return false;

@@ -210,7 +210,10 @@ TEST_CASE("local grid references solve as ordinary constraints and survive a doc
     const ObjectId c = sk.AddPoint(ids, {10, 4});
     const ObjectId other = sk.AddPoint(ids, {-10, 8});
     REQUIRE(ConstrainToGrid(sk, ids, {c, other}, pick({0, -20})));
-    CHECK(sk.lines.size() == 1);
+    REQUIRE(sk.lines.size() == 2);
+    CHECK(sk.lines.back().construction);
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {a, b}, pick({0, -20})));
+    CHECK(sk.lines.size() == 2);   // one connector per pair, no duplicate
     REQUIRE(ConstrainToGrid(sk, ids, {a}, pick({24, 0})));
     CHECK(Near(sk.PositionOf(a), {3, 0}));
     CHECK(Near(sk.PositionOf(b), {-3, 0}));
@@ -264,7 +267,9 @@ TEST_CASE("a pair of lines uses the nearest reflected ends in a single grid cons
     CHECK(Near(sk.PositionOf(d), {3, -5.5}));
     CHECK(Near(sk.PositionOf(c), {8.5, -5.5}));
     const auto last = ids.Last();
-    CHECK_FALSE(ConstrainToGrid(sk, ids, {first, second}, axis));
+    bool duplicate = false;
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {first, second}, axis, &duplicate));
+    CHECK(duplicate);
     CHECK(ids.Last() == last);
     REQUIRE(ConstrainToGrid(sk, ids, {a}, HitTest(sk, v, At(v, {0, 20}), {}, {}, true)));
     CHECK(Near(sk.PositionOf(d), {0, -5.5}));
@@ -301,6 +306,25 @@ TEST_CASE("selecting a coordinate axis does not pin a fake point one millimetre 
     for (const auto& c : sk.constraints) CHECK(c.type != ConstraintType::Fix);
     const auto snap = SnapCursor(sk, v, At(v, {0, 1.15}), NoGrid());
     CHECK(snap.kind != SnapKind::Point);
+}
+
+TEST_CASE("a symmetric segment keeps its own geometry and midpoint without extra lines") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-4, 4}), b = sk.AddPoint(ids, {12, 6});
+    const auto ab = sk.AddLine(ids, a, b);
+    const SketchView v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 20}), {}, {}, true)));
+    REQUIRE(sk.lines.size() == 1);
+    CHECK(sk.lines.front().id == ab);
+    CHECK_FALSE(sk.lines.front().construction);
+    CHECK(Near(sk.PositionOf(a), {-8, 5}));
+    CHECK(Near(sk.PositionOf(b), {8, 5}));
+    sketch::SolveOptions drag;
+    drag.drags.push_back({a, {-13, 9}});
+    REQUIRE(sketch::Solve(sk, drag).converged);
+    CHECK(Near(sk.PositionOf(b), {13, 9}));
 }
 
 TEST_SUITE_END();

@@ -726,26 +726,33 @@ Status SaveAssemblyWithParts(Session& as, const fs::path& target, std::string_vi
     return Status::Ok();
 }
 
-bool PartFreeToOpen(Workspace& workspace, Notifications& notes, const std::filesystem::path& file) {
+std::optional<PartCopies> CheckPartAccess(Workspace& workspace, Notifications& notes, const std::filesystem::path& file) {
+    PartCopies copies;
     for (const auto& tab : workspace.sessions) {
         if (!tab->assembly) continue;
         AssemblyState& st = *tab->assembly;
-        for (std::size_t i = 0; i < st.parts.size(); ++i) {
-            AssemblyState::PartEdit& e = st.parts[i];
+        for (const AssemblyState::PartEdit& e : st.parts) {
             if (!(e.file == file || SameFile(e.file, file))) continue;
             const bool busy = e.created || (e.session && (e.session->IsModified() || e.session.get() == st.InPlaceSession()));
             if (busy) {
                 notes.Info(Trf("Деталь «{}» правится в сборке «{}»: сохраните сборку или закончите правку",
                                    ToUtf8(file.filename()), tab->Title()));
-                return false;
+                return std::nullopt;
             }
-            // Unchanged: the assembly reads it from its file again.
-            st.geometry.ForgetPartInMemory(e.file);
-            st.parts.erase(st.parts.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
+            // Resolve aliases before replacement. Saving an assembly can move its part entries.
+            copies.emplace_back(&st, e.file);
         }
     }
-    return true;
+    return copies;
+}
+
+void ReleasePartCopies(const PartCopies& copies) {
+    for (const auto& [st, file] : copies) {
+        const auto it = std::ranges::find(st->parts, file, &AssemblyState::PartEdit::file);
+        if (it == st->parts.end()) continue;
+        st->geometry.ForgetPartInMemory(file);
+        st->parts.erase(it);
+    }
 }
 
 } // namespace bz::app

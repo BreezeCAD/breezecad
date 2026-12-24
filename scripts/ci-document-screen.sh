@@ -52,3 +52,135 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# The desktop input and tooltip regressions need a fresh window and config
+# for each case. Keep the same packaged binary and X11 setup for both.
+set -eo pipefail
+python3 scripts/i18n/extract.py
+if ! grep -Fq '"Программная отрисовка на процессоре": ""' translations/template.json; then
+    echo "::error title=FPS tooltip setup::the interface string was not extracted"
+    exit 2
+fi
+if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
+    sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng
+fi
+for scenario in ubuntu-clicks fps-renderer; do
+    xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash -s -- "$program" "$scenario" <<'BASH'
+set -euo pipefail
+program=$1
+scenario=$2
+config=$(mktemp -d)
+cleanup() {
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+    fi
+    rm -rf -- "$config"
+}
+trap cleanup EXIT
+if [ "$scenario" = fps-renderer ]; then
+    mkdir -p "$config/breezecad"
+    printf '%s\n' '{"language":"en","theme":"light","uiScale":1.25}' > "$config/breezecad/settings.json"
+    export BZ_NO_TOUCHPAD=1 LIBGL_ALWAYS_SOFTWARE=1
+fi
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 \
+    env -u LD_LIBRARY_PATH "$program" > "shots/$scenario.log" 2>&1 &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
+xdotool windowmove "$window" 0 0
+xdotool windowsize "$window" 1440 900
+xdotool windowfocus --sync "$window"
+
+if [ "$scenario" = fps-renderer ]; then
+    sleep 1
+    if ! grep -Ei '^.*Graphics:.*(llvmpipe|softpipe|Microsoft Basic Render Driver)' shots/fps-renderer.log; then
+        echo "::warning title=FPS tooltip setup::did not identify a software renderer in the app's OpenGL log"
+        exit 2
+    fi
+    # Match the absolute pointer sequence used by scripts/ui-test/ui.sh.
+    xdotool getwindowgeometry --shell "$window"
+    if [ "$(xdotool getwindowfocus -f)" != "$window" ]; then
+        echo "::warning title=FPS tooltip setup::BreezeCAD does not have X11 input focus"
+        exit 2
+    fi
+    xdotool mousemove 1249 23
+    sleep 0.3
+    xdotool mousemove 1250 23
+    sleep 1
+    pointer=$(xdotool getmouselocation --shell)
+    printf '%s\n' "$pointer"
+    if ! grep -qx 'X=1250' <<< "$pointer" || ! grep -qx 'Y=23' <<< "$pointer"; then
+        echo "::warning title=FPS tooltip setup::the X11 pointer is outside the expected location"
+        exit 2
+    fi
+    import -window "$window" shots/fps-tooltip.png
+    tesseract shots/fps-tooltip.png stdout -l eng --psm 11 > shots/fps-tooltip.txt
+    cat shots/fps-tooltip.txt
+    readback=$(tr '\r\n\t' '   ' < shots/fps-tooltip.txt)
+    if ! grep -Eiq 'Frame[[:space:]]+time' <<< "$readback"; then
+        echo "::warning title=FPS tooltip setup::the current frame-time tooltip could not be read"
+        exit 2
+    fi
+    if ! grep -Eiq 'Software[[:space:]]+rendering' <<< "$readback"; then
+        echo "::error title=FPS tooltip regression::software renderer active but the visible frame-time tooltip has no software-rendering notice"
+        exit 1
+    fi
+    echo "::notice title=FPS tooltip::software-rendering notice visible with a software renderer"
+    exit 0
+fi
+
+# XTest exercises actual X11 clicks, without claiming physical device coverage.
+wait_for_title() {
+    local expected=$1 title
+    for _ in $(seq 1 40); do
+        title=$(xdotool getwindowname "$window") || return 1
+        case "$expected:$title" in
+            home:BreezeCAD|part:*' — BreezeCAD') return 0 ;;
+        esac
+        sleep 0.1
+    done
+    echo "Expected $expected; observed window title: $title"
+    return 1
+}
+
+# For a 1440 x 900 window at 1x, the HomeScreen.cpp button is centered
+# at x=340, y=211. The startup screenshot makes a miss auditable.
+wait_for_title home
+sleep 2
+import -window "$window" shots/ubuntu-clicks-home.png
+failed=0
+for attempt in $(seq 1 6); do
+    xdotool mousemove --window "$window" 340 211
+    sleep 1.2
+    xdotool click 1
+    if wait_for_title part; then
+        echo "ubuntu-clicks: click $attempt/6 opened a part"
+    else
+        echo "::error title=Ubuntu startup click::click $attempt/6 did not open a part"
+        import -window "$window" "shots/ubuntu-clicks-failed-$attempt.png"
+        failed=1
+        continue
+    fi
+    if [ "$attempt" -eq 1 ]; then
+        import -window "$window" shots/ubuntu-clicks-part.png
+    fi
+    # The keyboard close is a control; a failure here says nothing about click delivery.
+    xdotool key ctrl+w
+    if ! wait_for_title home; then
+        echo "::warning title=Ubuntu startup click control::could not return to home via Ctrl+W"
+        import -window "$window" shots/ubuntu-clicks-close-control.png
+        exit 2
+    fi
+done
+exit "$failed"
+BASH
+done
+
+# Assembly-joint acceptance on the same packaged executable and scripting queue.
+bench_dir=$(mktemp -d)
+trap 'rm -rf -- "$bench_dir"' EXIT
+for attempt in 1 2 3; do
+    echo "Assembly joint acceptance, run $attempt of 3"
+    BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
+        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
+done

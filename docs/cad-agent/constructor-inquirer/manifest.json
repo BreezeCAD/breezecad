@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "constructor-inquirer",
+  "version": "1.0.0",
+  "purpose": "Уточнить исходные данные, составить CAD-план и сверить свойства существующей детали.",
+  "license": "MPL-2.0",
+  "source": {
+    "repository": "https://github.com/BreezeCAD/breezecad",
+    "path": "docs/cad-agent/constructor-inquirer"
+  },
+  "capabilities": [
+    "requirements-clarification",
+    "cad-operation-plan",
+    "part-properties-check"
+  ],
+  "consent": "explicit",
+  "compatibility": {
+    "breezeCAD": [
+      "0.2.6.1-Beta"
+    ],
+    "mcpProtocol": [
+      "2025-06-18",
+      "2025-03-26",
+      "2024-11-05"
+    ],
+    "serverName": "breezecad",
+    "catalogMethod": "tools/list"
+  },
+  "tools": [
+    {
+      "command": "part.properties",
+      "name": "part_properties",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "density": {
+            "type": "number"
+          }
+        },
+        "required": []
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  ],
+  "files": {
+    "SKILL.md": "6bb576b95d9b41ed70d96f8b8cc12b1da19801f0f37c7a4f2c0231be7af58120"
+  }
+}

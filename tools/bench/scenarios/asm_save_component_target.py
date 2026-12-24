@@ -1,4 +1,5 @@
 """Save As must not replace an assembly's own component, even through an alias."""
+import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,3 +73,35 @@ def run(new):
             print("reopened", path.name, count, "instances of the 13 mm part", flush=True)
             b.run("doc.close")
         check((original.read_bytes(), part.read_bytes()) == baseline, "save or reopen changed an original")
+
+        # A new in-place part reserves a name before it has an inode.
+        b.run("app.open", path=str(copy))
+        b.settle()
+        saved = copy.read_bytes()
+        cid = b.run("assembly.create_part", name="pin", plane={"origin": "xy"})["component"]
+        b.settle()
+        sk = b.run("sketch.create", plane="XY")["id"]
+        b.run("sketch.add", sketch=sk, items=[{"type": "circle", "center": [0, 0], "diameter": 8}])
+        b.run("feature.extrude", sketch=sk, distance=10)
+        b.settle()
+        b.run("assembly.return_to_assembly")
+        b.settle()
+        pending = components()
+        pin = folder / next(item["file"] for item in pending if item["id"] == cid)
+        check(pin.parent == folder and not pin.exists(), "expected an unwritten part beside the assembly")
+        link = folder / "linked"
+        link.symlink_to(folder, target_is_directory=True)
+        for directory in (os.path.join(folder, "."), str(link)):
+            result = b.try_run("doc.save", path=os.path.join(directory, pin.name))
+            b.settle()
+            print("pending part", pin.name, result, "created", pin.exists(), "dirty", b.state()["modified"], flush=True)
+            check(pin.name in result.get("error", "") and not pin.exists(), "saved assembly over a pending part")
+            check(b.state()["modified"] and components() == pending and copy.read_bytes() == saved, "changed assembly")
+        b.run("doc.save")
+        b.run("doc.close")
+        b = new()
+        b.run("app.open", path=str(pin))
+        b.settle()
+        check(abs(b.run("part.properties")["volume_mm3"] - 160 * math.pi) < 1e-5, "lost the new part")
+        b.run("doc.close")
+        check((original.read_bytes(), part.read_bytes()) == baseline, "changed original documents")

@@ -61,6 +61,7 @@
 #include <fstream>
 #include <iterator>
 #include <thread>
+#include <utility>
 
 #if !defined(BZ_MOBILE)
 // Defined (non-static) in imgui_impl_glfw.cpp but not declared in its header.
@@ -110,9 +111,10 @@ Application::InputTap* TapOf(GLFWwindow* window) {
 }
 
 /// Marks the window as needing frames after any input.
-void OnAnyInput(GLFWwindow* window, Application::Wake wake) {
+void OnAnyInput(GLFWwindow* window, Application::Wake wake, bool scaleInputsChanged = false) {
     if (auto* tap = TapOf(window)) {
         tap->seen = true;
+        tap->scaleInputsChanged |= scaleInputsChanged;
         ++tap->wakes[static_cast<std::size_t>(wake)];
     }
 }
@@ -215,7 +217,9 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
     glfwSetScrollCallback(myWindow.Handle(), [](GLFWwindow* w, double, double) { OnAnyInput(w, Wake::Scroll); });
     glfwSetKeyCallback(myWindow.Handle(), OnKey);
     glfwSetCharCallback(myWindow.Handle(), [](GLFWwindow* w, unsigned) { OnAnyInput(w, Wake::Text); });
-    glfwSetWindowSizeCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size); });
+    glfwSetWindowPosCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size, true); });
+    glfwSetWindowSizeCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size, true); });
+    glfwSetWindowContentScaleCallback(myWindow.Handle(), [](GLFWwindow* w, float, float) { OnAnyInput(w, Wake::Size, true); });
     glfwSetWindowFocusCallback(myWindow.Handle(), [](GLFWwindow* w, int) { OnAnyInput(w, Wake::Focus); });
     glfwSetWindowRefreshCallback(myWindow.Handle(), [](GLFWwindow* w) { OnAnyInput(w, Wake::Refresh); });
     platform::ListenForOpenRequests();   // macOS: documents double-clicked in Finder
@@ -669,7 +673,8 @@ void Application::ApplyScaleIfChanged() {
     const bool layoutChanged = myShell.mobile.phone != myScaledForPhone;
     // Chinese, Japanese, Korean bring their own glyphs: a language switch builds the fonts again.
     const bool languageChanged = myFonts.loadedLanguage != i18n::Current();
-    if (mySettings.uiScale == myAppliedScaleSetting && !densityChanged && !layoutChanged && !languageChanged) return;
+    const bool autoInputsChanged = std::exchange(myInput.scaleInputsChanged, false) && mySettings.uiScale == 0;
+    if (mySettings.uiScale == myAppliedScaleSetting && !autoInputsChanged && !densityChanged && !layoutChanged && !languageChanged) return;
     myScaledForPhone = myShell.mobile.phone;
     myAppliedScaleSetting = mySettings.uiScale;
     if (densityChanged) {

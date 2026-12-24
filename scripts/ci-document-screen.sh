@@ -52,3 +52,7 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# Temporary PR-only acceptance check on the packaged application.
+timeout 150 xvfb-run -a -s "-screen 0 1600x1000x24" env -u LD_LIBRARY_PATH \
+  python3 -u tools/bench/history179.py "$program"

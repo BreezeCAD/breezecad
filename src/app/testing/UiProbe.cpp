@@ -50,6 +50,8 @@ struct State {
     std::unordered_map<ImGuiID, std::size_t> index;    ///< id -> place in `building`
     std::vector<Item>     screen;                      ///< the last finished frame
     std::uint64_t         frames = 0;
+    std::uint64_t         clicks = 0;
+    ImVec2                lastClick{};
 };
 
 State& S() {
@@ -96,6 +98,8 @@ Json StateOf(AppContext& app) {
     Json j;
     const ImGuiIO& io = ImGui::GetIO();
     j["frames"] = S().frames;
+    j["clicks"] = S().clicks;
+    j["last_click"] = {S().lastClick.x, S().lastClick.y};
     j["display"] = Json::array({io.DisplaySize.x, io.DisplaySize.y});
     j["fps"] = app.stats.fps;
     j["memory_mb"] = app.stats.memoryMb;
@@ -162,6 +166,16 @@ Json Answer(AppContext& app, const Json& request) {
     const std::string op = request.value("op", std::string());
     if (op == "items") return {{"items", Items(request)}};
     if (op == "state") return {{"state", StateOf(app)}};
+    if (op == "history_frame") {
+        // Read what is currently displayed, without view.snapshot's Rebuild/Sync.
+        const auto camera = app.viewport.FitCamera({0, 0, -1}, {0, 1, 0}, {}, 1.15, 1.5);
+        const auto image = app.viewport.Snapshot(camera, 480, 320);
+        if (!image) throw std::runtime_error("history frame unavailable");
+        std::ofstream out(S().dir / "top.rgba", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(image->rgba.data()), static_cast<std::streamsize>(image->rgba.size()));
+        if (!out) throw std::runtime_error("cannot save history frame");
+        return {{"scale", camera.scale}};
+    }
     if (op == "project") return Project(app, request, false);
     if (op == "sketch_project") return Project(app, request, true);
     if (op == "run") return {{"reply", Json::parse(scripting::Run(app, request.at("request").dump()))}};
@@ -192,7 +206,15 @@ bool Enabled() { return S().on; }
 
 void Name(std::string_view kind, std::string_view text) {
     State& s = S();
-    if (!s.on || s.building.empty()) return;
+    if (!s.on) return;
+#if !defined(IMGUI_ENABLE_TEST_ENGINE)
+    // This diagnostic branch uses the ordinary package. Record only the
+    // rectangle of the tree row that has just called probe::Name.
+    if (kind != "tree") return;
+    s.building.emplace_back();
+    s.building.back().rect = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+#endif
+    if (s.building.empty()) return;
     Item& item = s.building.back();
     item.label = std::string(kind) + ":" + std::string(text);
     item.hasLabel = true;
@@ -204,6 +226,10 @@ void BeginFrame() {
 #if defined(IMGUI_ENABLE_TEST_ENGINE)
     ImGui::GetCurrentContext()->TestEngineHookItems = true;
 #endif
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        ++s.clicks;
+        s.lastClick = ImGui::GetIO().MouseClickedPos[0];
+    }
     s.building.clear();
     s.index.clear();
 }

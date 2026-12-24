@@ -41,14 +41,17 @@ cp "$BIN/breezecad" "$app/"
 cp -r "$BIN/assets" "$app/"
 
 # Every library ldd resolves, recursively (ldd already walks the tree).
+: > "$stage/shipped-libraries"
 copied=0
 while read -r name path; do
     is_system "$name" && continue
     [ -f "$path" ] || { echo "::error title=package-linux::not found: $name"; exit 1; }
     cp -L "$path" "$app/lib/$name"
+    printf '%s\n' "$path" >> "$stage/shipped-libraries"
     copied=$((copied + 1))
 done < <(ldd "$app/breezecad" | awk '/=>/ && $3 ~ /^\// {print $1, $3}')
 echo "package-linux: $copied libraries bundled"
+python3 "$HERE/scripts/linux-package-notices.py" "$HERE" "$app" "$stage/shipped-libraries"
 
 patchelf --set-rpath '$ORIGIN/lib' "$app/breezecad"
 for lib in "$app"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$lib"; done

@@ -68,7 +68,7 @@ private:
     void LeaveSwitchedDocument(AppContext& app);
     void UpdateDocument(AppContext& app);
     /// The interface scale: the setting, or one from the screen's density and size.
-    float ChooseScale() const;
+    float ChooseScale(int clientWidth, int clientHeight) const;
     /// Rebuilds fonts and sizes when the chosen scale or raster density changed.
     void ApplyScaleIfChanged();
     void DrawRoot();

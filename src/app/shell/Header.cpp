@@ -41,7 +41,10 @@ void MenuAction(AppContext& app, const char* id) {
     const Action* a = app.actions.Find(id);
     if (!a) return;
     const std::string shortcut = ActionRegistry::ChordText(a->chord);
-    if (ui::MenuItem(app.ui, a->Label(), shortcut.empty() ? nullptr : shortcut.c_str(), a->icon, false, a->IsEnabled())) {
+    const bool selected = ui::MenuItem(app.ui, a->Label(), shortcut.empty() ? nullptr : shortcut.c_str(), a->icon,
+                                       false, a->IsEnabled());
+    if (ui::probeName && a->id == "app.settings") ui::probeName("shell", "settings");
+    if (selected) {
         const std::string action = a->id;
         app.Later([&app, action] { app.actions.Run(action); });
     }
@@ -235,6 +238,7 @@ void DrawHeader(AppContext& app, ImVec2 pos, float width) {
     ImGui::SetCursorScreenPos({pos.x + ui.S(10), cy});
     const ImVec2 mp = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##brand", ui.S(46, 30))) ImGui::OpenPopup("##main-menu");
+    if (ui::probeName) ui::probeName("shell", "main-menu");
     if (ImGui::IsItemHovered()) dl->AddRectFilled(mp, {mp.x + ui.S(46), mp.y + ui.S(30)}, ui::ToU32(c.hover), ui.S(6));
     ui.icons.Draw(dl, "brand-mark", {mp.x + ui.S(6), mp.y + ui.S(4)}, ui.S(22), {1, 1, 1, 1});
     ui.icons.Draw(dl, "ui-chevron-down", {mp.x + ui.S(30), mp.y + ui.S(10)}, ui.S(10), c.textMuted);

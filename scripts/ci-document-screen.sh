@@ -52,3 +52,23 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# #29: use the real desktop chooser and the verified release package.
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_HEAD_REF:-}" == test/29-linux-local-mcp-20261224 ]]; then
+  work=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$work"' EXIT
+  sudo apt-get install -y -qq zenity xdotool || exit 1
+  name=bz-mcp-1.0.0-linux-x64.bzmod
+  package="$work/$name"
+  curl --fail --silent --show-error --location --max-time 60 --output "$package" \
+    "https://github.com/BreezeCAD/bz-module-mcp/releases/download/v1.0.0/$name" || exit 1
+  printf '%s  %s\n' f48c38282962fe6a2e03e27440312574c6b1653ccf9ff91440eed3153faf1ba8 "$package" |
+    sha256sum --check || exit 1
+  cp -a --reflink=auto "${program%/*}" "$work/app" || exit 1
+  candidate="$work/app/${program##*/}"
+  cmp --silent "$candidate" "$program" || exit 1
+  sha256sum "$candidate" || exit 1
+  BZ_BIN="$candidate" BZ_MCP_TEST_PACKAGE="$package" timeout 180 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" mcp_local_release' _ "$work"
+fi

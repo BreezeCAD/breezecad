@@ -40,8 +40,13 @@ def copy_vendored(repo, app, notices):
 
 
 def copy_occt(libraries, notices):
-    roots = {path.resolve().parent.parent for path in libraries if path.name.startswith("libTK")}
-    for root in sorted(roots):
+    libraries_by_root = {}
+    for path in libraries:
+        if path.name.startswith("libTK"):
+            libraries_by_root.setdefault(path.resolve().parent.parent, []).append(path)
+    verified = set()
+    for root, paths in sorted(libraries_by_root.items()):
+        found = 0
         for name in ("LICENSE_LGPL_21.txt", "OCCT_LGPL_EXCEPTION.txt"):
             candidates = sorted((root / "share/doc").glob(f"opencascade*/{name}"))
             if not candidates and (root / name).is_file():
@@ -59,6 +64,10 @@ def copy_occt(libraries, notices):
             ):
                 raise ValueError(f"conflicting installed OCCT notices for {name}")
             destination.write_bytes(text)
+            found += 1
+        if found == 2:
+            verified.update(paths)
+    return verified
 
 
 def conda_archive(record, stage):
@@ -88,7 +97,10 @@ def conda_archive(record, stage):
         with urlopen(url, timeout=20) as response:
             data = response.read((record.get("size") or 64 * 1024 * 1024) + 1)
     else:
-        print(f"package-linux: original archive unavailable for {name}", file=sys.stderr)
+        message = f"original Conda archive unavailable for {name}"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError(message)
+        print(f"package-linux: {message}", file=sys.stderr)
         return None
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"Conda package SHA-256 mismatch for {name}")
@@ -98,19 +110,23 @@ def conda_archive(record, stage):
     return data
 
 
-def copy_conda_notices(prefix, libraries, notices, stage):
+def copy_conda_notices(repo, prefix, libraries, notices, stage):
     owners = {}
     for source in sorted((prefix / "conda-meta").glob("*.json")):
         record = json.loads(source.read_text())
         for path in record.get("files", ()):
             if path.startswith("lib/"):
-                owners[prefix / path] = source, record
+                owners.setdefault(prefix / path, {})[source] = record
     packages = {}
     for lib in libraries:
-        owner = owners.get(lib.resolve()) or owners.get(lib)
-        if owner:
-            source, record = owner
+        matches = owners.get(lib.resolve()) or owners.get(lib)
+        if matches:
+            if len(matches) != 1:
+                raise ValueError(f"multiple Conda owners for the bundled library {lib}")
+            ((source, record),) = matches.items()
             packages[source.stem] = record
+        elif os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError(f"no Conda package owns the bundled library {lib}")
     for identity, record in sorted(packages.items()):
         data = conda_archive(record, stage)
         if data is None:
@@ -135,8 +151,18 @@ def copy_conda_notices(prefix, libraries, notices, stage):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(tar.extractfile(entry).read())
                 copied += 1
-            if not copied:
+        if not copied:
+            # The GCC runtime subpackages declare the license in their recipe
+            # without embedding the texts. These are verbatim from GCC 16.2.0
+            # (gcc-mirror/gcc commit 78d4ac73dd391005b895a6148cd9831e28e1208b).
+            if record["name"] not in ("libgcc", "libstdcxx") or record.get("license") != "GPL-3.0-only WITH GCC-exception-3.1":
                 raise ValueError(f"no license files in Conda archive {record['fn']}")
+            destination = notices / "conda" / identity
+            destination.mkdir(parents=True, exist_ok=True)
+            for name in ("COPYING3", "COPYING.RUNTIME"):
+                shutil.copyfile(repo / "scripts/licenses/gcc-runtime" / name, destination / name)
+            print(f"package-linux: {identity}: copied the two original GCC runtime license texts")
+        else:
             print(f"package-linux: {identity}: copied {copied} notice files")
 
 
@@ -146,9 +172,12 @@ def main():
     notices = app / "licenses"
     notices.mkdir()
     copy_vendored(repo, app, notices)
-    copy_occt(libraries, notices)
+    occt = copy_occt(libraries, notices)
+    other_libraries = [path for path in libraries if path not in occt]
     if prefix := os.environ.get("CONDA_PREFIX"):
-        copy_conda_notices(Path(prefix), libraries, notices, manifest.parent)
+        copy_conda_notices(repo, Path(prefix), other_libraries, notices, manifest.parent)
+    elif other_libraries and os.environ.get("GITHUB_ACTIONS") == "true":
+        raise ValueError("CONDA_PREFIX is needed to identify the remaining Linux package libraries")
 
 
 if __name__ == "__main__":

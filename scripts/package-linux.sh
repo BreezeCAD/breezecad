@@ -182,9 +182,27 @@ if failures:
     for failure in failures:
         print(f"::error title=Linux archive notices::{failure}")
     raise SystemExit(1)
-from hashlib import sha256
+from hashlib import sha1, sha256
 import io
 import zipfile
+
+runtime_owners = {
+    "libbrotlicommon.so.1": "libbrotlicommon",
+    "libbrotlidec.so.1": "libbrotlidec",
+    "libexpat.so.1": "libexpat",
+    "libfreetype.so.6": "libfreetype6",
+    "libgcc_s.so.1": "libgcc",
+    "libglfw.so.3": "glfw",
+    "libpng16.so.16": "libpng",
+    "libstdc++.so.6": "libstdcxx",
+    "libz.so.1": "libzlib",
+}
+assert len(sonames) == 37, f"Changed payload: {sonames}"
+assert {n for n in sonames if not n.startswith("libTK")} == runtime_owners.keys()
+for soname, name in runtime_owners.items():
+    linked = paths[soname]
+    assert (owners.get(linked.resolve()) or owners[linked])["name"] == name
+assert len(seen) == len(runtime_owners), seen
 
 for rel, source in {
     "stb.txt": repo / "third_party/stb/stb_image.h",
@@ -227,7 +245,15 @@ for identity in sorted(seen):
             for m in original.getmembers()
             if m.isfile() and (m.name.startswith("info/licenses/") or m.name == "info/license.txt")
         }
-    assert exact, identity
+    if not exact:
+        assert record["name"] in ("libgcc", "libstdcxx") and record["license"] == "GPL-3.0-only WITH GCC-exception-3.1"
+        upstream_git_blobs = {
+            "COPYING3": "94a9ed024d3859793618152ea559a168bbcbb5e2",
+            "COPYING.RUNTIME": "e1b3c69c179dfaff5744ea4bf853e6b0d90c9ef9",
+        }
+        exact = {name: (repo / "scripts/licenses/gcc-runtime" / name).read_bytes() for name in upstream_git_blobs}
+        for name, body in exact.items():
+            assert sha1(f"blob {len(body)}\0".encode() + body).hexdigest() == upstream_git_blobs[name], name
     for archive, root in ((plain, "BreezeCAD"), (beta, "BreezeCAD-beta/program")):
         directory = f"{root}/licenses/conda/{identity}/"
         with tarfile.open(archive) as package:

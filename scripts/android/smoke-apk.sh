@@ -353,13 +353,96 @@ if [ "$(focused)" -eq 0 ]; then
 else
     echo "step back-twice: FAILED — still in front"; broken=1
 fi
+
+# 16. The phone's Revolve angle: open the tool with its shortcut, then use
+# the visible extent control, field and numpad through Android input.
+revolve_angle() {
+    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh panel_bottom margin previous_y deletion
+    adb logcat -c || return 1
+    start touchkeys,phone,new,sketch,revolve-profile 25
+    adb shell input keyevent KEYCODE_R || return 1
+    shot 16-revolve-full 2
+    read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+    if [ -z "${cw:-}" ]; then
+        read -r ix iy iw ih < <(blog | sed -n 's/.*Touch: choices ##island-choices at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+        if [ -z "${iw:-}" ]; then
+            echo "step revolve-angle: FAILED — no tool choice island after the Revolve shortcut"
+            return 1
+        fi
+        adb shell input swipe "$(dp $((ix + iw - 12)))" "$(dp $((iy + ih / 2)))" \
+            "$(dp $((ix + 12)))" "$(dp $((iy + ih / 2)))" 600 || return 1
+        shot 16-scroll-revolve-choices 2
+        read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+        if [ -z "${cw:-}" ]; then
+            echo "step revolve-angle: FAILED — Angle choice was not observed after scrolling the island"
+            return 1
+        fi
+    fi
+    adb shell input tap "$(dp $((cx + cw / 2)))" "$(dp $((cy + 15)))" || return 1
+    shot 16a-revolve-angle 2
+    read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+    if ! bhas 'Choice: extent 1' || [ -z "${fh:-}" ]; then
+        echo "step revolve-angle: FAILED — the Angle choice did not expose the field"
+        return 1
+    fi
+    # Block 1 reserves two 50 dp rows below its scrollable content.
+    panel_bottom=$((h * 160 / density - 100))
+    # A short swipe reaches the movement threshold early. Vary the start
+    # within the panel to cover the blank area and scrollable contents.
+    for margin in 20 34 16 42; do
+        if [ $((fy + fh / 2)) -lt $((panel_bottom - 12)) ]; then break; fi
+        previous_y=$fy
+        adb shell input swipe "$(dp $((fx + fw / 2)))" "$(dp $((panel_bottom - margin)))" \
+            "$(dp 86)" 300 || return 2
+        sleep 1
+        read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+        if [ -z "${fh:-}" ]; then return 2; fi
+        echo "step revolve-angle: panel swipe from $((panel_bottom - margin)) dp, field moved $((previous_y - fy)) dp"
+    done
+    shot 16aa-revolve-scrolled-angle 0
+    if [ $((fy + fh / 2)) -ge "$panel_bottom" ]; then
+        echo "step revolve-angle: setup failed — the angle field is still clipped (centre $((fy + fh / 2)), panel ends at $panel_bottom)"
+        return 2
+    fi
+    adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 1
+    shot 16b-revolve-keypad 2
+    read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
+    if [ -z "${nl:-}" ] || [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        echo "step revolve-angle: FAILED — tapping the field did not open the calculator"
+        return 1
+    fi
+    kh=$(((nh - nl - 4) / 4))
+    # 45 is deliberately different from the editor's initial 90.
+    adb shell input tap "$(dp $((nx + nw / 2)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if ! bhas 'Numpad: caret to 2'; then
+        echo "step revolve-angle: setup failed — could not place the caret after the default 90"
+        return 2
+    fi
+    for deletion in 1 2; do
+        adb shell input tap "$(dp $((nx + nw * 13 / 14)))" "$(dp $((ny + nl + 4 + kh / 2)))" || return 1
+    done
+    adb shell input tap "$(dp $((nx + nw / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 1
+    adb shell input tap "$(dp $((nx + nw * 3 / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 1
+    adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 1
+    shot 16c-revolve-angle-entered 1
+    if ! bhas 'Numpad: enter "45"'; then
+        echo "step revolve-angle: FAILED — $(blog | grep -o 'Numpad: enter .*' | tail -1)"
+        return 1
+    fi
+    echo 'step revolve-angle: calculator submitted 45 after the angle field was tapped'
+}
+if ! revolve_angle; then broken=1; fi
+check revolve-angle
+blog > "$OUT/breezecad-revolve.log"
+
 start "" 15
 if [ $failed -ne 0 ] || [ -z "$(alive)" ]; then
     echo "the app died:"; grep -E "FATAL|DEBUG|libbreezecad|backtrace|#[0-9]+ pc|AndroidRuntime" "$OUT/errors.log" | head -60
     exit 1
 fi
 if [ $broken -ne 0 ]; then
-    echo "a check failed (steps 13–15 above)"
+    echo "a check failed (steps 13–16 above)"
     exit 1
 fi
 echo "smoke test passed"

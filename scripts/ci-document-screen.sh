@@ -84,9 +84,23 @@ if ! grep -Ei '^.*Graphics:.*(llvmpipe|softpipe|Microsoft Basic Render Driver)' 
     echo "::warning title=FPS tooltip setup::did not identify a software renderer in the app's OpenGL log"
     exit 2
 fi
-xdotool mousemove --window "$window" 1320 23
+# Match the absolute pointer sequence used by scripts/ui-test/ui.sh.
+xdotool getwindowgeometry --shell "$window"
+if [ "$(xdotool getwindowfocus -f)" != "$window" ]; then
+    echo "::warning title=FPS tooltip setup::BreezeCAD does not have X11 input focus"
+    exit 2
+fi
+xdotool mousemove 1249 23
+sleep 0.3
+xdotool mousemove 1250 23
 sleep 1
-import -window "$window" -crop 920x340+520+0 -resize 250% shots/fps-tooltip.png
+pointer=$(xdotool getmouselocation --shell)
+printf '%s\n' "$pointer"
+if ! grep -qx 'X=1250' <<< "$pointer" || ! grep -qx 'Y=23' <<< "$pointer"; then
+    echo "::warning title=FPS tooltip setup::the X11 pointer is outside the expected location"
+    exit 2
+fi
+import -window "$window" shots/fps-tooltip.png
 tesseract shots/fps-tooltip.png stdout -l eng --psm 11 > shots/fps-tooltip.txt
 cat shots/fps-tooltip.txt
 readback=$(tr '\r\n\t' '   ' < shots/fps-tooltip.txt)

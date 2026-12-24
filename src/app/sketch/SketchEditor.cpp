@@ -432,20 +432,23 @@ void SketchEditor::Frame(AppContext& app, Session& session, const ViewportFrame&
     myLastView = vf;
 
     const double step = app.settings.gridStep > 0 ? app.settings.gridStep : AdaptiveGridStep(view.MmPerPixel());
-    DrawSketchGrid(app.ui, dl, view, step);
 
     const ImVec2 mouse = ImGui::GetMousePos();
     myCursor = vf.hovered ? view.FromScreen(mouse) : std::nullopt;
     UpdateShownGlyphs(f->sketch, app.settings.showAllConstraints);
     const std::unordered_set<ObjectId>* glyphs = app.settings.showAllConstraints ? nullptr : &myShownGlyphs;
     if (!myDragging) {
-        myHover = vf.hovered ? HitTest(f->sketch, view, mouse, session.doc.units) : SketchHit{};
+        const bool axes = (myTool == SketchTool::Coincident && myPicks.size() == 1 && f->sketch.FindPoint(myPicks[0])) ||
+                          (myTool == SketchTool::Symmetric && myPicks.size() == 2);
+        myHover = vf.hovered ? HitTest(f->sketch, view, mouse, session.doc.units, {}, axes) : SketchHit{};
         // Constraint glyphs are selectable too (to delete a constraint).
-        if (!myHover && vf.hovered)
+        if (!myHover.id && vf.hovered)
             for (const GlyphPlacement& g : LayoutGlyphs(f->sketch, view, app.ui.scale, glyphs))
                 if (std::abs(mouse.x - g.center.x) < app.ui.S(9) && std::abs(mouse.y - g.center.y) < app.ui.S(9))
                     myHover = {g.constraint, sketch::EntityKind::Constraint};
     }
+
+    DrawSketchGrid(app.ui, dl, view, step, myHover.axis);
 
     // Closed regions, under the lines: what the model takes as a profile.
     if (app.settings.sketchRegionFill)
@@ -1005,7 +1008,6 @@ void SketchEditor::HandleClipboard(AppContext& app, Session& session, const Sket
 }
 
 std::string SketchEditor::Hint(const Session& session) const {
-    (void)session;
     if (myEditDimension) return Tr("Введите значение или выражение, Enter — применить, Esc — отмена");
     if (myPickingBase) return Tr("Копирование: укажите базовую точку — она встанет под курсор при вставке");
     if (Pasting()) return Tr("Вставка: щелчок — поставить копию (базовой точкой в курсор), Esc — закончить");
@@ -1058,6 +1060,14 @@ std::string SketchEditor::Hint(const Session& session) const {
             if (mySelection.empty()) return Tr(InfoOf(myTool).hint);
             return step == 0 ? Tr("Укажите центр поворота (Ctrl+щелчок — изменить выбор)")
                              : step == 1 ? Tr("Укажите, откуда поворачивать") : Tr("Укажите, куда повернуть");
+        case SketchTool::Coincident:
+            if (myPicks.size() == 1) {
+                const auto* f = session.doc.FindAs<doc::SketchFeature>(session.activeSketch);
+                if (f && f->sketch.FindPoint(myPicks[0])) return Tr("Укажите вторую точку, кривую или ось X или Y");
+            }
+            return Tr(InfoOf(myTool).hint);
+        case SketchTool::Symmetric:
+            return myPicks.size() == 2 ? Tr("Укажите прямую, ось X или Y либо начало координат") : Tr(InfoOf(myTool).hint);
         case SketchTool::Dimension:
             return myPicks.empty() ? Tr(InfoOf(myTool).hint) : Tr("Укажите место размера или второй элемент");
         default: return Tr(InfoOf(myTool).hint);

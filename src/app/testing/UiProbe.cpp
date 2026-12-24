@@ -5,6 +5,10 @@
 #include "app/Session.h"
 #include "app/Workspace.h"
 #include "app/features/OperationEditors.h"
+#include "app/drawing/DrawingState.h"
+#include "app/drawing/DrawingViews.h"
+#include "drawing/Dimension.h"
+#include "drawing/DrawingFile.h"
 #include "app/scripting/Scripting.h"
 #include "app/sketch/SketchEditor.h"
 #include "core/Log.h"
@@ -50,6 +54,8 @@ struct State {
     std::unordered_map<ImGuiID, std::size_t> index;    ///< id -> place in `building`
     std::vector<Item>     screen;                      ///< the last finished frame
     std::uint64_t         frames = 0;
+    std::uint64_t         clicks = 0;
+    ImVec2                lastClick{};
 };
 
 State& S() {
@@ -81,13 +87,21 @@ Json Items(const Json& request) {
 }
 
 /// The view's rectangle on screen: the "##scene" button of the viewport panel.
+ImRect Canvas175(std::string_view name) {
+    for (ImGuiWindow* w : GImGui->Windows)
+        if ((w->Active || w->WasActive) && std::string_view(w->Name).find(name) != std::string_view::npos)
+            return w->Rect();
+    return {};
+}
+
 bool SceneRect(ImRect& rect) {
     for (const Item& it : S().screen)
         if (it.label == "##scene") {
             rect = it.rect;
             return true;
         }
-    return false;
+    rect = Canvas175("##viewport_");
+    return rect.GetWidth() > 0;
 }
 
 Json Vec(Vec3 v) { return Json::array({v.x, v.y, v.z}); }
@@ -96,6 +110,8 @@ Json StateOf(AppContext& app) {
     Json j;
     const ImGuiIO& io = ImGui::GetIO();
     j["frames"] = S().frames;
+    j["clicks"] = S().clicks;
+    j["last_click"] = {S().lastClick.x, S().lastClick.y};
     j["display"] = Json::array({io.DisplaySize.x, io.DisplaySize.y});
     j["fps"] = app.stats.fps;
     j["memory_mb"] = app.stats.memoryMb;
@@ -162,6 +178,55 @@ Json Answer(AppContext& app, const Json& request) {
     const std::string op = request.value("op", std::string());
     if (op == "items") return {{"items", Items(request)}};
     if (op == "state") return {{"state", StateOf(app)}};
+    // Drive existing commands and read geometry only in this opt-in test probe.
+    if (op == "action175") return {{"ran", app.actions.Run(request.at("command").get<std::string>())}};
+    if (op == "sketch175") {
+        auto* s = app.Doc();
+        if (!s) throw std::runtime_error("new part expected");
+        for (const auto& feature : s->doc.Features()) {
+            if (feature->name != "Axes175") continue;
+            const auto* sk = s->doc.FindAs<doc::SketchFeature>(feature->id);
+            if (!sk) break;
+            if (request.value("edit", false)) app.sketch.Edit(app, *s, sk->id);
+            Json points = Json::array();
+            for (const auto& p : sk->sketch.points)
+                if (!p.isOrigin) points.push_back({p.pos.x, p.pos.y});
+            return {{"points", points}, {"constraints", sk->sketch.constraints.size()}};
+        }
+        throw std::runtime_error("sketch not found");
+    }
+    if (op == "sheet175") {
+        auto* s = app.Doc();
+        if (!s || !s->drawing) throw std::runtime_error("drawing expected");
+        DrawingState disk;
+        const bool saved = request.value("saved", false);
+        if (saved) {
+            auto reopened = drawing::LoadDrawing(s->path);
+            if (!reopened || reopened->sheets.empty()) throw std::runtime_error("cannot reopen drawing");
+            disk.drawing = std::move(*reopened);
+            disk.savedAt = s->path;
+        }
+        auto& d = saved ? disk : *s->drawing;
+        const auto canvas = Canvas175("##drawing-sheet_");
+        const auto mid = canvas.GetCenter();
+        Json out = {{"ready", canvas.GetWidth() > 0 && d.zoom > 0}, {"dimensions", Json::array()}};
+        auto& views = DrawingViews::Of(d);
+        for (const auto& v : drawing::ViewsOf(d.Sheet())) {
+            if (v.direction != drawing::ViewDirection::Top) continue;
+            const auto* lines = saved ? nullptr : views.Lines(app.workspace, d, v);
+            out["marks"] = lines ? lines->marks.size() : 0;
+            out["origin"] = {mid.x + (v.at.x - d.center.x) * d.zoom, mid.y - (v.at.y - d.center.y) * d.zoom};
+            out["scale"] = v.scale.Value() * d.zoom;
+            for (const auto& dim : drawing::DimensionsOf(d.Sheet())) {
+                if (dim.view != v.id) continue;
+                Json item = {{"refs", dim.edges}};
+                const auto edges = views.Edges(app.workspace, d, v, dim.edges);
+                if (const auto m = drawing::MeasureOf(v, dim, edges)) item["value"] = m->value;
+                out["dimensions"].push_back(item);
+            }
+        }
+        return out;
+    }
     if (op == "project") return Project(app, request, false);
     if (op == "sketch_project") return Project(app, request, true);
     if (op == "run") return {{"reply", Json::parse(scripting::Run(app, request.at("request").dump()))}};
@@ -204,6 +269,10 @@ void BeginFrame() {
 #if defined(IMGUI_ENABLE_TEST_ENGINE)
     ImGui::GetCurrentContext()->TestEngineHookItems = true;
 #endif
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        ++s.clicks;
+        s.lastClick = ImGui::GetIO().MouseClickedPos[0];
+    }
     s.building.clear();
     s.index.clear();
 }
@@ -230,7 +299,8 @@ bool Poll(AppContext& app) {
     try {
         const Json request = Json::parse(text.str());
         if (request.contains("id")) id = request["id"];
-        changed = request.value("op", std::string()) == "run";
+        const auto op = request.value("op", std::string());
+        changed = op == "run" || op == "action175" || (op == "sketch175" && request.value("edit", false));
         reply = Answer(app, request);
         reply["ok"] = true;
     } catch (const std::exception& e) {

@@ -327,6 +327,22 @@ assembly::GeometryRef GeometryArg(Session& s, const Json& v, const char* what, C
     return *g;
 }
 
+bool JointConflicts(const assembly::Assembly& current, const assembly::Constraint& candidate) {
+    // Preview only the solver data. A failed joint must not consume an ID
+    // or an undo step, and the assembly's pictures are irrelevant here.
+    assembly::Assembly trial;
+    trial.components = current.components;
+    trial.constraints = current.constraints;
+    trial.Ids().Reserve(ObjectId{current.Ids().Last()});
+    const ObjectId id = trial.AddConstraint(candidate).id;
+    assembly::Solve(trial);
+    const auto failed = assembly::ConstraintState::Failed;
+    if (trial.FindConstraint(id)->state == failed) return true;
+    for (std::size_t i = 0; i < current.constraints.size(); ++i)
+        if (current.constraints[i].state != failed && trial.constraints[i].state == failed) return true;
+    return false;
+}
+
 Json Constrain(AppContext& app, const Json& args) {
     Session&       s  = ActiveAssembly(app);
     Solved(s);
@@ -367,8 +383,12 @@ Json Constrain(AppContext& app, const Json& args) {
             c.limits = {true, Sane(r[0].get<double>(), "range") * k, Sane(r[1].get<double>(), "range") * k};
         }
     }
+    if (assembly::IsJoint(c.type)) {
+        assembly::FitJoint(st.assembly, c);
+        if (c.type != ConstraintType::Rotational && JointConflicts(st.assembly, c))
+            Fail(Tr("Зависимость не выполняется: детали нельзя поставить так, как она требует"));
+    }
     st.Checkpoint(assembly::IsJoint(c.type) ? N_("Соединение") : N_("Зависимость"));
-    if (assembly::IsJoint(c.type)) assembly::FitJoint(st.assembly, c);
     const ObjectId id = st.assembly.AddConstraint(c).id;
     st.assembly.Touch();
     st.selected = id;
@@ -387,16 +407,24 @@ Json EditConstraint(AppContext& app, const Json& args) {
     AssemblyState& st = *s.assembly;
     assembly::Constraint* c = st.assembly.FindConstraint(Id(args, "id"));
     if (!c) Fail("Нет такой зависимости (assembly.components → constraints)");
+    assembly::Constraint edited = *c;
+    if (Has(args, "offset")) edited.value = Number(args, "offset");
+    if (Has(args, "angle")) edited.value = Number(args, "angle") * kPi / 180.0;
+    if (Has(args, "flipped")) edited.flipped = Flag(args, "flipped", false);
+    if (Has(args, "suppressed")) edited.suppressed = Flag(args, "suppressed", false);
+    if (Has(args, "locked")) {
+        edited.locked = Flag(args, "locked", false);
+        if (edited.type == ConstraintType::Slider && edited.locked && !c->locked && !Has(args, "position"))
+            edited.position = assembly::JointPosition(st.assembly, *c).value_or(c->position);
+    }
+    if (Has(args, "position")) {
+        const double position = Number(args, "position");
+        edited.position = assembly::MotionOf(edited.type) == assembly::JointMotion::Rotation ? position * kPi / 180.0 : position;
+    }
+    if (Has(args, "name")) edited.name = Text(args, "name");
     st.Checkpoint(N_("Изменить зависимость"));
-    if (Has(args, "offset")) c->value = Number(args, "offset");
-    if (Has(args, "angle")) c->value = Number(args, "angle") * kPi / 180.0;
-    if (Has(args, "flipped")) c->flipped = Flag(args, "flipped", false);
-    if (Has(args, "suppressed")) c->suppressed = Flag(args, "suppressed", false);
-    if (Has(args, "locked")) c->locked = Flag(args, "locked", false);
-    if (Has(args, "position"))
-        c->position = assembly::MotionOf(c->type) == assembly::JointMotion::Rotation ? Number(args, "position") * kPi / 180.0 : Number(args, "position");
-    if (Has(args, "name")) c->name = Text(args, "name");
-    const ObjectId id = c->id;
+    const ObjectId id = edited.id;
+    *c = std::move(edited);
     st.assembly.Touch();
     Solved(s);
     return ConstraintJson(*st.assembly.FindConstraint(id));

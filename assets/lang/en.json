@@ -1096,6 +1096,7 @@
     "Не найдена кромка отверстия с другой стороны — гайку некуда поставить": "The hole edge on the other side was not found — nowhere to place the nut",
     "Не найдено граней: {}": "Faces not found: {}",
     "Не найдено рёбер: {}": "Edges not found: {}",
+    "Не найдено рёбер: {}. Операция «{}» выполнена частично. Обработано рёбер: {} из {}. Пропущены швы у {}": "Edges not found: {}. “{}” partially completed. Processed {} of {} edges. Skipped seams at {}",
     "Не нужно": "Not needed",
     "Не подкрашивать": "No tint",
     "Не подходит для «{}». {}": "Not suitable for “{}”. {}",

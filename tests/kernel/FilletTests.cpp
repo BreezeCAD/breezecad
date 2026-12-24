@@ -135,7 +135,12 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
     check({rim->ref}, FeatureState::Ok);
     check({rim->ref, rim->ref}, FeatureState::Ok);   // already in the contour, not a missing edge
     check({rim->ref, seam->ref}, FeatureState::Warning);
+    // The box edge cannot exist on this cylinder. Losing its reference must
+    // not hide the location of the skipped seam among the two found edges.
+    check({seam->ref, TopFrontEdge(), rim->ref}, FeatureState::Warning);
+    CHECK(fillet.status.message.find("Не найдено рёбер: 1") != std::string::npos);
     check({seam->ref, rim->ref}, FeatureState::Warning);
+    CHECK(fillet.status.message.find("Не найдено рёбер") == std::string::npos);
     check({seam->ref}, FeatureState::Error);
     check({rim->ref}, FeatureState::Ok);
 }

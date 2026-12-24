@@ -179,3 +179,12 @@ TEST_CASE("Desktop scale distinguishes manual scale, system DPI and backing dens
     CHECK(DesktopScale(0, 1.5f, 1, 2400, 1350) == doctest::Approx(1.5f));
     CHECK(DesktopScale(0, 2, 2, 2400, 1350) == doctest::Approx(DesktopScale(0, 1, 1, 2400, 1350)));
 }
+
+TEST_CASE("Desktop Auto preserves room for a document in a small client" * doctest::test_suite("fast")) {
+    CHECK(DesktopScale(0, 1, 1, 5120, 2880, 800, 500) == doctest::Approx(1.0f));
+    CHECK(DesktopScale(0, 2, 2, 5120, 2880, 800, 500) == doctest::Approx(1.0f));
+    CHECK(DesktopScale(0, 1, 1, 5120, 2880, 800, 1000) == doctest::Approx(1.0f));
+    CHECK(DesktopScale(0, 1, 1, 5120, 2880, 2600, 1600) == doctest::Approx(2.25f));
+    CHECK(DesktopScale(0, 1, 1, 2400, 1350, 1200, 700) == doctest::Approx(DesktopScale(0, 1, 1, 2400, 1350)));
+    CHECK(DesktopScale(1.25, 1, 1, 5120, 2880, 800, 500) == doctest::Approx(1.25f));
+}

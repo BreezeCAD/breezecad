@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "app/DesktopScale.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
 
@@ -652,14 +653,9 @@ float Application::ChooseScale() const {
     if (myShell.mobile.phone) return chosen > 0 ? std::clamp(chosen, 1.0f, 1.6f) : 1.0f;
     return chosen > 0 ? chosen : 1.25f;
 #endif
-    if (mySettings.uiScale > 0) return static_cast<float>(mySettings.uiScale);
-    // The screen's density, then small enough that the layout (about
-    // 1280 x 720 design pixels) fits a small screen such as 1366 x 768.
-    float scale = myWindow.ContentScale() / myFramebufferScale;
     int x = 0, y = 0, w = 0, h = 0;
-    myWindow.MonitorWorkArea(x, y, w, h);
-    if (w > 0 && h > 0) scale = std::min({scale, static_cast<float>(w) / 1280.0f, static_cast<float>(h) / 700.0f});
-    return std::clamp(scale, 0.75f, 3.0f);
+    if (mySettings.uiScale == 0) myWindow.MonitorWorkArea(x, y, w, h);
+    return DesktopScale(mySettings.uiScale, myWindow.ContentScale(), myFramebufferScale, w, h);
 }
 
 void Application::ApplyScaleIfChanged() {

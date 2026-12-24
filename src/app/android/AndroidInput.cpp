@@ -1,6 +1,9 @@
 #include "app/android/AndroidInput.h"
 
+#include "core/Log.h"
+
 #include "platform/Android.h"
+#include "platform/Mobile.h"
 #include "platform/Window.h"
 
 #include <chrono>
@@ -89,6 +92,11 @@ int Motion(const AInputEvent* e, const InputSink& sink) {
         p.action = a;
         p.x = AMotionEvent_getX(e, i) / sink.density;
         p.y = AMotionEvent_getY(e, i) / sink.density;
+        if (p.tool == mobile::PointerTool::Stylus && (a == mobile::PointerAction::Down || a == mobile::PointerAction::Up)) {
+            static const bool logStylus = platform::android::TestCommands().find("stylus-probe") != std::string::npos;
+            if (logStylus)
+                log::Info("Touch: stylus probe {} at {:.0f},{:.0f}", a == mobile::PointerAction::Down ? "down" : "up", p.x, p.y);
+        }
         p.time = now;
         if (p.tool == mobile::PointerTool::Mouse) {
             p.buttons = (state & AMOTION_EVENT_BUTTON_PRIMARY ? 1 : 0) | (state & AMOTION_EVENT_BUTTON_SECONDARY ? 2 : 0) |

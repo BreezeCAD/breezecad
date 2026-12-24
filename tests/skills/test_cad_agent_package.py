@@ -153,11 +153,32 @@ class PackageTests(unittest.TestCase):
         self.dump(self.tools, tools)
         self.check_cli("incompatible_tools", *args)
         tool["annotations"]["readOnlyHint"] = True
+        tool["annotations"]["openWorldHint"] = True
+        self.dump(self.tools, tools)
+        self.check_cli("incompatible_tools", *args)
+        tool["annotations"]["openWorldHint"] = False
         tools["result"]["tools"].append(tool)
         self.dump(self.tools, tools)
         self.check_cli("incompatible_tools", *args)
 
-    def test_malformed_catalog_does_not_echo_input(self):
+    def test_malformed_handshake_does_not_echo_input(self):
+        args = ("--approve", self.approval(), *self.handshake())
+        for capabilities in (None, {}, {"tools": False}):
+            with self.subTest(capabilities=capabilities):
+                init = json.loads(json.dumps(INIT))
+                if capabilities is None:
+                    del init["result"]["capabilities"]
+                else:
+                    init["result"]["capabilities"] = capabilities
+                self.dump(self.initialize, init)
+                self.check_cli("invalid_handshake", *args)
+
+        self.dump(self.initialize, INIT)
+        cursor = json.loads(json.dumps(TOOLS))
+        cursor["result"]["nextCursor"] = "page-2"
+        self.dump(self.tools, cursor)
+        self.check_cli("invalid_handshake", *args)
+
         correct = json.dumps(TOOLS)
         self.tools.write_text('{"result": "PRIVATE_MODEL_PATH", ' + correct[1:], encoding="utf-8")
         reply = self.check_cli("invalid_handshake", "--approve", self.approval(), *self.handshake())

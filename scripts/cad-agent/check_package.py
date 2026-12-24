@@ -92,6 +92,9 @@ def check_mcp(manifest, initialize_path, tools_path):
         return result("incompatible_breezecad")
     if initialize.get("protocolVersion") not in compatibility["mcpProtocol"]:
         return result("incompatible_mcp")
+    capabilities = initialize.get("capabilities")
+    if not isinstance(capabilities, dict) or not isinstance(capabilities.get("tools"), dict):
+        return result("invalid_handshake")
 
     tools = catalog.get("tools")
     if (not isinstance(tools, list) or "nextCursor" in catalog

@@ -192,7 +192,15 @@ bool Enabled() { return S().on; }
 
 void Name(std::string_view kind, std::string_view text) {
     State& s = S();
-    if (!s.on || s.building.empty()) return;
+    if (!s.on) return;
+#if !defined(IMGUI_ENABLE_TEST_ENGINE)
+    // This diagnostic branch uses the ordinary package. Record only the
+    // rectangle of the tree row that has just called probe::Name.
+    if (kind != "tree") return;
+    s.building.emplace_back();
+    s.building.back().rect = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+#endif
+    if (s.building.empty()) return;
     Item& item = s.building.back();
     item.label = std::string(kind) + ":" + std::string(text);
     item.hasLabel = true;

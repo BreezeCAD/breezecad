@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "bench"))
@@ -60,6 +61,82 @@ def model(bench):
             "faces": bench.run("part.faces")["faces"], "appearances": bench.run("appearance.list")["document"]}
 
 
+def assembly_model(bench, ids):
+    return {"components": bench.run("assembly.components")["components"],
+            "faces": [bench.run("assembly.faces", component=i, limit=0) for i in ids]}
+
+
+def assembly_probe(bench):
+    part, plain, override = (Path(work) / f"{name}.bzc" for name in ("plate", "assembly-plain", "assembly-override"))
+    bench.run("app.new_part")
+    sketch = bench.run("sketch.create", plane="XY")["id"]
+    bench.run("sketch.add", sketch=sketch, items=[
+        {"type": "rectangle", "center": [0, 0], "width": 24, "height": 18, "dimensions": False}])
+    bench.run("feature.extrude", sketch=sketch, operation="new_body", distance=5)
+    bench.run("part.set_appearance", appearance="std.plastic.red")
+    bench.settle()
+    bench.run("doc.save", path=str(part))
+    bench.run("doc.close", discard_changes=True)
+    bench.run("assembly.new")
+    ids = [bench.run("assembly.place", file=str(part), at=[x, 0, 0], grounded=True)["id"] for x in (-18, 18)]
+    bench.run("doc.save", path=str(plain))
+    geometry = assembly_model(bench, ids)
+    if len(set(ids)) != 2 or any(len(c["faces"]) != 6 for c in geometry["faces"]):
+        raise AssertionError("assembly fixture does not have two separate solid instances")
+    bench.run("doc.close", discard_changes=True)
+    with ZipFile(plain) as original, ZipFile(override, "w", ZIP_DEFLATED) as patched:
+        for entry in original.namelist():
+            data = original.read(entry)
+            if entry == "document.json":
+                assembly = json.loads(data)
+                # No SDK command edits instance overrides. Set just this
+                # appearance in the generated fixture's documented archive.
+                assembly["look"] = {
+                    "appearances": [{"id": "std.pc.clear", "name": "Clear polycarbonate", "face": "#E6F0F847",
+                                     "edges": "#7D8C99", "finish": "glass"}],
+                    "bodies": [{"body": ids[0], "appearance": "std.pc.clear"}], "faces": []}
+                data = json.dumps(assembly).encode()
+            patched.writestr(entry, data)
+
+    options = {**capture, "background": "transparent"}
+    frames = {}
+    cameras = []
+    viewport_red = {}
+    for label, file in (("assembly-plain", plain), ("assembly-override", override)):
+        bench.run("app.open", path=str(file))
+        cameras.append(bench.run("view.set", view="top", style="shaded_with_edges")["camera"])
+        state = bench.settle()
+        screenshot = proof / f"{label}-viewport.png"
+        shutil.copyfile(bench.shot_png(f"{label}-viewport"), screenshot)
+        left, top, right, bottom = map(int, state["scene"])
+        width, height = right - left, bottom - top
+        counts = []
+        for x in (left + width // 8, left + width // 2):
+            area = f"{3 * width // 8}x{height // 2}+{x}+{top + height // 4}"
+            pixels = subprocess.check_output(["convert", str(screenshot), "-crop", area, "-depth", "8", "rgb:-"])
+            counts.append(sum(r > 70 and r > 1.4 * max(g, b) for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3])))
+        viewport_red[label] = counts
+        bench.run("view.set", style="wireframe")
+        bench.settle()
+        frames[label] = bench.run("view.render", **options)
+        save_png(label, frames[label])
+        if assembly_model(bench, ids) != geometry or bench.run("view.set")["camera"] != cameras[-1]:
+            raise AssertionError(f"assembly capture changed CAD ids, geometry or camera: {label}")
+    if cameras[0] != cameras[1]:
+        raise AssertionError("assembly control changed the camera")
+    for look in ("glass_lite", "cinematic"):
+        save_png(f"assembly-override-{look}", bench.run(command, look=look, **options))
+    baseline = viewport_red["assembly-plain"]
+    overridden = viewport_red["assembly-override"]
+    with (proof / "assembly.json").open("w") as report:
+        json.dump({"camera": cameras[0], "geometry": geometry, "viewport_red_pixels": viewport_red,
+                   "stock_override_pixel_identical": frames["assembly-plain"] == frames["assembly-override"]}, report, indent=2)
+    if min(baseline) < 200 or overridden[0] > 0.3 * baseline[0] or overridden[1] < 0.7 * baseline[1]:
+        raise AssertionError(f"viewport did not show the two different instance looks: {viewport_red}")
+    print(f"MikeView assembly stock reflects instance override: {frames['assembly-plain'] != frames['assembly-override']}")
+    return ids, geometry, options
+
+
 def disable(bench):
     bench.key("ctrl+k")
     bench.type("Settings")
@@ -96,9 +173,9 @@ try:
         else:
             # Repeat real viewport style changes and camera moves between
             # calls instead of reusing a prior PNG response.
-            for view, style, look in (("iso", "shaded_with_edges", "cinematic"),
+            for view, style, look in (("iso", "shaded", "cinematic"),
                                       ("top", "wireframe", "glass_lite"),
-                                      ("iso", "shaded_with_edges", "glass_lite"),
+                                      ("iso", "shaded", "glass_lite"),
                                       ("top", "wireframe", "cinematic")):
                 camera = bench.run("view.set", view=view, style=style)["camera"]
                 bench.settle()
@@ -118,12 +195,18 @@ try:
                     raise AssertionError(f"camera/style replay returned identical profile pixels: {view}")
         if model(bench) != before:
             raise AssertionError("profile replay changed the document")
+        if expected == "bridge":
+            ids, disabled_geometry, options = assembly_probe(bench)
+            read_geometry = lambda: assembly_model(bench, ids)
+        else:
+            disabled_geometry, options = before, capture
+            read_geometry = lambda: model(bench)
         camera = bench.run("view.set")["camera"]
-        stock = bench.run("view.render", **capture)
+        stock = bench.run("view.render", **options)
         disable(bench)
-        if model(bench) != before or bench.run("view.set")["camera"] != camera:
+        if read_geometry() != disabled_geometry or bench.run("view.set")["camera"] != camera:
             raise AssertionError("disabling the probe changed the document or camera")
-        after = bench.run("view.render", **capture)
+        after = bench.run("view.render", **options)
         if stock != after:
             raise AssertionError("ordinary capture changed after unloading the probe")
         save_png("stock-before-disable", stock)

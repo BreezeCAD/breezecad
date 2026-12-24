@@ -74,12 +74,10 @@ TEST_CASE("fillet rounds a box edge") {
     CHECK(model.Volume() == doctest::Approx(kBoxVolume - (1 - kPi / 4) * 25 * 120).epsilon(1e-4));
 }
 
-TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
-    doc::Document d;
+static std::pair<EdgeReference, EdgeReference> CylinderEdges(doc::Document& d, kernel::Model& model) {
     auto& sketch = AddSketch(d);
     AddCircle(d, sketch, {0, 0}, 10);
     AddExtrude(d, sketch.id, "20");
-    kernel::Model model;
     model.Rebuild(d);
 
     // Use the actual part.edges references, including the seam of the lateral face.
@@ -90,7 +88,13 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
     });
     REQUIRE(rim != t.edges.end());
     REQUIRE(seam != t.edges.end());
+    return {rim->ref, seam->ref};
+}
 
+TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
+    doc::Document d;
+    kernel::Model model;
+    const auto [rim, seam] = CylinderEdges(d, model);
     auto f = std::make_unique<doc::FilletFeature>();
     f->id = d.Ids().Next();
     f->name = d.UniqueFeatureName("Сопряжение");
@@ -107,7 +111,7 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         if (expected != FeatureState::Ok) CHECK_FALSE(fillet.status.message.empty());
         else CHECK(fillet.status.message.empty());
         if (expected == FeatureState::Warning) {
-            const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam->start.x, seam->start.y);
+            const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
             CHECK(fillet.status.message.find(location) != std::string::npos);
             CHECK(fillet.status.message.find("1 рёбрах из 2") != std::string::npos);
         }
@@ -132,17 +136,81 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         CHECK(torus->boxMin.z == doctest::Approx(18).epsilon(1e-7));
         CHECK(torus->boxMax.z == doctest::Approx(20).epsilon(1e-7));
     };
-    check({rim->ref}, FeatureState::Ok);
-    check({rim->ref, rim->ref}, FeatureState::Ok);   // already in the contour, not a missing edge
-    check({rim->ref, seam->ref}, FeatureState::Warning);
+    check({rim}, FeatureState::Ok);
+    check({rim, rim}, FeatureState::Ok);   // already in the contour, not a missing edge
+    check({rim, seam}, FeatureState::Warning);
     // The box edge cannot exist on this cylinder. Losing its reference must
     // not hide the location of the skipped seam among the two found edges.
-    check({seam->ref, TopFrontEdge(), rim->ref}, FeatureState::Warning);
+    check({seam, TopFrontEdge(), rim}, FeatureState::Warning);
     CHECK(fillet.status.message.find("Не найдено рёбер: 1") != std::string::npos);
-    check({seam->ref, rim->ref}, FeatureState::Warning);
+    check({seam, rim}, FeatureState::Warning);
     CHECK(fillet.status.message.find("Не найдено рёбер") == std::string::npos);
-    check({seam->ref}, FeatureState::Error);
-    check({rim->ref}, FeatureState::Ok);
+    check({seam}, FeatureState::Error);
+    check({rim}, FeatureState::Ok);
+}
+
+TEST_CASE("a cylinder seam cannot silently count as a bevelled edge") {
+    using doc::ChamferMode;
+    doc::Document d;
+    kernel::Model model;
+    const auto [rim, seam] = CylinderEdges(d, model);
+    auto f = std::make_unique<doc::ChamferFeature>();
+    f->id = d.Ids().Next();
+    f->name = d.UniqueFeatureName("Фаска");
+    f->distance.expression = "2";
+    f->distance2.expression = "3";
+    f->angle.expression = "30";
+    auto& bevel = *f;
+    d.Insert(std::move(f), d.FeatureCount());
+    const auto check = [&](std::vector<EdgeReference> edges, FeatureState expected, double across, double down) {
+        CAPTURE(across);
+        CAPTURE(down);
+        bevel.edges = std::move(edges);
+        d.MarkChanged(2);
+        model.Rebuild(d);
+        INFO(bevel.status.message);
+        CHECK(bevel.status.state == expected);
+        if (expected == FeatureState::Warning) {
+            const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
+            CHECK(bevel.status.message.find(location) != std::string::npos);
+            CHECK(bevel.status.message.find("Фаска") != std::string::npos);
+        } else if (expected == FeatureState::Ok) CHECK(bevel.status.message.empty());
+        else CHECK_FALSE(bevel.status.message.empty());
+        REQUIRE(model.GetImpl().bodies.size() == 1);
+        CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+        const auto result = kernel::DescribeTopology(model);
+        constexpr double cylinder = kPi * 100 * 20;
+        if (expected == FeatureState::Error) {
+            CHECK(model.Volume() == doctest::Approx(cylinder).epsilon(1e-9));
+            CHECK(result.faces.size() == 3);
+            return;
+        }
+        // The centroid of the removed right triangle travels at radius 10 - across/3.
+        const double removed = kPi * across * down * (10 - across / 3);
+        CHECK(model.Volume() == doctest::Approx(cylinder - removed).epsilon(1e-8));
+        const auto cone = std::ranges::find(result.faces, SurfaceKind::Cone, &kernel::FaceInfo::kind);
+        REQUIRE(cone != result.faces.end());
+        CHECK(cone->boxMin.z == doctest::Approx(20 - down).epsilon(1e-7));
+        CHECK(cone->boxMax.z == doctest::Approx(20).epsilon(1e-7));
+        const auto top = std::ranges::find_if(result.faces, [](const auto& face) {
+            return face.kind == SurfaceKind::Plane && face.normal.z > 0.99;
+        });
+        REQUIRE(top != result.faces.end());
+        CHECK(top->area == doctest::Approx(kPi * (10 - across) * (10 - across)).epsilon(1e-8));
+    };
+    check({rim}, FeatureState::Ok, 2, 2);
+    check({rim, rim}, FeatureState::Ok, 2, 2);
+    check({rim, seam}, FeatureState::Warning, 2, 2);
+    check({seam}, FeatureState::Error, 0, 0);
+    bevel.mode = ChamferMode::TwoDistances;
+    check({seam, rim}, FeatureState::Warning, 2, 3);
+    bevel.FlipAt(1);
+    check({seam, TopFrontEdge(), rim}, FeatureState::Warning, 3, 2);
+    CHECK(bevel.status.message.find("Не найдено рёбер: 1") != std::string::npos);
+    bevel.flippedEdges.clear();
+    bevel.mode = ChamferMode::DistanceAngle;
+    check({rim, seam}, FeatureState::Warning, 2, 2 / std::sqrt(3.0));
+    check({rim}, FeatureState::Ok, 2, 2 / std::sqrt(3.0));
 }
 
 TEST_CASE("the edge is found again after the box changes size") {

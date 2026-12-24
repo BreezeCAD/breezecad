@@ -157,3 +157,36 @@ done
 shopt -u nullglob
 echo "  removed unused: $removed"
 echo "Done."
+
+# #29 diagnostic PR only: capture the stock executable's startup output.
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_HEAD_REF:-}" == fix/29-windows-mcp-startup-20261224 &&
+      "${RUNNER_OS:-}" == Windows && "$BIN_DIR/$EXE_NAME" == dist/BreezeCAD/breezecad.exe ]]; then
+    probe=$(mktemp -d)
+    trap 'rm -rf -- "$probe"' EXIT
+    mkdir -p release
+    report=release/bz-mcp-windows-startup.txt
+    shot=$(cygpath -w "$probe/first-frame.ppm")
+    app_log=$(cygpath -u "$APPDATA")/BreezeCAD/logs/breezecad.log
+    status=0
+    touch "$probe/before"
+    BZ_SCREENSHOT="$shot:40" PATH=/c/Windows/system32:/c/Windows \
+        /usr/bin/timeout 60 "./$EXE" > "$probe/stdout-stderr.log" 2>&1 || status=$?
+    {
+        printf 'checkout=%s\nrun=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID"
+        sha256sum "$EXE"
+        printf 'exit=%s\n' "$status"
+        if [[ -s "$probe/first-frame.ppm" ]]; then
+            printf 'first_frame=yes\n'
+        else
+            printf 'first_frame=no\n'
+        fi
+        echo '--- captured startup output ---'
+        grep -aiE 'BreezeCAD .*starting|GLFW|WGL|OpenGL|Graphics|Fatal' "$probe/stdout-stderr.log" || true
+        if [[ "$app_log" -nt "$probe/before" ]]; then
+            echo '--- newly written application log ---'
+            grep -aiE 'BreezeCAD .*starting|GLFW|WGL|OpenGL|Graphics|Fatal' "$app_log" || true
+        fi
+    } > "$report"
+    cat "$report"
+fi

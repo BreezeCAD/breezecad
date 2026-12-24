@@ -79,3 +79,105 @@ else
     echo "package-linux: $OUT/BreezeCAD-linux.tar.gz"
 fi
 rm -rf "$stage"
+
+# Temporary archive regression for the notices draft. Run when both files exist.
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_HEAD_REF:-}" == fix/linux-package-notices-20261224 && "$BETA" == --beta ]]; then
+    python3 - "$HERE" "$BIN" "$OUT" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+repo, binaries, output = map(Path, sys.argv[1:])
+plain = output / "BreezeCAD-linux.tar.gz"
+beta = output / "BreezeCAD-beta-linux.tar.gz"
+conda = Path(os.environ["CONDA_PREFIX"]) if os.environ.get("CONDA_PREFIX") else None
+owners = {}
+if conda:
+    for record in (conda / "conda-meta").glob("*.json"):
+        data = json.loads(record.read_text())
+        for filename in data.get("files", ()):
+            if filename.startswith("lib/"):
+                owners[conda / filename] = data
+ldd = subprocess.check_output(["ldd", str(binaries / "breezecad")], text=True)
+paths = {
+    match[1]: Path(match[2])
+    for line in ldd.splitlines()
+    if (match := re.match(r"^\s*(\S+)\s+=>\s+(/\S+)", line))
+}
+with tarfile.open(plain) as package:
+    sonames = sorted(Path(entry.name).name for entry in package if entry.isfile() and "/lib/" in entry.name)
+occt = set()
+seen = set()
+for soname in sonames:
+    path = paths[soname]
+    resolved = path.resolve()
+    if soname.startswith("libTK") and (root := resolved.parent.parent).joinpath("occt-build.txt").is_file():
+        print(f"SHIPPED {soname}: OCCT {root.joinpath('occt-build.txt').read_text().splitlines()[0]}")
+        occt.add(root)
+        continue
+    record = owners.get(resolved) or owners.get(path)
+    if not record:
+        owner = subprocess.run(["dpkg-query", "-S", str(resolved)], capture_output=True, text=True).stdout.strip().split(": ", 1)[0]
+        version = subprocess.run(["dpkg-query", "-W", "-f=${Version}", owner], capture_output=True, text=True).stdout if owner else ""
+        print(f"SHIPPED {soname}: distro {owner or 'unknown'} {version} (resolved {resolved})")
+        continue
+    identity = "-".join(record[key] for key in ("name", "version", "build"))
+    print(f"SHIPPED {soname}: Conda {identity} ({record.get('license', '?')})")
+    if identity in seen:
+        continue
+    seen.add(identity)
+    candidates = [Path((record.get("link") or {}).get("source") or "/nonexistent")]
+    if os.environ.get("MAMBA_ROOT_PREFIX"):
+        candidates.append(Path(os.environ["MAMBA_ROOT_PREFIX"]) / "pkgs" / identity)
+    for source in dict.fromkeys(candidates):
+        info = source / "info"
+        texts = ([info / "license.txt"] if (info / "license.txt").is_file() else []) + sorted(
+            path for path in (info / "licenses").rglob("*") if path.is_file()
+        )
+        print(f"CONDA NOTICE {identity}: {[str(path.relative_to(info)) for path in texts] or 'none in local cache'}")
+        if texts:
+            break
+
+expected = {
+    "LICENSE": repo / "LICENSE",
+    "assets/fonts/OFL.txt": repo / "assets/fonts/OFL.txt",
+    "assets/fonts/NotoSansArabic-LICENSE.txt": repo / "assets/fonts/NotoSansArabic-LICENSE.txt",
+    "licenses/ImGui.txt": repo / "third_party/imgui/LICENSE.txt",
+    "licenses/miniz.txt": repo / "third_party/miniz/LICENSE",
+    "licenses/nlohmann-json.txt": repo / "third_party/nlohmann/LICENSE.MIT",
+    "licenses/portable-file-dialogs.txt": repo / "third_party/pfd/COPYING",
+    "licenses/LunaSVG.txt": repo / "third_party/lunasvg/LICENSE",
+    "licenses/PlutoVG.txt": repo / "third_party/lunasvg/plutovg/LICENSE",
+    "licenses/PlutoVG-FreeType.txt": repo / "third_party/lunasvg/plutovg/source/FTL.TXT",
+}
+assert len(occt) == 1, f"Expected one shipped OCCT prefix, got {occt}"
+for name in ("LICENSE_LGPL_21.txt", "OCCT_LGPL_EXCEPTION.txt"):
+    texts = sorted(next(iter(occt)).rglob(name))
+    print(f"OCCT NOTICE {name}: {[str(path.relative_to(next(iter(occt)))) for path in texts]}")
+    assert texts and len({path.read_bytes() for path in texts}) == 1, f"Missing or conflicting installed OCCT copies of {name}: {texts}"
+    expected[f"licenses/OCCT/{name}"] = texts[0]
+
+failures = []
+for archive, root in ((plain, "BreezeCAD"), (beta, "BreezeCAD-beta/program")):
+    with tarfile.open(archive) as package:
+        for name, source in expected.items():
+            member = f"{root}/{name}"
+            try:
+                raw = package.extractfile(member)
+            except KeyError:
+                failures.append(f"{archive.name}: missing {member}")
+                continue
+            if raw is None or raw.read() != source.read_bytes():
+                failures.append(f"{archive.name}: {member} differs from {source.name}")
+        print(f"NOTICE CHECK {archive.name}: compared {len(expected)} exact sources")
+if failures:
+    for failure in failures:
+        print(f"::error title=Linux archive notices::{failure}")
+    raise SystemExit(1)
+PY
+fi

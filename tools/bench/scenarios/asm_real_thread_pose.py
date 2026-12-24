@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from asm_export_threads import volume
-from bench import check
+from bench import BenchError, check
 
 # Integrate the square of the radius over one pitch, with P/8 crest and P/6 root.
 PITCH = 1.25
@@ -86,13 +86,29 @@ def run(new):
         b.run("assembly.place", file=str(part), at=[20, 0, 0], rotate={"axis": [0, 1, 0], "angle": 90})
         b.settle()
         before = b.run("assembly.components")["components"]
+        print("before export", before, flush=True)
+        failures = []
         for path in (step, mesh, model):
             b.run("doc.export", path=str(path))
             shutil.copyfile(path, b.work / path.name)
-        check(before == b.run("assembly.components")["components"], "changed the assembly")
-        check(saved == part.read_bytes(), "changed the source")
-        verify("STL", stl(mesh))
-        verify("3MF", three_mf(model))
+            after = b.run("assembly.components")["components"]
+            print("after", path.suffix, after, flush=True)
+            if before != after:
+                failures.append(f"changed assembly.components after {path.suffix}")
+        if saved != part.read_bytes():
+            failures.append("changed the source")
+
+        # Retain every failure, but inspect independent output files even if
+        # the component snapshot or a different format failed its checks.
+        def inspect(label, reader, path):
+            try:
+                verify(label, reader(path))
+            except BenchError as exc:
+                print(label, exc, flush=True)
+                failures.append(f"{label}: {exc}")
+
+        inspect("STL", stl, mesh)
+        inspect("3MF", three_mf, model)
         check(b"B_SPLINE_SURFACE" in step.read_bytes(), "no swept surface in STEP")
         b.run("doc.close", discard_changes=True)
         b = new(file=str(step))
@@ -105,5 +121,6 @@ def run(new):
         back = Path(work) / "step-roundtrip.stl"
         b.run("doc.export", path=str(back))
         shutil.copyfile(back, b.work / back.name)
-        verify("STEP reimport", stl(back))
+        inspect("STEP reimport", stl, back)
         b.run("doc.close", discard_changes=True)
+        check(not failures, " | ".join(failures))

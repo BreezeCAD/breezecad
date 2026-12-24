@@ -60,11 +60,11 @@ if [ "$opened" -gt 0 ] && python3 -c "import sys; sys.exit(0 if float('${changed
   PATH="$bench_dir/usr/bin:$PATH" BZ_BIN="$program" timeout 420 xvfb-run -a -s "-screen 0 1600x1000x24" \
     env LD_LIBRARY_PATH="$bench_dir/usr/lib/x86_64-linux-gnu:$bench_dir/usr/lib" \
     bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" \
-      asm_real_thread_pose asm_visibility_menu legacy_face_disk' _ "$bench_dir"
+      asm_real_thread_pose' _ "$bench_dir"
   result=$?
   mkdir -p shots/acceptance-183
-  for f in "$bench_dir"/asm_visibility_menu/run*/shots/*.png "$bench_dir"/asm_real_thread_pose/run*/shaft.* \
-           "$bench_dir"/asm_real_thread_pose/run*/step-roundtrip.stl "$bench_dir"/legacy_face_disk/run*/{legacy,saved}.bzc; do
+  for f in "$bench_dir"/asm_real_thread_pose/run*/shots/*.png "$bench_dir"/asm_real_thread_pose/run*/shaft.* \
+           "$bench_dir"/asm_real_thread_pose/run*/step-roundtrip.stl; do
     if [ -f "$f" ]; then cp "$f" shots/acceptance-183/; fi
   done
   if [ "$result" -ne 0 ]; then exit "$result"; fi

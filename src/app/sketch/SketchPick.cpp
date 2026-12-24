@@ -182,33 +182,32 @@ bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<Obj
     const ObjectId origin = trial.EnsureOrigin(next);
     const bool x = target.axis == SketchAxis::X;
     bool changed = false;
+    std::vector<sketch::Constraint> implied;
     const auto apply = [&](ConstraintType type, ObjectId a, ObjectId b) {
         sketch::Constraint c;
         c.type = type;
         c.refs = {a, b, {}};
         if (sketch::IsRedundant(trial, c)) {
-            // A shared vertex may already lie on the axis. A fixed vertex
-            // away from it, however, makes the whole operation impossible.
-            const Vec2 d = trial.PositionOf(a) - trial.PositionOf(b);
-            if (type == ConstraintType::Horizontal) return std::abs(d.y) < 1e-7;
-            if (type == ConstraintType::Vertical) return std::abs(d.x) < 1e-7;
-            return d.Length() < 1e-7;
+            implied.push_back(c);
+        } else {
+            trial.AddConstraint(next, c);
+            changed = true;
         }
-        trial.AddConstraint(next, c);
-        changed = true;
-        return true;
     };
     const auto onTarget = [&](ObjectId p) {
-        if (p == origin) return true;
-        if (center) return apply(ConstraintType::Coincident, p, origin);
-        return apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, p, origin);
+        if (p == origin) return;
+        if (center) apply(ConstraintType::Coincident, p, origin);
+        else apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, p, origin);
     };
     const auto pair = [&](ObjectId a, ObjectId b) {
-        if (a == b) return onTarget(a);
+        if (a == b) {
+            onTarget(a);
+            return true;
+        }
         if (a == origin || b == origin) return false;
         // The perpendicular bisector of the segment must be the chosen
         // coordinate axis. No arbitrary fixed point on the grid is needed.
-        if (!center && !apply(x ? ConstraintType::Vertical : ConstraintType::Horizontal, a, b)) return false;
+        if (!center) apply(x ? ConstraintType::Vertical : ConstraintType::Horizontal, a, b);
         ObjectId line;
         for (const auto& l : trial.lines)
             if ((l.start == a && l.end == b) || (l.start == b && l.end == a)) {
@@ -217,24 +216,24 @@ bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<Obj
             }
         if (!line) line = trial.AddLine(next, a, b, true);
         for (const auto& c : trial.constraints)
-            if (c.type == ConstraintType::Midpoint && c.refs[1] == line) return onTarget(c.refs[0]);
-
-        sketch::Constraint mid;
-        mid.type = ConstraintType::Midpoint;
-        mid.refs[1] = line;
+            if (c.type == ConstraintType::Midpoint && c.refs[1] == line) {
+                onTarget(c.refs[0]);
+                return true;
+            }
         if (center) {
-            mid.refs[0] = origin;
-            if (sketch::IsRedundant(trial, mid))
-                return (trial.PositionOf(a) + trial.PositionOf(b)).Length() < 1e-7;
-            changed = true;
+            apply(ConstraintType::Midpoint, origin, line);
         } else {
+            sketch::Constraint mid;
+            mid.type = ConstraintType::Midpoint;
             mid.refs[0] = trial.AddPoint(next, (trial.PositionOf(a) + trial.PositionOf(b)) * 0.5);
+            mid.refs[1] = line;
+            trial.AddConstraint(next, mid);
+            onTarget(mid.refs[0]);
         }
-        trial.AddConstraint(next, mid);
-        return onTarget(mid.refs[0]);
+        return true;
     };
     if (picks.size() == 1 && !center && sk.FindPoint(picks[0])) {
-        if (!onTarget(picks[0])) return false;
+        onTarget(picks[0]);
     } else if (picks.size() == 2 && picks[0] != picks[1]) {
         if (sk.FindPoint(picks[0]) && sk.FindPoint(picks[1])) {
             if (!pair(picks[0], picks[1])) return false;
@@ -253,11 +252,20 @@ bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<Obj
     } else {
         return false;
     }
+    if (!sketch::Solve(trial).converged) return false;
+    // An implied midpoint may only reach the axis after the first pair
+    // moves. Check all skipped equations on the solved geometry, including
+    // conflicts such as a fixed vertex off the axis. Keep them out of sk.
+    if (!implied.empty()) {
+        auto check = trial;
+        auto scratch = next;
+        for (const auto& c : implied) check.AddConstraint(scratch, c);
+        if (!sketch::Analyze(check).converged) return false;
+    }
     if (!changed) {
         if (redundant) *redundant = true;
         return false;
     }
-    if (!sketch::Solve(trial).converged) return false;
     sk = std::move(trial);
     ids = next;
     return true;

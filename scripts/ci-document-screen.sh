@@ -65,6 +65,10 @@ if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
     "https://github.com/BreezeCAD/bz-module-mcp/releases/download/v1.0.0/$name" || exit 1
   printf '%s  %s\n' f48c38282962fe6a2e03e27440312574c6b1653ccf9ff91440eed3153faf1ba8 "$package" |
     sha256sum --check || exit 1
-  BZ_BIN="$program" BZ_MCP_TEST_PACKAGE="$package" timeout 180 xvfb-run -a -s "-screen 0 1600x1000x24" \
+  cp -a --reflink=auto "${program%/*}" "$work/app" || exit 1
+  candidate="$work/app/${program##*/}"
+  cmp --silent "$candidate" "$program" || exit 1
+  sha256sum "$candidate" || exit 1
+  BZ_BIN="$candidate" BZ_MCP_TEST_PACKAGE="$package" timeout 180 xvfb-run -a -s "-screen 0 1600x1000x24" \
     env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" mcp_local_release' _ "$work"
 fi

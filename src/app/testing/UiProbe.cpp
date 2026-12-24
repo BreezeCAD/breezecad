@@ -194,10 +194,11 @@ void Name(std::string_view kind, std::string_view text) {
     State& s = S();
     if (!s.on) return;
 #if !defined(IMGUI_ENABLE_TEST_ENGINE)
-    // The stock CI executable can expose the two MCP acceptance targets
-    // without ImGui test hooks. The probe only observes the actual items.
-    if ((kind != "seg" || !text.starts_with("settings-tab|")) &&
-        (kind != "module" || text != "install")) return;
+    // Observe the module installation path in stock CI builds without ImGui test hooks.
+    const bool settingsEntry = kind == "shell" && (text == "main-menu" || text == "settings");
+    const bool settingsTab = kind == "seg" && text.starts_with("settings-tab|");
+    const bool install = kind == "module" && text == "install";
+    if (!settingsEntry && !settingsTab && !install) return;
     const ImGuiContext& context = *ImGui::GetCurrentContext();
     Item observed;
     observed.id = context.LastItemData.ID;

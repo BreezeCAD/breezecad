@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import build_opener, ProxyHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
 from bench import check
 
@@ -39,6 +39,11 @@ def select_package(b, path):
     b.settle()
 
 
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def open_mcp(path):
     endpoint = json.loads(path.read_text(encoding="utf-8"))
     url = endpoint["url"]
@@ -49,7 +54,7 @@ def open_mcp(path):
           "module did not advertise the expected loopback endpoint")
     token = endpoint["token"]
     check(len(token) >= 16, "module did not issue an authorization token")
-    client = build_opener(ProxyHandler({}))
+    client = build_opener(ProxyHandler({}), NoRedirects())
     request_id = 0
 
     def rpc(method, params, auth=True, origin=False, notification=False):
@@ -84,10 +89,12 @@ def call(rpc, name, **args):
 
 
 def run(new):
-    b = new(settings={"language": "ru", "uiScale": 1.0}, env={"BZ_SETTINGS_TAB": "0", "XDG_CURRENT_DESKTOP": "GNOME"})
+    b = new(settings={"language": "ru", "uiScale": 1.0}, env={"XDG_CURRENT_DESKTOP": "GNOME"})
     module = Path(os.environ["BZ_MCP_TEST_PACKAGE"])
     endpoint = b.home / ".config" / "breezecad" / "mcp" / "connection.json"
     check(not endpoint.exists(), "MCP ran before any explicit installation")
+    b.click("shell:main-menu")
+    b.click("shell:settings")
     b.click("seg:settings-tab|Модули", window="##settings")
     bad = b.work / "invalid.bzmod"
     bad.write_text("not a module archive", encoding="utf-8")
@@ -97,10 +104,15 @@ def run(new):
           "the invalid archive did not produce the expected UI refusal")
     check(not endpoint.exists(), "a rejected archive activated MCP")
     select_package(b, module)
-    wait_for(endpoint.is_file, "the selected MCP package did not start")
+    notes = b.state()["notes"]
+    check(any(note["kind"] == "success" and "установлен и работает" in note["text"] for note in notes),
+          "Settings did not confirm the successful module installation")
+    check(endpoint.is_file(), "installed module did not write its loopback endpoint")
+    app_window = b._x("search", "--onlyvisible", "--name", "BreezeCAD", check=True).stdout.split()[0]
+    b._x("windowfocus", "--sync", app_window, check=True)
     b.key("Escape")
     b.gone("module:install", window="##settings")
-    print("MCP UI: invalid archive refused, official package activated after file selection", flush=True)
+    print("MCP UI: invalid archive refused, Settings confirmed the official package started", flush=True)
 
     rpc = open_mcp(endpoint)
     status, init = rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},

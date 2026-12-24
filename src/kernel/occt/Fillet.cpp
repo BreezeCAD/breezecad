@@ -9,12 +9,14 @@
 #include <Geom2d_Curve.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <Standard_Failure.hxx>
 #include <format>
 
 #include "core/FaultGuard.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "kernel/occt/EdgeMatch.h"
 #include "core/Math.h"
@@ -78,6 +80,10 @@ EdgeShape ShapeOf(const TopoDS_Edge& edge, const TopTools_IndexedDataMapOfShapeL
     return out;
 }
 
+// ApplyEdgeFeature joins two warnings at runtime. Mark the full key for the catalog extractor.
+[[maybe_unused]] constexpr auto kLostAndSkippedSeams =
+    N_("Не найдено рёбер: {}. Операция «{}» выполнена частично. Обработано рёбер: {} из {}. Пропущены швы у {}");
+
 void AppendLocation(std::string& where, Vec3 point) {
     if (!where.empty()) where += ", ";
     where += std::format("({:.2f}; {:.2f}; {:.2f})", point.x, point.y, point.z);
@@ -113,7 +119,7 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
         }
     try {
         Builder builder(body);
-        std::size_t missed = 0;
+        std::optional<TopTools_IndexedMapOfShape> distinct;
         std::string where;
         for (const TopoDS_Edge& e : edges) {
             add(builder, e, faces);
@@ -123,10 +129,14 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
             const auto* sides = faces.Seek(e);
             if (!sides || sides->IsEmpty() || !sides->First().IsSame(sides->Last())) continue;
             if (!BRep_Tool::IsClosed(e, TopoDS::Face(sides->First())) || builder.Contour(e) != 0) continue;
+            // EdgeRefs can repeat a pick. Keep the builder order (including flips)
+            // and collect distinct shapes only when a seam was actually skipped.
+            if (!distinct) distinct.emplace();
+            if (distinct->Contains(e)) continue;
+            distinct->Add(e);
             const BRepAdaptor_Curve c(e);
             const gp_Pnt p = c.Value((c.FirstParameter() + c.LastParameter()) / 2);
             AppendLocation(where, {p.X(), p.Y(), p.Z()});
-            ++missed;
         }
         // Leave the builder in this frame so it can be released after a fault.
         // A failed trial then reaches the same fallbacks as a normal refusal.
@@ -164,9 +174,13 @@ Expected<TopoDS_Shape> Build(const TopoDS_Shape& body, const std::vector<TopoDS_
         }
         // A rejected result must not pass its warning on to a later attempt.
         const auto accepted = [&](const TopoDS_Shape& shape) -> Expected<TopoDS_Shape> {
-            if (warning && missed)
+            if (warning && distinct) {
+                const int missed = distinct->Extent();
+                for (const auto& e : edges) distinct->Add(e);
+                const int total = distinct->Extent();
                 *warning = std::format("Операция «{}» выполнена частично. Обработано рёбер: {} из {}. Пропущены швы у {}",
-                                       what, edges.size() - missed, edges.size(), where);
+                                       what, total - missed, total, where);
+            }
             return shape;
         };
         TopoDS_Shape result = builder.Shape();

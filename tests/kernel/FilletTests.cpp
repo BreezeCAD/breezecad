@@ -148,7 +148,7 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
     // The box edge cannot exist on this cylinder. Losing its reference must
     // not hide the location of the skipped seam among the two found edges.
     check({seam, TopFrontEdge(), rim}, FeatureState::Warning);
-    CHECK(fillet.status.message.find("Не найдено рёбер: 1") != std::string::npos);
+    CHECK(fillet.status.message.starts_with("Не найдено рёбер: 1. Операция «Сопряжение» выполнена частично."));
     check({seam, rim}, FeatureState::Warning);
     CHECK(fillet.status.message.find("Не найдено рёбер") == std::string::npos);
     check({seam}, FeatureState::Error);
@@ -218,7 +218,7 @@ TEST_CASE("a cylinder seam cannot silently count as a bevelled edge") {
     check({seam, rim}, FeatureState::Warning, 2, 3);
     bevel.FlipAt(1);
     check({seam, TopFrontEdge(), rim}, FeatureState::Warning, 3, 2);
-    CHECK(bevel.status.message.find("Не найдено рёбер: 1") != std::string::npos);
+    CHECK(bevel.status.message.starts_with("Не найдено рёбер: 1. Операция «Фаска» выполнена частично."));
     bevel.flippedEdges.clear();
     bevel.mode = ChamferMode::DistanceAngle;
     check({seam}, FeatureState::Error, 0, 0);

@@ -339,6 +339,19 @@ void main() {
   vec3  t = (occWorldViewMatrixInverse * vec4(refract(-v, n, 0.63), 0.0)).xyz;
   float transmitted = smoothstep(-0.8, 0.6, t.z);
   colour = mix(colour, base.rgb * mix(0.65, 1.0, transmitted), 0.18);
+#ifdef BZ_STUDIO_GLASS
+  // Synthetic studio reflectors for the capture probe. The material and
+  // existing Fresnel/opacity are shared with the stock renderer.
+  vec3 ray = normalize(r);
+  float key = smoothstep(0.76, 0.97, dot(ray, normalize(vec3(-0.75, -0.5, 0.9))));
+  float fill = smoothstep(0.70, 0.97, dot(ray, normalize(vec3(0.44, 0.8, 0.55))));
+  sky = sky * 0.70 + key * vec3(0.76, 0.69, 0.60) + fill * vec3(0.25, 0.31, 0.41);
+  // A nominal sheet viewed obliquely has a longer optical path. Clamp the
+  // approximation near silhouettes; the CAD shape supplies no thickness map.
+  float path = min(3.2, 1.0 / max(facing, 0.28));
+  float absorption = 1.0 - exp(-0.30 * (path - 1.0));
+  colour = mix(colour, colour * mix(vec3(1.0), base.rgb, 0.55), absorption);
+#endif
   colour = mix(colour, sky, 0.3 + 0.6 * fresnel);
   float alpha = mix(max(base.a, 0.32), 1.0, fresnel * 0.7);
   if (!front) alpha *= 0.6;
@@ -946,31 +959,38 @@ struct Viewport::Impl {
 
     Handle(OpenGl_Context) GlContext() const { return driver->GetSharedContext(); }
 
-    mutable Handle(Graphic3d_ShaderProgram) glass;   ///< see kGlassFragment; made once
-    mutable bool                    glassFailed = false;
+    bool SupportsGlassShader() const {
+        const Handle(OpenGl_Context) gl = GlContext();
+        return !gl.IsNull() && gl->GraphicsLibrary() == Aspect_GraphicsLibrary_OpenGL && gl->IsGlGreaterEqual(3, 2);
+    }
+
+    bool cinematicGlass = false;  ///< only while making an explicit studio capture
+    mutable Handle(Graphic3d_ShaderProgram) glass, studioGlass;
+    mutable bool glassFailed = false;
 
     /// The plastic's program for a look, in the live view (else none: OCCT's own).
     Handle(Graphic3d_ShaderProgram) GlassFor(const doc::Appearance* a) const {
         if (!live || style == DisplayStyle::Transparent || a == nullptr || a->finish != doc::Finish::Glass || a->face.a >= 0.999f)
             return {};
-        if (glass.IsNull() && !glassFailed) {
-            const Handle(OpenGl_Context) gl = GlContext();
+        Handle(Graphic3d_ShaderProgram)& program = cinematicGlass ? studioGlass : glass;
+        if (program.IsNull() && !glassFailed) {
             // Desktop OpenGL 3.2+ (GLSL 1.50); the live view is off on phones (OpenGL ES).
-            if (gl.IsNull() || gl->GraphicsLibrary() != Aspect_GraphicsLibrary_OpenGL || !gl->IsGlGreaterEqual(3, 2)) {
+            if (!SupportsGlassShader()) {
                 glassFailed = true;
                 return {};
             }
-            glass = new Graphic3d_ShaderProgram();
-            glass->SetId("bz_glass_oit");
-            glass->SetHeader("#version 150");
-            glass->SetNbLightsMax(Graphic3d_ShaderProgram::THE_MAX_LIGHTS_DEFAULT);
-            glass->SetNbClipPlanesMax(Graphic3d_ShaderProgram::THE_MAX_CLIP_PLANES_DEFAULT);
-            glass->SetNbFragmentOutputs(2);
-            glass->SetOitOutput(Graphic3d_RTM_BLEND_OIT);
-            glass->AttachShader(Graphic3d_ShaderObject::CreateFromSource(Graphic3d_TOS_VERTEX, kGlassVertex));
-            glass->AttachShader(Graphic3d_ShaderObject::CreateFromSource(Graphic3d_TOS_FRAGMENT, kGlassFragment));
+            program = new Graphic3d_ShaderProgram();
+            program->SetId(cinematicGlass ? "bz_glass_oit_studio" : "bz_glass_oit");
+            program->SetHeader("#version 150");
+            program->SetNbLightsMax(Graphic3d_ShaderProgram::THE_MAX_LIGHTS_DEFAULT);
+            program->SetNbClipPlanesMax(Graphic3d_ShaderProgram::THE_MAX_CLIP_PLANES_DEFAULT);
+            program->SetNbFragmentOutputs(2);
+            program->SetOitOutput(Graphic3d_RTM_BLEND_OIT);
+            program->AttachShader(Graphic3d_ShaderObject::CreateFromSource(Graphic3d_TOS_VERTEX, kGlassVertex));
+            const std::string fragment = cinematicGlass ? std::string("#define BZ_STUDIO_GLASS\n") + kGlassFragment : kGlassFragment;
+            program->AttachShader(Graphic3d_ShaderObject::CreateFromSource(Graphic3d_TOS_FRAGMENT, fragment.c_str()));
         }
-        return glass;
+        return program;
     }
 
     /// Material for a colour and a finish: matte with a faint highlight,
@@ -1855,10 +1875,13 @@ constexpr int kPhotoTile = 512;   ///< a tile's side: a few milliseconds each on
 
 bool Viewport::BeginPhoto(const PhotoOptions& o) {
     Impl& m = *myImpl;
+    using Look = PhotoOptions::Look;
+    if (o.look != Look::Default && (m.photo || m.photoState == PhotoState::Done)) return false;
     CancelPhoto();
     if (m.GlContext().IsNull()) m.view->Redraw();
     if (m.GlContext().IsNull() || o.width < 16 || o.height < 16) return false;
     using Bg = PhotoOptions::Background;
+    if (o.look == Look::Cinematic && !m.SupportsGlassShader()) return false;
     auto job = std::make_unique<Impl::PhotoJob>();
     job->options = o;
     job->style = m.style;
@@ -1892,15 +1915,18 @@ bool Viewport::BeginPhoto(const PhotoOptions& o) {
         job->pictures[i].SetTopDown(true);
         job->pictures[i].InitZero(Image_Format_RGBA, static_cast<std::size_t>(o.width), static_cast<std::size_t>(o.height));
     }
-    // The bodies: shaded, with or without the edges (a see-through style
-    // stays so), in «Живой вид» whatever the window's setting.
-    const DisplayStyle shot = m.style == DisplayStyle::Transparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
-    if (shot != m.style) {
+    // The standard capture inherits the all-transparent display style.
+    // The explicit looks both use the document's own opacity and materials.
+    const bool inheritTransparent = o.look == Look::Default && m.style == DisplayStyle::Transparent;
+    const DisplayStyle shot = inheritTransparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+    const bool studio = o.look == Look::Cinematic;
+    m.photo = std::move(job);   // own the previous style before changing the scene
+    if (shot != m.style || m.cinematicGlass != studio) {
         m.style = shot;
+        m.cinematicGlass = studio;
         m.ApplyStyleAll();
     }
-    m.photo = std::move(job);
-    SetLive(true);   // after: UpdateTransparency sees the photo's view too
+    SetLive(o.look != Look::GlassLite);
     m.floorFor.reset();
     m.UpdateFloor();
     m.dirty = true;
@@ -1912,8 +1938,9 @@ void Viewport::Impl::EndPhoto() {
     std::unique_ptr<PhotoJob> job = std::move(photo);
     if (!job->fbo.IsNull()) job->view->View()->FBORelease(job->fbo);
     job->view->Remove();
-    if (job->style != style) {
+    if (job->style != style || cinematicGlass) {
         style = job->style;
+        cinematicGlass = false;
         ApplyStyleAll();
     }
     photoEndLive = job->live;
@@ -2045,8 +2072,13 @@ void Viewport::FinishPhoto() {
 
 std::optional<Image> Viewport::Photo(const PhotoOptions& o) {
     Impl& m = *myImpl;
-    if (!BeginPhoto(o)) return std::nullopt;
-    while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    try {
+        if (!BeginPhoto(o)) return std::nullopt;
+        while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    } catch (...) {
+        if (o.look != PhotoOptions::Look::Default && m.photo) CancelPhoto();
+        throw;
+    }
     FinishPhoto();
     return TakePhoto();
 }

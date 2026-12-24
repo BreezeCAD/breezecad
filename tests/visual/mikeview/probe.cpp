@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/resource.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -82,51 +83,74 @@ void MakeScene() {
 
 Json Model() {
     return {{"properties", Call("part.properties")}, {"tree", Call("part.tree")},
-            {"faces", Call("part.faces")}, {"appearances", Call("appearance.list").at("document")}};
+            {"faces", Call("part.faces").at("faces")}, {"appearances", Call("appearance.list").at("document")}};
 }
 
-Json Camera() {
-    return Call("view.snapshot", {{"current_camera", true}, {"width", 64}, {"height", 64}}).at("camera");
+Json ViewSnapshot() {
+    return Call("view.snapshot", {{"current_camera", true}, {"width", 192}, {"height", 144}});
 }
 
-void Capture(const char* id, const char* look, const char* background, Json& timings, int repeats = 1) {
+long ResidentKib() {
+    long total = 0, resident = 0;
+    std::ifstream statm("/proc/self/statm");
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    if (!(statm >> total >> resident) || pageSize <= 0) throw std::runtime_error("RSS unavailable");
+    return resident * (pageSize / 1024);
+}
+
+Json Capture(const char* id, const char* look, const char* background, Json& timings, int repeats = 1) {
     std::vector<double> milliseconds;
+    std::vector<long> rssKib;
     Json last;
     for (int i = 0; i < repeats; ++i) {
         const auto started = std::chrono::steady_clock::now();
         last = Call("view.render", {{"look", look}, {"background", background}, {"width", 480}, {"height", 360},
                                     {"floor", false}, {"edges", false}});
         milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+        rssKib.push_back(ResidentKib());
     }
     rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage) != 0) throw std::runtime_error("getrusage failed");
-    timings[id] = {{"capture_ms", milliseconds}, {"process_peak_rss_kib", usage.ru_maxrss}};
+    timings[id] = {{"capture_ms", milliseconds}, {"resident_rss_kib", rssKib}, {"process_peak_rss_kib", usage.ru_maxrss}};
     Write(std::string(id) + ".json", last);
+    return last;
 }
 
 void RecordScene() {
     if (Request("view.render", {{"look", "invalid"}}).at("ok").get<bool>())
         throw std::runtime_error("invalid look accepted");
-    const auto top = Call("view.set", {{"view", "top"}, {"style", "shaded"}}).at("camera");
+    const auto top = Call("view.set", {{"view", "top"}, {"style", "wireframe"}}).at("camera");
     const auto before = Model();
+    const auto frontBefore = ViewSnapshot();
     Json timings = Json::object();
-    const auto baseline = Call("view.render", {{"background", "dark"}, {"width", 480}, {"height", 360},
-                                               {"floor", false}, {"edges", false}});
+    const auto baseline = Capture("stock-front-dark", "default", "dark", timings);
     Capture("lite-front-dark", "glass_lite", "dark", timings, 5);
     Capture("studio-front-dark", "cinematic", "dark", timings, 5);
     Capture("lite-front-light", "glass_lite", "studio", timings);
     Capture("studio-front-light", "cinematic", "studio", timings);
     Capture("mask-front", "glass_lite", "transparent", timings);
-    if (top != Camera()) throw std::runtime_error("the front camera changed during capture");
-    if (baseline != Call("view.render", {{"look", "default"}, {"background", "dark"}, {"width", 480}, {"height", 360},
+    if (frontBefore != ViewSnapshot()) throw std::runtime_error("the front viewport changed during capture");
+    if (baseline != Call("view.render", {{"background", "dark"}, {"width", 480}, {"height", 360},
                                          {"floor", false}, {"edges", false}}))
         throw std::runtime_error("default capture changed after using the new looks");
-    const auto iso = Call("view.set", {{"view", "iso"}}).at("camera");
+    const auto iso = Call("view.set", {{"view", "iso"}, {"style", "shaded"}}).at("camera");
+    const auto obliqueBefore = ViewSnapshot();
     Capture("lite-iso-dark", "glass_lite", "dark", timings);
+    Capture("stock-iso-dark", "default", "dark", timings);
     Capture("studio-iso-dark", "cinematic", "dark", timings);
     Capture("studio-iso-light", "cinematic", "studio", timings);
-    if (iso != Camera()) throw std::runtime_error("the oblique camera changed during capture");
+    if (obliqueBefore != ViewSnapshot()) throw std::runtime_error("the oblique viewport changed during capture");
     if (before != Model()) throw std::runtime_error("capture changed the document");
+
+    // Negative image control. Change only the synthetic cover's appearance
+    // after checking the render-only invariant.
+    const auto cover = before.at("tree").at("bodies").at(0).at("id");
+    Call("part.set_appearance", {{"body", cover}, {"color", "#75B9E4"}, {"finish", "matte"}});
+    if (top != Call("view.set", {{"view", "top"}}).at("camera"))
+        throw std::runtime_error("matte control camera differs");
+    Capture("matte-front-dark", "cinematic", "dark", timings);
+    if (before.at("properties") != Call("part.properties")) throw std::runtime_error("material changed exact geometry");
+
     Write("scene.json", {{"geometry", before}, {"front_camera", top}, {"oblique_camera", iso}, {"timings", timings}});
 }
 

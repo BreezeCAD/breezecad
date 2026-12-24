@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "app/DesktopScale.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
 
@@ -60,6 +61,7 @@
 #include <fstream>
 #include <iterator>
 #include <thread>
+#include <utility>
 
 #if !defined(BZ_MOBILE)
 // Defined (non-static) in imgui_impl_glfw.cpp but not declared in its header.
@@ -109,9 +111,10 @@ Application::InputTap* TapOf(GLFWwindow* window) {
 }
 
 /// Marks the window as needing frames after any input.
-void OnAnyInput(GLFWwindow* window, Application::Wake wake) {
+void OnAnyInput(GLFWwindow* window, Application::Wake wake, bool scaleInputsChanged = false) {
     if (auto* tap = TapOf(window)) {
         tap->seen = true;
+        tap->scaleInputsChanged |= scaleInputsChanged;
         ++tap->wakes[static_cast<std::size_t>(wake)];
     }
 }
@@ -214,7 +217,9 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
     glfwSetScrollCallback(myWindow.Handle(), [](GLFWwindow* w, double, double) { OnAnyInput(w, Wake::Scroll); });
     glfwSetKeyCallback(myWindow.Handle(), OnKey);
     glfwSetCharCallback(myWindow.Handle(), [](GLFWwindow* w, unsigned) { OnAnyInput(w, Wake::Text); });
-    glfwSetWindowSizeCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size); });
+    glfwSetWindowPosCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size, true); });
+    glfwSetWindowSizeCallback(myWindow.Handle(), [](GLFWwindow* w, int, int) { OnAnyInput(w, Wake::Size, true); });
+    glfwSetWindowContentScaleCallback(myWindow.Handle(), [](GLFWwindow* w, float, float) { OnAnyInput(w, Wake::Size, true); });
     glfwSetWindowFocusCallback(myWindow.Handle(), [](GLFWwindow* w, int) { OnAnyInput(w, Wake::Focus); });
     glfwSetWindowRefreshCallback(myWindow.Handle(), [](GLFWwindow* w) { OnAnyInput(w, Wake::Refresh); });
     platform::ListenForOpenRequests();   // macOS: documents double-clicked in Finder
@@ -263,13 +268,13 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
 #endif
 
     // HiDPI: on macOS the framebuffer is 2x the window; elsewhere the UI scales.
-    int winW = 1, fbW = 1, h = 1;
-    myWindow.WindowSize(winW, h);
-    myWindow.FramebufferSize(fbW, h);
+    int winW = 1, winH = 1, fbW = 1, fbH = 1;
+    myWindow.WindowSize(winW, winH);
+    myWindow.FramebufferSize(fbW, fbH);
     const float framebufferScale = winW > 0 ? static_cast<float>(fbW) / static_cast<float>(winW) : 1.0f;
     myFramebufferScale = framebufferScale;
     myAssets = assets;
-    myScale = ChooseScale();
+    myScale = ChooseScale(winW, winH);
     myAppliedScaleSetting = mySettings.uiScale;
     progress(Tr("Шрифты и значки…"));
     myFonts.Load(assets, myScale * framebufferScale, i18n::Current(), LanguagePackDir());
@@ -643,7 +648,7 @@ void Application::UpdateTitle() {
     }
 }
 
-float Application::ChooseScale() const {
+float Application::ChooseScale(int clientWidth, int clientHeight) const {
 #if defined(BZ_MOBILE)
     // Coordinates are dp already. The phone layout is sized for the finger
     // at 1.0; a tablet's desktop layout a little bigger than a monitor's.
@@ -652,28 +657,24 @@ float Application::ChooseScale() const {
     if (myShell.mobile.phone) return chosen > 0 ? std::clamp(chosen, 1.0f, 1.6f) : 1.0f;
     return chosen > 0 ? chosen : 1.25f;
 #endif
-    if (mySettings.uiScale > 0) return static_cast<float>(mySettings.uiScale);
-    // The screen's density, then small enough that the layout (about
-    // 1280 x 720 design pixels) fits a small screen such as 1366 x 768.
-    float scale = myWindow.ContentScale() / myFramebufferScale;
     int x = 0, y = 0, w = 0, h = 0;
-    myWindow.MonitorWorkArea(x, y, w, h);
-    if (w > 0 && h > 0) scale = std::min({scale, static_cast<float>(w) / 1280.0f, static_cast<float>(h) / 700.0f});
-    return std::clamp(scale, 0.75f, 3.0f);
+    if (mySettings.uiScale == 0) myWindow.MonitorWorkArea(x, y, w, h);
+    return DesktopScale(mySettings.uiScale, myWindow.ContentScale(), myFramebufferScale, w, h, clientWidth, clientHeight);
 }
 
 void Application::ApplyScaleIfChanged() {
     // The window moved to a screen of another density (a Retina laptop and an
     // external monitor on macOS): text and icons are rasterised for its pixels.
-    int winW = 0, fbW = 0, h = 0;
-    myWindow.WindowSize(winW, h);
-    myWindow.FramebufferSize(fbW, h);
+    int winW = 0, winH = 0, fbW = 0, fbH = 0;
+    myWindow.WindowSize(winW, winH);
+    myWindow.FramebufferSize(fbW, fbH);
     const float density = winW > 0 && fbW > 0 ? static_cast<float>(fbW) / static_cast<float>(winW) : myFramebufferScale;
     const bool densityChanged = std::abs(density - myFramebufferScale) > 0.01f;
     const bool layoutChanged = myShell.mobile.phone != myScaledForPhone;
     // Chinese, Japanese, Korean bring their own glyphs: a language switch builds the fonts again.
     const bool languageChanged = myFonts.loadedLanguage != i18n::Current();
-    if (mySettings.uiScale == myAppliedScaleSetting && !densityChanged && !layoutChanged && !languageChanged) return;
+    const bool autoInputsChanged = std::exchange(myInput.scaleInputsChanged, false) && mySettings.uiScale == 0;
+    if (mySettings.uiScale == myAppliedScaleSetting && !autoInputsChanged && !densityChanged && !layoutChanged && !languageChanged) return;
     myScaledForPhone = myShell.mobile.phone;
     myAppliedScaleSetting = mySettings.uiScale;
     if (densityChanged) {
@@ -682,7 +683,7 @@ void Application::ApplyScaleIfChanged() {
         ImGui::GetIO().FontGlobalScale = 1.0f / density;
         myIcons.SetScale(density);
     }
-    const float scale = ChooseScale();
+    const float scale = ChooseScale(winW, winH);
     if (!densityChanged && !languageChanged && std::abs(scale - myScale) < 1e-3f) return;
     // Fonts are rasterised for one size: build them again, then the texture.
     myScale = scale;

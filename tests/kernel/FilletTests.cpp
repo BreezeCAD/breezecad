@@ -113,6 +113,7 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         if (expected == FeatureState::Warning) {
             const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
             CHECK(fillet.status.message.find(location) != std::string::npos);
+            CHECK(fillet.status.message.find(location) == fillet.status.message.rfind(location));
             CHECK(fillet.status.message.find("«Сопряжение»") != std::string::npos);
             CHECK(fillet.status.message.find("Обработано рёбер: 1 из 2") != std::string::npos);
             CHECK(fillet.status.message.find("Пропущены швы") != std::string::npos);
@@ -141,6 +142,9 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
     check({rim}, FeatureState::Ok);
     check({rim, rim}, FeatureState::Ok);   // already in the contour, not a missing edge
     check({rim, seam}, FeatureState::Warning);
+    // EdgeRefs keeps repeated picks. Count distinct edges and locate a skipped seam once.
+    check({rim, rim, seam}, FeatureState::Warning);
+    check({seam, rim, seam}, FeatureState::Warning);
     // The box edge cannot exist on this cylinder. Losing its reference must
     // not hide the location of the skipped seam among the two found edges.
     check({seam, TopFrontEdge(), rim}, FeatureState::Warning);
@@ -148,6 +152,7 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
     check({seam, rim}, FeatureState::Warning);
     CHECK(fillet.status.message.find("Не найдено рёбер") == std::string::npos);
     check({seam}, FeatureState::Error);
+    check({seam, TopFrontEdge()}, FeatureState::Error);
     check({rim}, FeatureState::Ok);
 }
 
@@ -175,6 +180,7 @@ TEST_CASE("a cylinder seam cannot silently count as a bevelled edge") {
         if (expected == FeatureState::Warning) {
             const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
             CHECK(bevel.status.message.find(location) != std::string::npos);
+            CHECK(bevel.status.message.find(location) == bevel.status.message.rfind(location));
             CHECK(bevel.status.message.find("«Фаска»") != std::string::npos);
             CHECK(bevel.status.message.find("Обработано рёбер: 1 из 2") != std::string::npos);
             CHECK(bevel.status.message.find("Пропущены швы") != std::string::npos);
@@ -207,12 +213,16 @@ TEST_CASE("a cylinder seam cannot silently count as a bevelled edge") {
     check({rim, seam}, FeatureState::Warning, 2, 2);
     check({seam}, FeatureState::Error, 0, 0);
     bevel.mode = ChamferMode::TwoDistances;
+    check({seam}, FeatureState::Error, 0, 0);
+    check({seam, rim, rim}, FeatureState::Warning, 2, 3);
     check({seam, rim}, FeatureState::Warning, 2, 3);
     bevel.FlipAt(1);
     check({seam, TopFrontEdge(), rim}, FeatureState::Warning, 3, 2);
     CHECK(bevel.status.message.find("Не найдено рёбер: 1") != std::string::npos);
     bevel.flippedEdges.clear();
     bevel.mode = ChamferMode::DistanceAngle;
+    check({seam}, FeatureState::Error, 0, 0);
+    check({rim, seam, seam}, FeatureState::Warning, 2, 2 / std::sqrt(3.0));
     check({rim, seam}, FeatureState::Warning, 2, 2 / std::sqrt(3.0));
     check({rim}, FeatureState::Ok, 2, 2 / std::sqrt(3.0));
 }

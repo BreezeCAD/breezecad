@@ -41,14 +41,17 @@ cp "$BIN/breezecad" "$app/"
 cp -r "$BIN/assets" "$app/"
 
 # Every library ldd resolves, recursively (ldd already walks the tree).
+: > "$stage/shipped-libraries"
 copied=0
 while read -r name path; do
     is_system "$name" && continue
     [ -f "$path" ] || { echo "::error title=package-linux::not found: $name"; exit 1; }
     cp -L "$path" "$app/lib/$name"
+    printf '%s\n' "$path" >> "$stage/shipped-libraries"
     copied=$((copied + 1))
 done < <(ldd "$app/breezecad" | awk '/=>/ && $3 ~ /^\// {print $1, $3}')
 echo "package-linux: $copied libraries bundled"
+python3 "$HERE/scripts/linux-package-notices.py" "$HERE" "$app" "$stage/shipped-libraries"
 
 patchelf --set-rpath '$ORIGIN/lib' "$app/breezecad"
 for lib in "$app"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$lib"; done
@@ -179,5 +182,105 @@ if failures:
     for failure in failures:
         print(f"::error title=Linux archive notices::{failure}")
     raise SystemExit(1)
+from hashlib import sha256
+import io
+import zipfile
+
+for rel, source in {
+    "stb.txt": repo / "third_party/stb/stb_image.h",
+    "qrcodegen.txt": repo / "third_party/qrcodegen/qrcodegen.cpp",
+    "Monocypher-c.txt": repo / "third_party/monocypher/monocypher.c",
+    "Monocypher-h.txt": repo / "third_party/monocypher/monocypher.h",
+}.items():
+    expected_content = source.read_bytes()
+    for archive, root in ((plain, "BreezeCAD"), (beta, "BreezeCAD-beta/program")):
+        with tarfile.open(archive) as package:
+            content = package.extractfile(f"{root}/licenses/{rel}").read()
+            assert content in expected_content, (archive, rel)
+            assert b"Copyright" in content and len(content) >= 800, (archive, rel)
+            if rel == "stb.txt":
+                assert b"ALTERNATIVE A" in content and b"ALTERNATIVE B" in content
+            if rel.startswith("Monocypher-"):
+                assert b"BSD-2-Clause OR CC0-1.0" in content and b"NO EVENT" in content
+
+for identity in sorted(seen):
+    record = json.loads((conda / "conda-meta" / f"{identity}.json").read_text())
+    source = (record.get("link") or {}).get("source")
+    candidates = [
+        Path(os.environ["RUNNER_TEMP"]) / "breeze-linux-license-archives" / record["sha256"] / record["fn"],
+        Path(os.environ["MAMBA_ROOT_PREFIX"]) / "pkgs" / record["fn"],
+    ]
+    if source:
+        candidates.append(Path(source).parent / record["fn"])
+    data = next(path for path in candidates if path.is_file()).read_bytes()
+    assert sha256(data).hexdigest() == record["sha256"]
+    if record["fn"].endswith(".conda"):
+        with zipfile.ZipFile(io.BytesIO(data)) as actual_package:
+            names = actual_package.namelist()
+            entry = next(name for name in names if name.startswith("info-"))
+            metadata = subprocess.check_output(["zstd", "-d", "--stdout"], input=actual_package.read(entry))
+    else:
+        metadata = data
+    with tarfile.open(fileobj=io.BytesIO(metadata)) as original:
+        exact = {
+            m.name.removeprefix("info/"): original.extractfile(m).read()
+            for m in original.getmembers()
+            if m.isfile() and (m.name.startswith("info/licenses/") or m.name == "info/license.txt")
+        }
+    assert exact, identity
+    for archive, root in ((plain, "BreezeCAD"), (beta, "BreezeCAD-beta/program")):
+        directory = f"{root}/licenses/conda/{identity}/"
+        with tarfile.open(archive) as package:
+            from_archive = {
+                m.name.removeprefix(directory): package.extractfile(m).read()
+                for m in package.getmembers()
+                if m.isfile() and m.name.startswith(directory)
+            }
+        assert from_archive == exact, (archive.name, identity)
+    print(f"CONDA BYTE CHECK {identity}: {len(exact)} original files in both archives")
+PY
+fi
+
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_HEAD_REF:-}" == fix/linux-package-notices-20261224 && "$BETA" == --beta ]]; then
+    control_dir="$(mktemp -d)"
+    control_script="$(mktemp "$HERE/scripts/.linux-package-before.XXXXXX")"
+    trap 'rm -rf -- "$control_dir"; rm -f -- "$control_script"' EXIT
+    baseline=fa6b0d76ca65654587d4a7d53489c9bb4b14ca5b
+    git -C "$HERE" cat-file -e "$baseline:scripts/package-linux.sh" 2>/dev/null ||
+        git -C "$HERE" fetch --no-tags --depth=1 origin "$baseline"
+    git -C "$HERE" show "$baseline:scripts/package-linux.sh" > "$control_script"
+    bash "$control_script" "$BIN" "$control_dir"
+    bash "$control_script" "$BIN" "$control_dir" --beta
+    python3 - "$control_dir" "$OUT" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+import tarfile
+
+def contents(path):
+    with tarfile.open(path) as archive:
+        return {
+            item.name: (
+                item.type, item.mode, item.linkname,
+                hashlib.file_digest(archive.extractfile(item), "sha256").hexdigest() if item.isfile() else None,
+            )
+            for item in archive
+        }
+
+before, after = map(Path, sys.argv[1:])
+for filename, root in (
+    ("BreezeCAD-linux.tar.gz", "BreezeCAD"),
+    ("BreezeCAD-beta-linux.tar.gz", "BreezeCAD-beta/program"),
+):
+    a, b = contents(before / filename), contents(after / filename)
+    changed = sorted(name for name in a if a[name] != b.get(name))
+    extra = sorted(b.keys() - a.keys())
+    assert not changed, (filename, changed[:20])
+    assert f"{root}/LICENSE" in extra and all(
+        name == f"{root}/LICENSE" or name == f"{root}/licenses" or name.startswith(f"{root}/licenses/")
+        for name in extra
+    ), (filename, extra)
+    print(f"PACKAGE A/B {filename}: {len(a)} unchanged entries, {len(extra)} additions under LICENSE and licenses")
 PY
 fi

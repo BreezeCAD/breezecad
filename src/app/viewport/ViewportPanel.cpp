@@ -348,9 +348,9 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
                                  drawingTool == SketchTool::Arc || drawingTool == SketchTool::Point);
     const bool pickingOriginal = (operation && operation->PicksOriginal()) || projecting;
     if (projecting || autoProjecting) {
-        if (const int index = session.doc.IndexOf(session.activeSketch); index >= 0) {
+        if (const auto before = session.ViewBefore()) {
             // Vertices, edges and faces (the nearest wins): a vertex projects as a point.
-            app.viewport.BeginPickingOriginal(session.model, static_cast<std::size_t>(index),
+            app.viewport.BeginPickingOriginal(session.model, *before,
                                               projecting ? render::PickTarget::All : render::PickTarget::VerticesAndEdges);
             app.viewport.SetMarkedEdges({});
         }

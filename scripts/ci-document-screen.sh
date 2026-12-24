@@ -184,3 +184,8 @@ for attempt in 1 2 3; do
     BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
         env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
 done
+
+# Temporary acceptance on the packaged binary, with synthetic documents only.
+BZ_BIN="$program" timeout 420 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" \
+    asm_real_thread_pose asm_save_as_retry asm_save_undo_failure legacy_face_disk asm_export_threads asm_failed_copy_controls' _ "$bench_dir/candidate"

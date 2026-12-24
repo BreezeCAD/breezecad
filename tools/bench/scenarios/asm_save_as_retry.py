@@ -1,7 +1,9 @@
 """A failed final assembly write leaves the source project ready to save again."""
+import json
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from _asm import check, make_plate
 
@@ -18,9 +20,24 @@ def run(new):
         b = new()
         b.run("assembly.new")
         cid = b.run("assembly.place", file=str(part))["id"]
-        b.run("assembly.place", file=str(support), at=[100, 0, 0])
+        linked = b.run("assembly.place", file=str(support), at=[100, 0, 0])["id"]
         b.run("doc.save", path=str(original))
+        b.run("assembly.edit_in_place", component=linked)
         b.settle()
+        sketch = b.run("sketch.create", plane="XY")["id"]
+        b.run("assembly.project_edge", sketch=sketch, component=cid, point=[0, -25, 13], adaptive=False)
+        b.settle()
+        b.run("assembly.return_to_assembly")
+        b.settle()
+        b.key("ctrl+s")
+        b.settle()
+
+        def contexts(path):
+            with ZipFile(path) as archive:
+                doc = json.loads(archive.read("document.json"))
+            return [p["assembly"] for f in doc["features"] for p in f.get("contextProjections", [])]
+
+        check(contexts(support) == ["source"] and not b.state()["modified"], "invalid saved context")
 
         def source_hashes():
             return {p.name: sha256(p.read_bytes()).hexdigest() for p in source.iterdir() if p.is_file()}
@@ -72,6 +89,11 @@ def run(new):
         b.settle()
         check(not b.state()["modified"] and abs(thickness() - 17) < 1e-5, "retry lost the edited part")
         check(source_hashes() == baseline, "retry changed the originals")
+        copied_links = links()
+        b.run("doc.undo")
+        check(abs(thickness() - 13) < 1e-5 and links() == copied_links, "undo resolves an original after retry")
+        b.run("doc.redo")
+        check(abs(thickness() - 17) < 1e-5 and links() == copied_links, "redo lost the copied links")
         b = new()
         b.run("app.open", path=str(copy))
         check(abs(thickness() - 17) < 1e-5, "reopened copy lost the edit")
@@ -79,6 +101,7 @@ def run(new):
         check(len(set(new_parts)) == 2 and all(p.parent == retry and p.is_file() for p in new_parts),
               "copy still refers to the source")
         check(set(retry.iterdir()) == {copy, *new_parts}, "extra files after retry")
+        check(contexts(new_parts[1]) == ["copy"] and contexts(support) == ["source"], "wrong copied context")
         b.run("app.open", path=str(original))
         check(abs(thickness() - 13) < 1e-5 and links() == original_links, "source project changed")
         check(source_hashes() == baseline and list(blocked.iterdir()) == [target], "changed source or refused folder")

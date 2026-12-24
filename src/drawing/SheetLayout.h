@@ -21,6 +21,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bz::drawing {
@@ -107,6 +108,16 @@ struct ViewLines {
     /// A section view: the faces on the cutting plane, each as its loops — hatched.
     std::vector<std::vector<std::vector<Vec2>>> sections;
 };
+
+struct CenterPick {
+    Vec2             point;   ///< circle centre or axis end in the view plane at 1:1
+    std::string_view kind;    ///< center, x, y or axis
+    double           distance;   ///< on the sheet
+    Vec2             direction{};   ///< side view axis, zero for an end view
+};
+
+/// Centre lines drawn by AddView, including their overrun beyond the contour.
+std::optional<CenterPick> PickCenterLine(const View& view, const ViewLines& lines, Vec2 sheet, double tolerance);
 
 /// ГОСТ 2.306 hatching of a cut face (metal: thin lines at 45°): `loops`
 /// on the sheet, even-odd (holes stay clear); `step` — between lines, mm.

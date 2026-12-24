@@ -178,7 +178,7 @@ done
 
 # Run the capture probe independently of the assembly scenarios.
 mikeview_status=0
-bash tests/visual/mikeview/run.sh "$program" bridge || mikeview_status=$?
+bash tests/visual/mikeview/run.sh "$program" bridge-diagnostic || mikeview_status=$?
 
 # Assembly-joint acceptance on the same packaged executable and scripting queue.
 bench_dir=$(mktemp -d)

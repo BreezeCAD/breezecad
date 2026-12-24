@@ -104,6 +104,7 @@ keytool -genkeypair -noprompt -keystore "$work/probe.jks" -storepass android -ke
     --out "$work/stylus.apk" "$work/aligned.apk"
 adb install "$work/stylus.apk"
 installed=1
-result=$(adb shell am instrument -w -e x "$x" -e y "$y" "$package/.Tap" | tr -d '\r')
+# Raw output includes the final result code even when the probe reports a stream.
+result=$(adb shell am instrument -w -r -e x "$x" -e y "$y" "$package/.Tap" | tr -d '\r')
 printf '%s\n' "$result"
 grep -qx 'INSTRUMENTATION_CODE: -1' <<< "$result"

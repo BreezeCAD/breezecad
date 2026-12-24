@@ -54,6 +54,8 @@ struct State {
     std::unordered_map<ImGuiID, std::size_t> index;    ///< id -> place in `building`
     std::vector<Item>     screen;                      ///< the last finished frame
     std::uint64_t         frames = 0;
+    std::uint64_t         clicks = 0;
+    ImVec2                lastClick{};
 };
 
 State& S() {
@@ -108,6 +110,8 @@ Json StateOf(AppContext& app) {
     Json j;
     const ImGuiIO& io = ImGui::GetIO();
     j["frames"] = S().frames;
+    j["clicks"] = S().clicks;
+    j["last_click"] = {S().lastClick.x, S().lastClick.y};
     j["display"] = Json::array({io.DisplaySize.x, io.DisplaySize.y});
     j["fps"] = app.stats.fps;
     j["memory_mb"] = app.stats.memoryMb;
@@ -265,6 +269,10 @@ void BeginFrame() {
 #if defined(IMGUI_ENABLE_TEST_ENGINE)
     ImGui::GetCurrentContext()->TestEngineHookItems = true;
 #endif
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        ++s.clicks;
+        s.lastClick = ImGui::GetIO().MouseClickedPos[0];
+    }
     s.building.clear();
     s.index.clear();
 }

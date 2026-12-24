@@ -90,6 +90,7 @@ def tap(pixel):
     ox, oy = origin()
     x, y = pixel
     send(xt.XTestFakeMotionEvent, 0, ox + round(x), oy + round(y), pause=0.16)
+    presses = probe("state")["state"]["clicks"]
     for down in (True, False):
         before = probe("state")["state"]["frames"]
         send(xt.XTestFakeButtonEvent, 1, down, pause=0.13 if down else 0.21)
@@ -99,6 +100,9 @@ def tap(pixel):
             time.sleep(0.06)
         else:
             raise RuntimeError(("no redraw", pixel, down))
+    state = probe("state")["state"]
+    print("supports175 XTest", state["clicks"] - presses, state["last_click"])
+    assert state["clicks"] == presses + 1 and math.dist(state["last_click"], pixel) < 2
 
 
 def screen(name):
@@ -183,7 +187,7 @@ for check in (axes, dimensions):
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
         serial = itertools.count()
-        env = dict(os.environ, HOME=work, XDG_CONFIG_HOME=work + "/cfg", BZ_NO_SPLASH="1", BZ_PROBE_DIR=work)
+        env = dict(os.environ, HOME=work, XDG_CONFIG_HOME=work + "/cfg", BZ_NO_SPLASH="1", BZ_NO_TOUCHPAD="1", BZ_PROBE_DIR=work)
         with (folder / "run.log").open("w") as log:
             app = sp.Popen([str(binary)], env=env, cwd=binary.parent, stdout=log, stderr=sp.STDOUT)
             try:

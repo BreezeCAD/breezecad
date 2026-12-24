@@ -2,7 +2,10 @@
 // crossings of curves, a point on a curve that is also lined up with another
 // point or level with the previous one, the tangent of the arc a line leaves,
 // parallel / square to a line the cursor rested on.
+#include "../Fixtures.h"
 #include "app/sketch/SketchPick.h"
+#include "document/BzcFile.h"
+#include "sketch/Shapes.h"
 #include "sketch/Solver.h"
 
 #include <doctest.h>
@@ -167,3 +170,177 @@ TEST_CASE("привязка: существующая точка важнее в
     CHECK(snap.kind == SnapKind::Point);
     CHECK(snap.point == a);
 }
+
+TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("constraint picking can target the local sketch axes without stealing geometry or the origin") {
+    const SketchView view = TopView();
+    IdGenerator ids;
+    sketch::Sketch sk;
+    const ObjectId origin = sk.EnsureOrigin(ids);
+    const auto pick = [&](Vec2 p) { return HitTest(sk, view, At(view, p), {}, {}, true); };
+    CHECK(pick({0.2, 0.1}).id == origin);
+    CHECK(pick({0, 0}).axis == SketchAxis::None);
+    CHECK(pick({-22, 0.3}).axis == SketchAxis::X);
+    CHECK(pick({0.2, 17}).axis == SketchAxis::Y);
+    CHECK_FALSE(pick({4, 6}));
+    CHECK_FALSE(HitTest(sk, view, At(view, {18, 0}), {}));
+    CHECK(sk.lines.empty());
+    CHECK(sk.points.size() == 1);
+
+    const ObjectId p = sk.AddPoint(ids, {12, 0});
+    const ObjectId line = sk.AddLine(ids, p, sk.AddPoint(ids, {26, 0}));
+    CHECK(pick({12, 0}).id == p);
+    CHECK(pick({17, 0}).id == line);
+    CHECK(pick({17, 0}).axis == SketchAxis::None);
+}
+
+TEST_CASE("local grid references solve as ordinary constraints and survive a document round trip") {
+    doc::Document d;
+    auto& feature = test::AddSketch(d);
+    auto& sk = feature.sketch;
+    IdGenerator& ids = d.Ids();
+    const auto pick = [&](Vec2 p) { return HitTest(sk, TopView(), At(TopView(), p), {}, {}, true); };
+    const ObjectId a = sk.AddPoint(ids, {4, 6});
+    const ObjectId b = sk.AddPoint(ids, {-2, 8});
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, pick({0.2, 24})));
+    CHECK(Near(sk.PositionOf(a), {3, 7}));
+    CHECK(Near(sk.PositionOf(b), {-3, 7}));
+    REQUIRE(sk.lines.size() == 1);
+    CHECK(sk.lines.front().construction);
+    const ObjectId c = sk.AddPoint(ids, {10, 4});
+    const ObjectId other = sk.AddPoint(ids, {-10, 8});
+    REQUIRE(ConstrainToGrid(sk, ids, {c, other}, pick({0, -20})));
+    REQUIRE(sk.lines.size() == 2);
+    CHECK(sk.lines.back().construction);
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {a, b}, pick({0, -20})));
+    CHECK(sk.lines.size() == 2);   // one connector per pair, no duplicate
+    REQUIRE(ConstrainToGrid(sk, ids, {a}, pick({24, 0})));
+    CHECK(Near(sk.PositionOf(a), {3, 0}));
+    CHECK(Near(sk.PositionOf(b), {-3, 0}));
+    auto back = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(back);
+    auto* saved = back->FindAs<doc::SketchFeature>(feature.id);
+    REQUIRE(saved);
+    sketch::SolveOptions move;
+    move.drags.push_back({a, {15, 0}});
+    REQUIRE(sketch::Solve(saved->sketch, move).converged);
+    CHECK(Near(saved->sketch.PositionOf(b), {-15, 0}));
+}
+
+TEST_CASE("the origin is a centre of symmetry and a rejected grid pick leaves no construction geometry") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    const auto center = sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {4, 6});
+    const auto b = sk.AddPoint(ids, {-2, -8});
+    const SketchView v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 0}), {}, {}, true)));
+    CHECK(Near(sk.PositionOf(a), {3, 7}));
+    CHECK(Near(sk.PositionOf(b), {-3, -7}));
+    CHECK(Near(sk.PositionOf(center), {0, 0}));
+    for (const ObjectId p : {a, b}) {
+        sketch::Constraint fix;
+        fix.type = ConstraintType::Fix;
+        fix.refs[0] = p;
+        fix.fixedAt = sk.PositionOf(p);
+        sk.AddConstraint(ids, fix);
+    }
+    const auto last = ids.Last();
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {15, 0}), {}, {}, true)));
+    CHECK(ids.Last() == last);
+    CHECK(sk.lines.size() == 1);
+    CHECK(sk.points.size() == 3);
+}
+
+
+TEST_CASE("a pair of lines uses the nearest reflected ends in a single grid constraint edit") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {3, 5}), b = sk.AddPoint(ids, {8, 5});
+    const auto c = sk.AddPoint(ids, {9, -6}), d = sk.AddPoint(ids, {3, -6});
+    const auto first = sk.AddLine(ids, a, b), second = sk.AddLine(ids, c, d);
+    const SketchView v = TopView();
+    const auto axis = HitTest(sk, v, At(v, {20, 0}), {}, {}, true);
+    REQUIRE(ConstrainToGrid(sk, ids, {first, second}, axis));
+    CHECK(Near(sk.PositionOf(a), {3, 5.5}));
+    CHECK(Near(sk.PositionOf(d), {3, -5.5}));
+    CHECK(Near(sk.PositionOf(c), {8.5, -5.5}));
+    const auto last = ids.Last();
+    bool duplicate = false;
+    CHECK_FALSE(ConstrainToGrid(sk, ids, {first, second}, axis, &duplicate));
+    CHECK(duplicate);
+    CHECK(ids.Last() == last);
+    REQUIRE(ConstrainToGrid(sk, ids, {a}, HitTest(sk, v, At(v, {0, 20}), {}, {}, true)));
+    CHECK(Near(sk.PositionOf(d), {0, -5.5}));
+}
+
+TEST_CASE("grid symmetry accepts a chain's common vertex without inventing a fixed snap point") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    const auto origin = sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-8, 4}), c = sk.AddPoint(ids, {9, 3});
+    const SketchView v = TopView();
+    ObjectId b;
+    SUBCASE("a shared vertex moves onto Y") { b = sk.AddPoint(ids, {1, 10}); }
+    SUBCASE("the shared vertex is already on Y") {
+        b = sk.AddPoint(ids, {0, 10});
+        REQUIRE(ConstrainToGrid(sk, ids, {b}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    }
+    SUBCASE("a shared origin needs no extra constraint") { b = origin; }
+    REQUIRE(b);
+    const auto ab = sk.AddLine(ids, a, b), bc = sk.AddLine(ids, b, c);
+    REQUIRE(ConstrainToGrid(sk, ids, {ab, bc}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    CHECK(sk.PositionOf(b).x == doctest::Approx(0).epsilon(1e-6));
+    CHECK(Near(sk.PositionOf(a), {-8.5, 3.5}));
+    CHECK(Near(sk.PositionOf(c), {8.5, 3.5}));
+}
+
+TEST_CASE("selecting a coordinate axis does not pin a fake point one millimetre from the origin") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {3, 7}), b = sk.AddPoint(ids, {-3, 7});
+    const auto v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 25}), {}, {}, true)));
+    for (const auto& c : sk.constraints) CHECK(c.type != ConstraintType::Fix);
+    const auto snap = SnapCursor(sk, v, At(v, {0, 1.15}), NoGrid());
+    CHECK(snap.kind != SnapKind::Point);
+}
+
+TEST_CASE("a symmetric segment keeps its own geometry and midpoint without extra lines") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-4, 4}), b = sk.AddPoint(ids, {12, 6});
+    const auto ab = sk.AddLine(ids, a, b);
+    const SketchView v = TopView();
+    REQUIRE(ConstrainToGrid(sk, ids, {a, b}, HitTest(sk, v, At(v, {0, 20}), {}, {}, true)));
+    REQUIRE(sk.lines.size() == 1);
+    CHECK(sk.lines.front().id == ab);
+    CHECK_FALSE(sk.lines.front().construction);
+    CHECK(Near(sk.PositionOf(a), {-8, 5}));
+    CHECK(Near(sk.PositionOf(b), {8, 5}));
+    sketch::SolveOptions drag;
+    drag.drags.push_back({a, {-13, 9}});
+    REQUIRE(sketch::Solve(sk, drag).converged);
+    CHECK(Near(sk.PositionOf(b), {13, 9}));
+}
+
+TEST_CASE("the second midpoint of an offset rectangle follows the first during the solve") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-4, 4}), c = sk.AddPoint(ids, {12, 10});
+    const auto rect = sketch::AddCornerRectangle(sk, ids, a, c);
+    const SketchView v = TopView();
+    const auto target = HitTest(sk, v, At(v, {0, 25}), {}, {}, true);
+    REQUIRE(ConstrainToGrid(sk, ids, {rect.sides[1], rect.sides[3]}, target));
+    CHECK(Near(sk.PositionOf(a), {-8, 4}));
+    CHECK(Near(sk.PositionOf(c), {8, 10}));
+    CHECK(sk.lines.size() == 4);
+    CHECK(sketch::Analyze(sk).converged);
+}
+
+TEST_SUITE_END();

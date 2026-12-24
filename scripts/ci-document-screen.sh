@@ -52,3 +52,6 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# Isolated test module for the optional MikeView host capture contract.
+bash tests/visual/mikeview/run.sh "$program"

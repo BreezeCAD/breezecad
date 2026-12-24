@@ -817,10 +817,10 @@ TEST_CASE("STEP box: editable dimensions, absolute placement and a separate unto
     REQUIRE(input);
     REQUIRE(input->warnings.empty());
     doc::Document original;
-    const auto& body = AddImported(original, input->feature);
+    const auto* body = &AddImported(original, input->feature);
     kernel::Model reference;
     reference.Rebuild(original);
-    REQUIRE(body.status.state == FeatureState::Ok);
+    REQUIRE(body->status.state == FeatureState::Ok);
     CheckStepBox(reference, 8.75, 420, 358);
     const auto snapshot = doc::DocumentToJson(original);
     fs::remove(path);
@@ -867,9 +867,38 @@ TEST_CASE("STEP box: editable dimensions, absolute placement and a separate unto
     edited.Rebuild(*loaded);
     CHECK(sketch->analysis.degreesOfFreedom == 0);
     CheckStepBox(edited, 12.75, 560, 454);
-    CHECK(body.data == input->feature.data);
+    CHECK(body->data == input->feature.data);
     CHECK(doc::DocumentToJson(original) == snapshot);
     CheckStepBox(reference, 8.75, 420, 358);
+}
+
+TEST_CASE("STEP box: a reused preview model must not keep the previous solid under the same feature ids") {
+    const auto path = TempFile("recognition-viewer.step");
+    kernel::Model viewer;
+    SUBCASE("a different candidate with the same ids") {
+        WriteStep(BRepPrimAPI_MakeBox(gp_Pnt(-3.25, 4.5, 0), 12, 7, 5).Shape(), path);
+        const auto first = kernel::ImportFile(path);
+        REQUIRE(first);
+        auto previous = recognition::PreviewStepBox(*first);
+        REQUIRE(previous.candidate);
+        viewer.Rebuild(*previous.candidate);
+        CheckStepBox(viewer, 8.75, 420, 358);
+    }
+    SUBCASE("an import with the same first id as the sketch") {
+        WriteStep(BRepPrimAPI_MakeBox(1, 2, 3).Shape(), path);
+        doc::Document original;
+        AddImported(original, Imported(path));
+        viewer.Rebuild(original);
+        REQUIRE(viewer.Volume() == doctest::Approx(6.0));
+    }
+    WriteStep(BRepPrimAPI_MakeBox(gp_Pnt(-3.25, 4.5, 0), 16, 7, 5).Shape(), path);
+    const auto input = kernel::ImportFile(path);
+    REQUIRE(input);
+    auto preview = recognition::PreviewStepBox(*input);
+    REQUIRE(preview.candidate);
+    viewer.Rebuild(*preview.candidate);
+    for (const auto& f : preview.candidate->Features()) CHECK(f->status.state == FeatureState::Ok);
+    CheckStepBox(viewer, 12.75, 560, 454);
 }
 
 TEST_CASE("STEP box: treat the import as millimetres even after the inch STEP is gone") {

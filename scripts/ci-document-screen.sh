@@ -184,3 +184,10 @@ for attempt in 1 2 3; do
     BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
         env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
 done
+
+# Drawing/BOM acceptance through the packaged product for this draft.
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request &&
+      "${GITHUB_HEAD_REF:-}" == fix/assembly-drawing-bom-acceptance-20261224 ]]; then
+    BZ_BIN="$program" timeout 240 xvfb-run -a -s "-screen 0 1600x1000x24" \
+        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_drawing_bom' _ "$bench_dir/drawing-bom"
+fi

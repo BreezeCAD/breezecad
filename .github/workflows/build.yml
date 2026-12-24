@@ -331,6 +331,8 @@ jobs:
     # system's own packages would tie it to the build machine's glibc.
     runs-on: ubuntu-24.04
     env:
+      CCACHE_MAXSIZE: 256M
+      CCACHE_COMPILERCHECK: content
       BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
     permissions:
       contents: write   # the OCCT archive for Claude's sandbox goes to the release dev-deps
@@ -360,7 +362,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
+          sudo apt-get install -y -qq ccache patchelf xvfb libgl1 libglx-mesa0 libgl1-mesa-dri libx11-6 libxrandr2 \
             libxinerama1 libxcursor1 libxi6 libxxf86vm1 libfontconfig1
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -427,8 +429,32 @@ jobs:
           occt=$(awk '/define OCC_VERSION_COMPLETE/ {gsub(/"/, "", $3); print $3}' .deps/occt/include/opencascade/Standard_Version.hxx)
           echo "::notice title=Linux toolchain::$($CXX -dumpfullversion), OCCT $occt (cache: ${{ steps.occt.outputs.cache-hit == 'true' && 'hit' || 'built' }}), GLFW $(grep -h 'define GLFW_VERSION_M' "$CONDA_PREFIX"/include/GLFW/glfw3.h | awk '{printf "%s.", $3}')"
           cat .deps/occt/occt-build.txt
+      # Cache entries are immutable. Limit each PR or ref to one new entry per week.
+      - name: Set up C/C++ cache
+        id: ccache-key
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "CCACHE_DIR=$RUNNER_TEMP/breeze-ccache" >> "$GITHUB_ENV"
+          scope="$PR_NUMBER"
+          if [ -z "$scope" ]; then
+            scope=$(printf '%s' "$GITHUB_REF" | sha256sum | cut -d' ' -f1)
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "period=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore C/C++ cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ steps.ccache-key.outputs.scope }}-${{ steps.ccache-key.outputs.period }}
+          restore-keys: |
+            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-${{ steps.ccache-key.outputs.scope }}-
+            linux-ccache-v1-${{ steps.occt.outputs.cache-primary-key }}-
       - name: Configure
         run: cmake --preset linux-release -DCMAKE_PREFIX_PATH="$PWD/.deps/occt;$CONDA_PREFIX" -DOpenCASCADE_DIR="$PWD/.deps/occt/lib/cmake/opencascade"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DBZ_SETUP_STATIC_GLFW=ON -DBZ_SETUP_CHANNEL=${{ github.ref == 'refs/heads/main' && 'latest' || 'next-build' }}
       - name: Module packages (from their repositories)
         env:
@@ -440,6 +466,7 @@ jobs:
         id: build
         run: |
           set +e
+          ccache --zero-stats
           cmake --build --preset linux-release -j 3 > build.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
@@ -449,20 +476,27 @@ jobs:
             status=$?
             echo "::notice title=Build again::exit $status: $(tail -8 build.log | tr '\n' ' ' | cut -c1-900)"
           fi
+          ccache --show-stats
           exit $status
       # No pipes here: in this login shell a pipe's status came out as 1 for a
       # clean run (ctest passed, the step failed).
       - name: Test
+        timeout-minutes: 25
+        env:
+          BZ_TEST_PROGRESS: '1'
         run: |
           set +e
           start=$(date +%s)
           if [ -n "$BZ_TEST_FILTER" ]; then
-            ./build/linux-release/bin/bz_tests $BZ_TEST_FILTER > test.log 2>&1
+            timeout -k 10s 20m ./build/linux-release/bin/bz_tests $BZ_TEST_FILTER > test.log 2>&1
           else
-            ctest --preset linux-release --output-on-failure > test.log 2>&1
+            ctest --preset linux-release --output-on-failure --timeout 1200 > test.log 2>&1
           fi
           status=$?
           tail -5 test.log
+          if [ "$status" -eq 124 ]; then
+            echo '::error title=Linux tests timed out::The fast suite exceeded 20 minutes.'
+          fi
           echo "::notice title=Tests::${BZ_TEST_FILTER:-full set}: $(grep -h 'test cases' test.log build/linux-release/Testing/Temporary/LastTest.log 2>/dev/null | tail -1), $(( $(date +%s) - start )) s"
           exit $status
       - name: Report failures
@@ -616,6 +650,14 @@ jobs:
           path: shots
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Save C/C++ cache
+        if: steps.ccache.outputs.cache-primary-key != '' && steps.ccache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   macos:
     timeout-minutes: 90

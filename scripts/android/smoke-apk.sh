@@ -353,13 +353,97 @@ if [ "$(focused)" -eq 0 ]; then
 else
     echo "step back-twice: FAILED — still in front"; broken=1
 fi
+
+# 16. Open Revolve from the phone ribbon, choose Angle, and use its calculator.
+revolve_angle() {
+    local ix iy iw ih cx cy cw fx fy fw fh panel_x panel_bottom
+    local nx ny nw nh nl kh submitted
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile 25
+    shot 16-revolve-entry 0
+    # Fixed 160-dpi emulator layout: the second icon of Create on the right.
+    adb shell input tap $((w - $(dp 92))) "$(dp 143)" || return 2
+    shot 16-revolve-full 2
+    read -r ix iy iw ih < <(blog | sed -n 's/.*Touch: choices ##island-choices at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+    if [ -z "${ih:-}" ]; then
+        echo 'step revolve-angle: setup failed — Revolve island not found after tapping Create'
+        return 2
+    fi
+    read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+    if [ -z "${cw:-}" ]; then
+        adb shell input swipe "$(dp $((ix + iw - 12)))" "$(dp $((iy + ih / 2)))" \
+            "$(dp $((ix + 12)))" "$(dp $((iy + ih / 2)))" 600 || return 2
+        shot 16-revolve-choices 2
+        read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+    fi
+    if [ -z "${cw:-}" ]; then
+        echo 'step revolve-angle: setup failed — Angle icon not reached'
+        return 2
+    fi
+    adb shell input tap "$(dp $((cx + cw / 2)))" "$(dp $((cy + 15)))" || return 2
+    shot 16-revolve-angle 2
+    read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+    read -r panel_x panel_bottom < <(blog | sed -n 's/.*Touch: row2 ctrl at \([0-9-]*\),\([0-9-]*\) .*/\1 \2/p' | tail -1)
+    if ! bhas 'Choice: extent 1' || [ -z "${panel_bottom:-}" ]; then
+        echo 'step revolve-angle: setup failed — Angle selection or panel geometry not observed'
+        return 2
+    fi
+    if [ -z "${fh:-}" ]; then
+        echo 'step revolve-angle: FAILED — Angle was selected without an angle field'
+        return 1
+    fi
+    if [ "$fy" -lt 82 ] || [ $((fy + fh)) -gt "$panel_bottom" ]; then
+        echo "step revolve-angle: FAILED — Angle field y=$fy..$((fy + fh)) is outside pane y=82..$panel_bottom dp"
+        return 1
+    fi
+    adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 2
+    shot 16-revolve-keypad 2
+    read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
+    if [ -z "${nl:-}" ] || [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        echo 'step revolve-angle: FAILED — the visible Angle field did not open the calculator'
+        return 1
+    fi
+    kh=$(((nh - nl - 4) / 4))
+    adb shell input tap "$(dp $((nx + nw / 2)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if ! bhas 'Numpad: caret to 2'; then
+        echo 'step revolve-angle: setup failed — caret did not reach the end of initial 90'
+        return 2
+    fi
+    for _ in 1 2; do
+        adb shell input tap "$(dp $((nx + nw * 13 / 14)))" "$(dp $((ny + nl + 4 + kh / 2)))" || return 2
+    done
+    adb shell input tap "$(dp $((nx + nw / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 2
+    adb shell input tap "$(dp $((nx + nw * 3 / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 2
+    adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 2
+    shot 16-revolve-entered 2
+    submitted=$(blog | grep -o 'Numpad: enter "[^"]*"' | tail -1)
+    if [ -z "$submitted" ]; then
+        echo 'step revolve-angle: setup failed — no confirmation from the calculator'
+        return 2
+    fi
+    if [ "$submitted" != 'Numpad: enter "45"' ]; then
+        echo "step revolve-angle: FAILED — expected 45 rather than $submitted"
+        return 1
+    fi
+    echo 'step revolve-angle: Angle field visible and calculator submitted 45'
+}
+if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -ge 320 ]; then
+    if ! revolve_angle; then broken=1; fi
+    check revolve-angle
+    blog > "$OUT/breezecad-revolve.log"
+else
+    echo 'step revolve-angle: skipped — requires the 640px, 160dpi emulator layout'
+fi
+
+
 start "" 15
 if [ $failed -ne 0 ] || [ -z "$(alive)" ]; then
     echo "the app died:"; grep -E "FATAL|DEBUG|libbreezecad|backtrace|#[0-9]+ pc|AndroidRuntime" "$OUT/errors.log" | head -60
     exit 1
 fi
 if [ $broken -ne 0 ]; then
-    echo "a check failed (steps 13–15 above)"
+    echo "a check failed (steps 13–16 above)"
     exit 1
 fi
 echo "smoke test passed"

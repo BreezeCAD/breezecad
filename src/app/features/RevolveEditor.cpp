@@ -73,6 +73,7 @@ void RevolveEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
     }
     Gap(app);
 
+    bool extentChanged = false;
     {
         static constexpr std::array<ChoiceItem, 3> labels{{{"rev-full", N_("Полный")}, {"rev-angle", N_("Угол")}, {"rev-sym", N_("Симметрично")}}};
         const int current = static_cast<int>(f.extent);
@@ -80,10 +81,20 @@ void RevolveEditor::DrawOptions(AppContext& app, Session& session, doc::SketchSo
         if (chosen != current) {
             f.extent = static_cast<RevolveExtent>(chosen);
             Changed(session);
+            extentChanged = true;
         }
     }
     if (f.extent != RevolveExtent::Full) {
         ImGui::Dummy({0, ui.S(6)});
+        if (app.shell.mobile.phone && extentChanged) {
+            const ImDrawList* draw = ImGui::GetWindowDrawList();
+            const float top = ImGui::GetCursorScreenPos().y;
+            const float height = ui.S(ui.theme.metrics.fieldHeight);
+            if (top < draw->GetClipRectMin().y || top + height > draw->GetClipRectMax().y) {
+                // Reveal the parameter in this panel without opening its calculator.
+                ImGui::SetScrollFromPosY(top + height * 0.5f - ImGui::GetWindowPos().y, 0.5f);
+            }
+        }
         ParameterField(app, session, "angle", myAngle, f.angle, width, myFocusFirstField);
     }
     if (f.extent == RevolveExtent::Angle) {

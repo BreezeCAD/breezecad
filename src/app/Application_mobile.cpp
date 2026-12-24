@@ -16,6 +16,7 @@
 #include "core/PathText.h"
 #include "document/BzcFile.h"
 #include "document/Origin.h"
+#include "document/SketchFeature.h"
 #include "platform/Mobile.h"
 #include "platform/Paths.h"
 
@@ -291,6 +292,25 @@ void Application::RunTestCommands() {
             }
         } else if (c == "extrude") {
             myActions.Run("feature.extrude");   // its distance field: the emulator taps it (smoke-apk.sh)
+        } else if (c == "revolve-profile") {
+            // The offset rectangle has a 120π mm³ full-turn volume.
+            if (Session* s = myWorkspace.Active(); s && s->mode == EditMode::Sketch) {
+                const ObjectId sketchId = s->activeSketch;
+                if (auto* feature = s->doc.FindAs<doc::SketchFeature>(sketchId)) {
+                    sketch::Sketch& sk = feature->sketch;
+                    IdGenerator& ids = s->doc.Ids();
+                    const ObjectId p[] = {sk.AddPoint(ids, {2, 0}), sk.AddPoint(ids, {4, 0}),
+                                          sk.AddPoint(ids, {4, 10}), sk.AddPoint(ids, {2, 10})};
+                    for (int i = 0; i < 4; ++i) sk.AddLine(ids, p[i], p[(i + 1) % 4]);
+                    const ObjectId axisStart = sk.AddPoint(ids, {0, 0});
+                    const ObjectId axisEnd = sk.AddPoint(ids, {0, 10});
+                    sk.AddLine(ids, axisStart, axisEnd, true);
+                    s->doc.MarkChanged(static_cast<std::size_t>(s->doc.IndexOf(sketchId)));
+                    myActions.Run("sketch.finish");
+                    s->selectedFeature = sketchId;
+                    myActions.Run("view.fit");
+                }
+            }
         } else if (c == "numpad") {
             myShell.mobile.block1Tab = 1;
         } else if (c == "strip") {

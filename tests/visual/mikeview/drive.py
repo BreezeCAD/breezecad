@@ -55,6 +55,11 @@ def catalog(bench):
     return {entry["name"] for entry in bench.run("commands.list")}
 
 
+def model(bench):
+    return {"properties": bench.run("part.properties"), "tree": bench.run("part.tree"),
+            "faces": bench.run("part.faces")["faces"], "appearances": bench.run("appearance.list")["document"]}
+
+
 def disable(bench):
     bench.key("ctrl+k")
     bench.type("Settings")
@@ -82,6 +87,8 @@ try:
         result = wait_for_probe(bench)
         if result["profiles"] != (expected == "bridge") or command not in catalog(bench):
             raise AssertionError(f"unexpected host capability or missing installed probe: {result}")
+        before = json.loads((proof / "scene.json").read_text())["geometry"]
+        transitions = {}
         if expected == "legacy":
             refused = bench.try_run(command, look="cinematic", **capture)
             if "MikeView bridge required" not in refused.get("error", ""):
@@ -98,11 +105,23 @@ try:
                 image = bench.run(command, look=look, **capture)
                 if (image["width"], image["height"]) != (480, 360) or bench.run("view.set")["camera"] != camera:
                     raise AssertionError(f"profile changed camera or frame size: {view}/{style}/{look}")
-        before = bench.run("part.properties")
+                name = f"transition-{view}-{look}"
+                save_png(name, image)
+                transitions[f"{view}/{look}"] = camera
+            for view in ("iso", "top"):
+                if transitions[f"{view}/glass_lite"] != transitions[f"{view}/cinematic"]:
+                    raise AssertionError(f"transition controls changed camera: {view}")
+                lite, studio = (subprocess.check_output(["convert", str(proof / f"transition-{view}-{look}.png"),
+                                                          "-depth", "8", "rgb:-"])
+                                for look in ("glass_lite", "cinematic"))
+                if lite == studio:
+                    raise AssertionError(f"camera/style replay returned identical profile pixels: {view}")
+        if model(bench) != before:
+            raise AssertionError("profile replay changed the document")
         camera = bench.run("view.set")["camera"]
         stock = bench.run("view.render", **capture)
         disable(bench)
-        if bench.run("part.properties") != before or bench.run("view.set")["camera"] != camera:
+        if model(bench) != before or bench.run("view.set")["camera"] != camera:
             raise AssertionError("disabling the probe changed the document or camera")
         after = bench.run("view.render", **capture)
         if stock != after:
@@ -112,7 +131,8 @@ try:
         if bench.problems():
             raise AssertionError(bench.problems())
         (proof / "lifecycle.json").write_text(json.dumps({**result, "unloaded": True,
-                                                        "stock_identical_after_disable": True}, indent=2) + "\n")
+                                                        "stock_identical_after_disable": True, "transitions": transitions},
+                                                        indent=2) + "\n")
         print(f"MikeView {expected} lifecycle passed on {result['host_version']}: UI disable, command removed, stock PNG identical")
 finally:
     if bench.log.exists():

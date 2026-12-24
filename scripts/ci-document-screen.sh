@@ -191,6 +191,7 @@ for attempt in 1 2 3; do
     run_assembly_scenario asm_product_joints "attempt-$attempt" 360
 done
 run_assembly_scenario asm_save_component_target save 120
+run_assembly_scenario asm_save_busy_tab busy 120
 if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     run_assembly_scenario asm_drawing_bom drawing-bom 240
 fi

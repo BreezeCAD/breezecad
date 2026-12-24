@@ -8,6 +8,7 @@
 #include "app/AppContext.h"
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,10 @@ bool WriteEditedParts(Session& assembly, const std::vector<std::vector<ObjectId>
 /// they would stop following. Parts that have such projections are taken
 /// into memory to be written with the assembly.
 void RenameContext(Session& assembly, const std::string& from, const std::string& to);
+
+/// Why a matching part held by this assembly cannot be opened or replaced in another tab.
+std::optional<std::string> BusyPartReason(const Session& owner, const AssemblyState::PartEdit& edit,
+                                          const std::filesystem::path& file);
 
 /// A part file about to be opened in a tab: an assembly holding it in memory
 /// with changes not saved says so (and it is not opened); one holding it

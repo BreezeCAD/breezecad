@@ -357,7 +357,7 @@ fi
 # 16. The phone's Revolve angle: open the tool with its shortcut, then use
 # the visible extent control, field and numpad through Android input.
 revolve_angle() {
-    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh panel_bottom
+    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh panel_bottom scroll_attempt
     adb logcat -c || return 1
     start touchkeys,phone,new,sketch,revolve-profile 25
     adb shell input keyevent KEYCODE_R || return 1
@@ -387,15 +387,19 @@ revolve_angle() {
     fi
     # Block 1 reserves two 50 dp rows below its scrollable content.
     panel_bottom=$((h * 160 / density - 100))
-    if [ $((fy + fh / 2)) -ge $((panel_bottom - 12)) ]; then
+    for scroll_attempt in 1 2 3 4; do
+        if [ $((fy + fh / 2)) -lt $((panel_bottom - 12)) ]; then break; fi
         adb shell input swipe "$(dp $((fx + fw / 2)))" "$(dp $((panel_bottom - 20)))" \
-            "$(dp $((fx + fw / 2)))" "$(dp 90)" 700 || return 1
+            "$(dp 90)" 700 || return 2
         sleep 1
         read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
-    fi
-    if [ -z "${fh:-}" ] || [ $((fy + fh / 2)) -ge "$panel_bottom" ]; then
-        echo "step revolve-angle: setup failed — the angle field is clipped by the bottom rows"
-        return 2
+        if [ -z "${fh:-}" ]; then return 2; fi
+        echo "step revolve-angle: panel swipe $scroll_attempt, field centre $((fy + fh / 2)) dp"
+    done
+    shot 16aa-revolve-scrolled-angle 0
+    if [ $((fy + fh / 2)) -ge "$panel_bottom" ]; then
+        echo "step revolve-angle: FAILED — the angle field is clipped after scrolling (centre $((fy + fh / 2)), panel ends at $panel_bottom)"
+        return 1
     fi
     adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 1
     shot 16b-revolve-keypad 2

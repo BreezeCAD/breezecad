@@ -1657,7 +1657,10 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                  [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&) {
                                      return occt::MakeFillet(body, edges, fillet->radius.value, &partly);
                                  });
-                if (!partly.empty() && fillet->status.state == FeatureState::Ok) fillet->status = {FeatureState::Warning, partly};
+                if (!partly.empty()) {
+                    if (fillet->status.state == FeatureState::Ok) fillet->status = {FeatureState::Warning, partly};
+                    else if (fillet->status.state == FeatureState::Warning) fillet->status.message += ". " + partly;
+                }
             } else if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&f)) {
                 ApplyEdgeFeature(*chamfer, bodies, chamfer->status,
                                  [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept) {

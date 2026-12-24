@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <string>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -251,7 +252,7 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
     const auto exact = std::ranges::count_if(chamfer->edges, [&](const auto& ref) {
         return std::ranges::count(source.edges, ref, &kernel::EdgeInfo::ref) == 1;
     });
-    CAPTURE(exact);
+    CHECK(exact == 16);
 
     const auto checkPads = [&] {
         model.RebuildUpTo(*d, index, stop);
@@ -282,6 +283,9 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
     d->MarkChanged(index);
     model.RebuildUpTo(*d, index, stop);
     CHECK(chamfer->status.state == doc::FeatureState::Error);
+    CHECK(chamfer->status.message.find("однозначно") != std::string::npos);
+    REQUIRE(model.GetImpl().bodies.size() == 1);
+    CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
     CHECK(model.Volume() == doctest::Approx(before).epsilon(1e-9));
     chamfer->edges.front() = saved;
     d->MarkChanged(index);

@@ -258,7 +258,8 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
         }
     }
     // A part some assembly holds edited in memory: two copies must not go on apart.
-    if (!PartFreeToOpen(*this, notes, file)) {
+    const auto copies = CheckPartAccess(*this, notes, file);
+    if (!copies) {
         lastOpenError = Tr("деталь правится в открытой сборке: сохраните сборку или закончите правку");
         return false;
     }
@@ -276,6 +277,7 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
         settings.RemoveRecent(file);
         return false;
     }
+    ReleasePartCopies(*copies);
     (*loaded)->path = file;
     // Its parts as they are now in their folder (Android: fetched again from
     // the projects folder — they may come from a computer).
@@ -350,7 +352,8 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
     // others (made by 0.2.3.x) is saved beside them from now on.
     const std::filesystem::path target = platform::SettledDocument(requested);
     if (target != requested && isOpenElsewhere(target)) return false;
-    if (!PartFreeToOpen(*this, notes, target)) {
+    const auto copies = CheckPartAccess(*this, notes, target);
+    if (!copies) {
         if (error) *error = Tr("деталь правится в открытой сборке: сохраните сборку или закончите правку");
         return false;
     }
@@ -373,6 +376,8 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         notes.Error(Trf("Не удалось сохранить: {}", Tr(status.GetError().message)));
         return false;
     }
+    // Only a committed local write supersedes a clean in-place session and its undo data.
+    ReleasePartCopies(*copies);
     // Assembly saves publish to the provider before adopting the new paths.
     // Other documents keep the local path for a write-back retry.
     session.path = target;

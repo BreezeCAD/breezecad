@@ -8,8 +8,10 @@
 #include "app/AppContext.h"
 
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace bz::app {
@@ -61,9 +63,10 @@ bool GatherAssemblyParts(assembly::Assembly& assembly, const std::filesystem::pa
 Status SaveAssemblyWithParts(Session& assembly, const std::filesystem::path& target, std::string_view generator,
                              std::span<const std::uint8_t> preview, Notifications& notes);
 
-/// A part file about to be opened in a tab: an assembly holding it in memory
-/// with changes not saved says so (and it is not opened); one holding it
-/// without changes lets it go (it is read from its file again).
-bool PartFreeToOpen(Workspace& workspace, Notifications& notes, const std::filesystem::path& file);
+/// A busy part blocks opening or overwriting the file. Keep clean copies
+/// and their undo data until the caller has actually opened or written it.
+using PartCopies = std::vector<std::pair<AssemblyState*, std::filesystem::path>>;
+std::optional<PartCopies> CheckPartAccess(Workspace& workspace, Notifications& notes, const std::filesystem::path& file);
+void ReleasePartCopies(const PartCopies& copies);
 
 } // namespace bz::app

@@ -39,13 +39,13 @@ def wait_for_probe(bench):
     raise AssertionError("the installed module did not complete its fixture")
 
 
-def word(bench, image, token):
+def word(bench, image, token, min_y=0):
     png = bench.shot_png(image)
     shutil.copyfile(png, proof / f"{image}.png")
     readback = subprocess.check_output(["tesseract", str(png), "stdout", "-l", "eng", "--psm", "11", "tsv"], text=True)
     (proof / f"{image}.tsv").write_text(readback)
     boxes = [row for row in csv.DictReader(readback.splitlines(), delimiter="\t")
-             if row.get("text", "").strip().casefold() == token.casefold()]
+             if row.get("text", "").strip().casefold() == token.casefold() and int(row["top"]) >= min_y]
     if len(boxes) != 1:
         raise AssertionError(f"expected one visible {token!r} in {image}, got {len(boxes)}")
     box = boxes[0]
@@ -140,7 +140,10 @@ def assembly_probe(bench):
 def disable(bench):
     bench.key("ctrl+k")
     bench.type("Settings")
-    bench.key("Return")
+    # The packaged command search can consume Return in its text field.
+    # Select the visible command row below the header with a real click.
+    x, y, w, h = word(bench, "settings-search", "Settings", min_y=36)
+    bench.click_at(x + w // 2, y + h // 2)
     x, y, w, h = word(bench, "settings", "Modules")
     bench.click_at(x + w // 2, y + h // 2)
     x, y, _, h = word(bench, "module-on", "MikeView")

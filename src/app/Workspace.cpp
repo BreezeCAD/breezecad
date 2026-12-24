@@ -279,31 +279,35 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
                        std::string* error) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
-    // Protect open files and the assembly's own parts, including aliases.
+    // Check without releasing any in-memory parts: a failed save must preserve undo.
     const auto isProtectedTarget = [&](const std::filesystem::path& file) {
+        const auto namesPart = [&](const std::filesystem::path& part) {
+            // Before its first save the part has a name but no file identity.
+            const bool sameEntry = part.filename() == file.filename() && SameFile(part.parent_path(), file.parent_path());
+            return part == file || sameEntry || SameFile(part, file);
+        };
+        const auto refuse = [&](const std::string& message) {
+            if (error) *error = message;
+            notes.Error(message);
+            return true;
+        };
         for (const auto& other : sessions) {
-            if (other.get() == &session || other->path.empty()) continue;
-            if (other->path == file || SameFile(other->path, file)) {
-                const std::string message = Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
-                                                ToUtf8(file.filename()));
-                if (error) *error = message;
-                notes.Error(message);
-                return true;
+            if (other.get() == &session) continue;
+            if (!other->path.empty() && (other->path == file || SameFile(other->path, file)))
+                return refuse(Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
+                                  ToUtf8(file.filename())));
+            if (!other->assembly) continue;
+            for (const auto& edit : other->assembly->parts) {
+                if (!namesPart(edit.file)) continue;
+                if (const auto reason = BusyPartReason(*other, edit, file)) return refuse(*reason);
             }
         }
         // A placed part need not have an open tab or an in-place editing session.
         if (session.assembly) {
             for (const assembly::Component& c : session.assembly->assembly.components) {
-                const auto part = assembly::ResolvePartPath(session.path, c.path);
-                // Before the first save the part has a name but no file identity.
-                // Its parent can still be reached via "." or a directory symlink.
-                const bool sameEntry = part.filename() == file.filename() && SameFile(part.parent_path(), file.parent_path());
-                if (part != file && !sameEntry && !SameFile(part, file)) continue;
-                const std::string message = Trf("Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.",
-                                                ToUtf8(file.filename()));
-                if (error) *error = message;
-                notes.Error(message);
-                return true;
+                if (namesPart(assembly::ResolvePartPath(session.path, c.path)))
+                    return refuse(Trf("Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.",
+                                      ToUtf8(file.filename())));
             }
         }
         return false;

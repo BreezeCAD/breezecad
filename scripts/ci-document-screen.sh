@@ -53,8 +53,7 @@ else
   exit 1
 fi
 
-# The desktop input and tooltip regressions need a fresh window and config
-# for each case. Keep the same packaged binary and X11 setup for both.
+# Each desktop input, tooltip and scale case needs a fresh window and config.
 set -eo pipefail
 python3 scripts/i18n/extract.py
 if ! grep -Fq '"Программная отрисовка на процессоре": ""' translations/template.json; then
@@ -64,11 +63,13 @@ fi
 if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
     sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng
 fi
-for scenario in ubuntu-clicks fps-renderer; do
-    xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash -s -- "$program" "$scenario" <<'BASH'
+run_desktop_case() {
+    local scenario=$1 screen=${2:-1600x1000} setting=${3:-}
+    xvfb-run -a -s "-screen 0 ${screen}x24 -dpi 96" bash -s -- "$program" "$scenario" "$setting" <<'BASH'
 set -euo pipefail
 program=$1
 scenario=$2
+setting=$3
 config=$(mktemp -d)
 cleanup() {
     if [ -n "${app:-}" ]; then
@@ -78,16 +79,40 @@ cleanup() {
     rm -rf -- "$config"
 }
 trap cleanup EXIT
-if [ "$scenario" = fps-renderer ]; then
+if [ -n "$setting" ]; then
     mkdir -p "$config/breezecad"
-    printf '%s\n' '{"language":"en","theme":"light","uiScale":1.25}' > "$config/breezecad/settings.json"
-    export BZ_NO_TOUCHPAD=1 LIBGL_ALWAYS_SOFTWARE=1
+    printf '{"language":"en","theme":"light","uiScale":%s}\n' "$setting" > "$config/breezecad/settings.json"
+    export BZ_NO_TOUCHPAD=1
+fi
+if [ "$scenario" = fps-renderer ]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
 fi
 XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 \
     env -u LD_LIBRARY_PATH "$program" > "shots/$scenario.log" 2>&1 &
 app=$!
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
 xdotool windowmove "$window" 0 0
+if [[ "$scenario" == desktop-scale-* ]]; then
+    # Keep the client size fixed across the five synthetic displays.
+    xdotool windowsize "$window" 1200 700
+    sleep 2
+    import -window "$window" "shots/$scenario.png"
+    # The left edge of the header is clear of controls. Its first colour change
+    # is the horizontal divider at the bottom of the header.
+    convert "shots/$scenario.png" -crop 1x90+4+0 +repage -depth 8 rgb:- |
+        python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+background = data[6:9]
+for y in range(25, 85):
+    if max(abs(a - b) for a, b in zip(data[3*y:3*y+3], background)) >= 6:
+        print(y + 1)
+        break
+else:
+    sys.exit("could not identify the desktop header divider")
+'
+    exit 0
+fi
 xdotool windowsize "$window" 1440 900
 xdotool windowfocus --sync "$window"
 
@@ -174,7 +199,25 @@ for attempt in $(seq 1 6); do
 done
 exit "$failed"
 BASH
-done
+}
+run_desktop_case ubuntu-clicks
+run_desktop_case fps-renderer 1600x1000 1.25
+
+normal=$(run_desktop_case desktop-scale-normal 1600x900 0)
+wide=$(run_desktop_case desktop-scale-wide 2400x1350 0)
+compact=$(run_desktop_case desktop-scale-compact 1320x730 0)
+manual100=$(run_desktop_case desktop-scale-manual100 2400x1350 1)
+manual125=$(run_desktop_case desktop-scale-manual125 2400x1350 1.25)
+echo "Desktop scale header pixels: normal=$normal wide=$wide compact=$compact manual100=$manual100 manual125=$manual125"
+if [ "$manual100" -lt 38 ] || [ "$manual100" -gt 42 ] || [ "$((manual125 - manual100))" -lt 8 ]; then
+    echo "::error title=Desktop scale setup::could not distinguish the manual 100% and 125% controls"
+    exit 2
+fi
+if [ "$wide" -lt "$((normal + 4))" ] || [ "$compact" -lt "$((manual100 + 1))" ]; then
+    echo "::error title=Desktop scale regression::auto scale did not respond to synthetic screen space"
+    exit 1
+fi
+echo "::notice title=Desktop scale::the visible home header follows Auto and preserves manual scale"
 
 # Use the packaged application, a fresh display and a separate work directory per run.
 bench_dir=$(mktemp -d)
@@ -191,6 +234,7 @@ for attempt in 1 2 3; do
     run_assembly_scenario asm_product_joints "attempt-$attempt" 360
 done
 run_assembly_scenario asm_save_component_target save 120
+run_assembly_scenario asm_save_busy_tab busy 120
 if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     run_assembly_scenario asm_drawing_bom drawing-bom 240
 fi

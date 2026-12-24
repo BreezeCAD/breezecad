@@ -567,6 +567,15 @@ void RenameContext(Session& as, const std::string& from, const std::string& to) 
     st.ForgetAdaptState();
 }
 
+std::optional<std::string> BusyPartReason(const Session& owner, const AssemblyState::PartEdit& edit,
+                                          const std::filesystem::path& file) {
+    const bool busy = edit.created ||
+                      (edit.session && (edit.session->IsModified() || edit.session.get() == owner.assembly->InPlaceSession()));
+    if (!busy) return std::nullopt;
+    return Trf("Деталь «{}» правится в сборке «{}»: сохраните сборку или закончите правку",
+               ToUtf8(file.filename()), owner.Title());
+}
+
 bool PartFreeToOpen(Workspace& workspace, Notifications& notes, const std::filesystem::path& file) {
     for (const auto& tab : workspace.sessions) {
         if (!tab->assembly) continue;
@@ -574,10 +583,8 @@ bool PartFreeToOpen(Workspace& workspace, Notifications& notes, const std::files
         for (std::size_t i = 0; i < st.parts.size(); ++i) {
             AssemblyState::PartEdit& e = st.parts[i];
             if (!(e.file == file || SameFile(e.file, file))) continue;
-            const bool busy = e.created || (e.session && (e.session->IsModified() || e.session.get() == st.InPlaceSession()));
-            if (busy) {
-                notes.Info(Trf("Деталь «{}» правится в сборке «{}»: сохраните сборку или закончите правку",
-                                   ToUtf8(file.filename()), tab->Title()));
+            if (const auto reason = BusyPartReason(*tab, e, file)) {
+                notes.Info(*reason);
                 return false;
             }
             // Unchanged: the assembly reads it from its file again.

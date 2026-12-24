@@ -51,6 +51,7 @@ public:
     /// Filled by the GLFW callbacks between frames.
     struct InputTap {
         bool                       seen = false;   ///< any input: draw frames
+        bool                       scaleInputsChanged = false;   ///< position, size or content scale changed
         std::array<int, static_cast<std::size_t>(Wake::Count)> wakes{};   ///< callbacks since the last redraw report
         std::vector<ImGuiKeyChord> chords;         ///< key presses with the modifiers held at that moment
         std::vector<std::filesystem::path> dropped;   ///< files dropped on the window, handled between frames
@@ -68,7 +69,7 @@ private:
     void UpdateDocument(AppContext& app);
     /// The interface scale: the setting, or one from the screen's density and size.
     float ChooseScale() const;
-    /// Rebuilds fonts and sizes when the scale setting changed.
+    /// Rebuilds fonts and sizes when the chosen scale or raster density changed.
     void ApplyScaleIfChanged();
     void DrawRoot();
     void ApplyTheme(bool force);

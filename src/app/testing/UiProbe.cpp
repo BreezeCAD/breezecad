@@ -194,21 +194,22 @@ Json Answer(AppContext& app, const Json& request) {
     if (op == "sheet175") {
         auto* s = app.Doc();
         if (!s || !s->drawing) throw std::runtime_error("drawing expected");
-        if (request.value("saved", false)) {
-            const auto reopened = drawing::LoadDrawing(s->path);
+        DrawingState disk;
+        const bool saved = request.value("saved", false);
+        if (saved) {
+            auto reopened = drawing::LoadDrawing(s->path);
             if (!reopened || reopened->sheets.empty()) throw std::runtime_error("cannot reopen drawing");
-            Json refs = Json::array();
-            for (const auto& dim : drawing::DimensionsOf(reopened->sheets.front())) refs.push_back(dim.edges);
-            return {{"refs", refs}};
+            disk.drawing = std::move(*reopened);
+            disk.savedAt = s->path;
         }
-        auto& d = *s->drawing;
+        auto& d = saved ? disk : *s->drawing;
         const auto canvas = Canvas175("##drawing-sheet_");
         const auto mid = canvas.GetCenter();
         Json out = {{"ready", canvas.GetWidth() > 0 && d.zoom > 0}, {"dimensions", Json::array()}};
         auto& views = DrawingViews::Of(d);
         for (const auto& v : drawing::ViewsOf(d.Sheet())) {
             if (v.direction != drawing::ViewDirection::Top) continue;
-            const auto* lines = views.Lines(app.workspace, d, v);
+            const auto* lines = saved ? nullptr : views.Lines(app.workspace, d, v);
             out["marks"] = lines ? lines->marks.size() : 0;
             out["origin"] = {mid.x + (v.at.x - d.center.x) * d.zoom, mid.y - (v.at.y - d.center.y) * d.zoom};
             out["scale"] = v.scale.Value() * d.zoom;

@@ -90,8 +90,15 @@ def tap(pixel):
     ox, oy = origin()
     x, y = pixel
     send(xt.XTestFakeMotionEvent, 0, ox + round(x), oy + round(y), pause=0.16)
-    send(xt.XTestFakeButtonEvent, 1, True, pause=0.13)
-    send(xt.XTestFakeButtonEvent, 1, False, pause=0.21)
+    for down in (True, False):
+        before = probe("state")["state"]["frames"]
+        send(xt.XTestFakeButtonEvent, 1, down, pause=0.13 if down else 0.21)
+        for _ in range(40):
+            if probe("state")["state"]["frames"] > before:
+                break
+            time.sleep(0.06)
+        else:
+            raise RuntimeError(("no redraw", pixel, down))
 
 
 def screen(name):
@@ -113,9 +120,17 @@ def axes():
     for command, clicks in [("sketch.symmetric", [pts[0], pts[1], [0, 7]]),
                             ("sketch.coincident", [pts[2], [-10, 0]])]:
         act(command)
-        pixels = probe("sketch_project", points=clicks)["pixels"]
-        print("supports175 clicks", command, pixels)
-        for pixel in pixels:
+        for point in clicks:
+            pixel = probe("sketch_project", points=[point])["pixels"][0]
+            for _ in range(25):
+                time.sleep(0.1)
+                other = probe("sketch_project", points=[point])["pixels"][0]
+                if math.dist(pixel, other) < 0.05:
+                    break
+                pixel = other
+            else:
+                raise RuntimeError("sketch still moving")
+            print("supports175 click", command, pixel)
             tap(pixel)
         print("supports175", command, probe("sketch175"), probe("state")["state"]["notes"])
     screen("axes")
@@ -154,9 +169,10 @@ def dimensions():
               probe("state")["state"]["notes"])
     screen("drawing")
     run("doc.save", path=str(folder / "check175.bzd"))
-    refs = probe("sheet175", saved=True)["refs"]
-    same = refs == [d["refs"] for d in dims]
-    print("supports175 .bzd saved supports identical", same, "count", len(refs))
+    reopened = probe("sheet175", saved=True)["dimensions"]
+    refs = [d["refs"] for d in reopened]
+    same = reopened == dims
+    print("supports175 .bzd re-resolved", [d.get("value") for d in reopened], "identical", same)
     return (same and len(dims) == 2 and all(abs(d.get("value", -1) - want) < 0.001 for d, want in zip(dims, (60, 80)))
             and all(len(pair) == 2 and all("linearPoint" in r for r in pair) for pair in refs)
             and refs[0][0]["linearPoint"]["at"] == "center")

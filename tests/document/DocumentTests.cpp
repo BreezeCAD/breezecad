@@ -441,7 +441,7 @@ TEST_CASE("unit changes distinguish addition and subtraction from signed exponen
         doc::History history;
         history.Execute(plate.doc, doc::SetUnits(inch));
         CHECK(plate.doc.units.length == LengthUnit::Inch);
-        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        CHECK_MESSAGE(plate.doc.EvaluateParameters() == 0, depth.error);
         CHECK(depth.value == doctest::Approx(c.mm));
         CHECK(depth.expression == c.converted);
 
@@ -452,7 +452,7 @@ TEST_CASE("unit changes distinguish addition and subtraction from signed exponen
         CHECK(depth.value == doctest::Approx(c.mm));
         history.Redo(plate.doc);
         CHECK(plate.doc.units.length == LengthUnit::Inch);
-        REQUIRE(plate.doc.EvaluateParameters() == 0);
+        CHECK_MESSAGE(plate.doc.EvaluateParameters() == 0, depth.error);
         CHECK(depth.value == doctest::Approx(c.mm));
     }
 }

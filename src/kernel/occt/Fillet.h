@@ -18,8 +18,10 @@ namespace bz::kernel::occt {
 Expected<TopoDS_Shape> MakeFillet(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double radius,
                                   std::string* warning = nullptr);
 
-/// `body` with `edges` bevelled by `distance` on both faces.
-Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance);
+/// `body` with `edges` bevelled by `distance` on both faces. Both overloads
+/// report skipped seams in `warning` on a partial build.
+Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, double distance,
+                                   std::string* warning = nullptr);
 
 /// Size of a chamfer (values of doc::ChamferFeature, angle in radians).
 struct ChamferSize {
@@ -34,6 +36,7 @@ struct ChamferSize {
 /// a part lying on XY — or the other one when `flipped` (all edges) differs
 /// from that edge's `flips` entry. The distance lies
 /// on the reference face; the angle is between the bevel and that face.
-Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const ChamferSize& size);
+Expected<TopoDS_Shape> MakeChamfer(const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const ChamferSize& size,
+                                   std::string* warning = nullptr);
 
 } // namespace bz::kernel::occt

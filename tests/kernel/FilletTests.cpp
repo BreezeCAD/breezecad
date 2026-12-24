@@ -113,7 +113,9 @@ TEST_CASE("a cylinder seam cannot silently count as a filleted edge") {
         if (expected == FeatureState::Warning) {
             const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
             CHECK(fillet.status.message.find(location) != std::string::npos);
-            CHECK(fillet.status.message.find("1 рёбрах из 2") != std::string::npos);
+            CHECK(fillet.status.message.find("«Сопряжение»") != std::string::npos);
+            CHECK(fillet.status.message.find("Обработано рёбер: 1 из 2") != std::string::npos);
+            CHECK(fillet.status.message.find("Пропущены швы") != std::string::npos);
         }
         REQUIRE(model.GetImpl().bodies.size() == 1);
         CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
@@ -173,7 +175,9 @@ TEST_CASE("a cylinder seam cannot silently count as a bevelled edge") {
         if (expected == FeatureState::Warning) {
             const auto location = std::format("({:.2f}; {:.2f}; 10.00)", seam.middle.x, seam.middle.y);
             CHECK(bevel.status.message.find(location) != std::string::npos);
-            CHECK(bevel.status.message.find("Фаска") != std::string::npos);
+            CHECK(bevel.status.message.find("«Фаска»") != std::string::npos);
+            CHECK(bevel.status.message.find("Обработано рёбер: 1 из 2") != std::string::npos);
+            CHECK(bevel.status.message.find("Пропущены швы") != std::string::npos);
         } else if (expected == FeatureState::Ok) CHECK(bevel.status.message.empty());
         else CHECK_FALSE(bevel.status.message.empty());
         REQUIRE(model.GetImpl().bodies.size() == 1);

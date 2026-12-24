@@ -488,14 +488,19 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
         status = {FeatureState::Error, "Ребро не найдено однозначно: выберите заново"};
         return;
     }
-    Expected<TopoDS_Shape> result = make(target->shape, edges, kept);
+    std::string partly;
+    Expected<TopoDS_Shape> result = make(target->shape, edges, kept, &partly);
     if (!result) {
         status = {FeatureState::Error, result.GetError().message};
         return;
     }
     target->shape = *result;
-    status = lost == 0 ? doc::FeatureStatus{FeatureState::Ok, {}}
-                       : doc::FeatureStatus{FeatureState::Warning, std::format("Не найдено рёбер: {}", lost)};
+    if (lost) {
+        std::string message = std::format("Не найдено рёбер: {}", lost);
+        if (!partly.empty()) message += ". " + partly;
+        status = {FeatureState::Warning, std::move(message)};
+    } else if (!partly.empty()) status = {FeatureState::Warning, std::move(partly)};
+    else status = {FeatureState::Ok, {}};
 }
 
 /// Operations that change one body (hole, shell): `miss` says how far the
@@ -1652,23 +1657,19 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                      return occt::MakeRevolution(faces, *rev, profile.sketch, frame);
                                  });
             } else if (auto* fillet = dynamic_cast<doc::FilletFeature*>(&f)) {
-                std::string partly;
                 ApplyEdgeFeature(*fillet, bodies, fillet->status,
-                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>&) {
-                                     return occt::MakeFillet(body, edges, fillet->radius.value, &partly);
+                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const auto&, std::string* warning) {
+                                     return occt::MakeFillet(body, edges, fillet->radius.value, warning);
                                  });
-                if (!partly.empty()) {
-                    if (fillet->status.state == FeatureState::Ok) fillet->status = {FeatureState::Warning, partly};
-                    else if (fillet->status.state == FeatureState::Warning) fillet->status.message += ". " + partly;
-                }
             } else if (auto* chamfer = dynamic_cast<doc::ChamferFeature*>(&f)) {
                 ApplyEdgeFeature(*chamfer, bodies, chamfer->status,
-                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges, const std::vector<std::size_t>& kept) {
+                                 [&](const TopoDS_Shape& body, const std::vector<TopoDS_Edge>& edges,
+                                     const std::vector<std::size_t>& kept, std::string* warning) {
                                      occt::ChamferSize size{chamfer->mode, chamfer->distance.value, chamfer->distance2.value,
                                                             chamfer->angle.value, chamfer->flipped, {}};
                                      // Per edge: its own turn of side (the global one is `flipped`).
                                      for (const std::size_t k : kept) size.flips.push_back(chamfer->FlippedAt(k) != chamfer->flipped);
-                                     return occt::MakeChamfer(body, edges, size);
+                                     return occt::MakeChamfer(body, edges, size, warning);
                                  });
             } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
                 ApplyToBody(bodies, hole->status, "Нет тела, в котором делать отверстие",

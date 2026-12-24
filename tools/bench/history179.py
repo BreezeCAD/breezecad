@@ -92,10 +92,15 @@ def click(name, caret=False):
     dx, dy = origin()
     px = l + 1.24 * (b - t) if caret else (l + r) / 2
     send(xt.XTestFakeMotionEvent, 0, dx + round(px), dy + round((t + b) / 2))
-    for _ in range(1 if caret else 2):
+    presses = 1 if caret else 2
+    before = probe("state")["state"]["clicks"]
+    for _ in range(presses):
         send(xt.XTestFakeButtonEvent, 1, True, pause=0.065)
         send(xt.XTestFakeButtonEvent, 1, False, pause=0.065)
     time.sleep(0.5)
+    state = probe("state")["state"]
+    print("history179 XTest", name, "clicks", state["clicks"] - before, "at", state["last_click"])
+    assert state["clicks"] == before + presses and math.dist(state["last_click"], (px, (t + b) / 2)) < 2
 
 
 def capture(name):
@@ -184,7 +189,7 @@ def check():
 
 with tempfile.TemporaryDirectory() as work:
     folder = Path(work)
-    env = dict(os.environ, HOME=work, XDG_CONFIG_HOME=work + "/cfg", BZ_NO_SPLASH="1", BZ_PROBE_DIR=work)
+    env = dict(os.environ, HOME=work, XDG_CONFIG_HOME=work + "/cfg", BZ_NO_SPLASH="1", BZ_NO_TOUCHPAD="1", BZ_PROBE_DIR=work)
     with (folder / "run.log").open("w") as log:
         app = sp.Popen([str(binary)], env=env, cwd=binary.parent, stdout=log, stderr=sp.STDOUT)
         try:

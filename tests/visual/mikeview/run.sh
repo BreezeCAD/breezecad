@@ -46,10 +46,9 @@ if [[ "$expected" == bridge-diagnostic ]]; then
   target="$scratch/app/mikeview-gdb"
   cat > "$target" <<'GDB'
 #!/usr/bin/env bash
-exec gdb -nx --batch \\
-  -ex 'set pagination off' -ex 'set disable-randomization off' \\
-  -ex 'set debuginfod enabled off' -ex 'handle SIGSEGV stop print nopass' \\
-  -ex run -ex 'bt 40' --args "$(dirname -- "$0")/breezecad"
+args=(-nx --batch -ex 'set pagination off' -ex 'set disable-randomization off'
+      -ex 'set debuginfod enabled off' -ex 'handle SIGSEGV stop print nopass' -ex run -ex 'bt 40')
+exec gdb "${args[@]}" --args "$(dirname -- "$0")/breezecad"
 GDB
   chmod +x "$target"
   expected=bridge

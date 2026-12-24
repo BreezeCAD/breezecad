@@ -19,8 +19,6 @@ using Json = nlohmann::json;
 const BzHostApi* host = nullptr;
 std::filesystem::path output;
 int stage = 0;
-Json geometry, frontCamera, obliqueCamera;
-Json timings = Json::object();
 
 Json Request(const char* command, const Json& args = Json::object()) {
     const std::string request = Json{{"command", command}, {"args", args}}.dump();
@@ -119,51 +117,43 @@ Json Capture(const char* id, const char* look, const char* background, Json& tim
     return last;
 }
 
-void PrepareFront() {
+void RecordScene() {
     if (Request("view.render", {{"look", "invalid"}}).at("ok").get<bool>())
         throw std::runtime_error("invalid look accepted");
-    Call("view.set", {{"view", "top"}, {"style", "shaded"}});
-}
-
-void CaptureFront() {
-    frontCamera = CurrentCamera();
-    geometry = Model();
+    const auto top = Call("view.set", {{"view", "top"}, {"style", "wireframe"}}).at("camera");
+    const auto before = Model();
+    Json timings = Json::object();
     const auto baseline = Capture("stock-front-dark", "default", "dark", timings);
     Capture("lite-front-dark", "glass_lite", "dark", timings, 5);
     Capture("studio-front-dark", "cinematic", "dark", timings, 5);
     Capture("lite-front-light", "glass_lite", "studio", timings);
     Capture("studio-front-light", "cinematic", "studio", timings);
     Capture("mask-front", "glass_lite", "transparent", timings);
-    if (frontCamera != CurrentCamera()) throw std::runtime_error("the front camera changed during capture");
+    if (top != CurrentCamera()) throw std::runtime_error("the front camera changed during capture");
     if (baseline != Call("view.render", {{"background", "dark"}, {"width", 480}, {"height", 360},
                                          {"floor", false}, {"edges", false}}))
         throw std::runtime_error("default capture changed after using the new looks");
-    Call("view.set", {{"view", "iso"}});
-}
-
-void CaptureOblique() {
-    obliqueCamera = CurrentCamera();
+    const auto checkpoint = Model();
+    if (before != checkpoint) throw std::runtime_error("front capture changed the document");
+    Write("scene.json", {{"geometry", checkpoint}, {"front_camera", top}, {"timings", timings}});
+    const auto iso = Call("view.set", {{"view", "iso"}}).at("camera");
     Capture("lite-iso-dark", "glass_lite", "dark", timings);
     Capture("stock-iso-dark", "default", "dark", timings);
     Capture("studio-iso-dark", "cinematic", "dark", timings);
     Capture("studio-iso-light", "cinematic", "studio", timings);
-    if (obliqueCamera != CurrentCamera()) throw std::runtime_error("the oblique camera changed during capture");
-    if (geometry != Model()) throw std::runtime_error("capture changed the document");
+    if (iso != CurrentCamera()) throw std::runtime_error("the oblique camera changed during capture");
+    if (before != Model()) throw std::runtime_error("capture changed the document");
 
     // Negative image control. Change only the synthetic cover's appearance
     // after checking the render-only invariant.
-    const auto cover = geometry.at("tree").at("bodies").at(0).at("id");
+    const auto cover = before.at("tree").at("bodies").at(0).at("id");
     Call("part.set_appearance", {{"body", cover}, {"color", "#75B9E4"}, {"finish", "matte"}});
-    Call("view.set", {{"view", "top"}});
-}
-
-void CaptureMatte() {
-    if (frontCamera != CurrentCamera()) throw std::runtime_error("matte control camera differs");
+    if (top != Call("view.set", {{"view", "top"}}).at("camera"))
+        throw std::runtime_error("matte control camera differs");
     Capture("matte-front-dark", "cinematic", "dark", timings);
-    if (geometry.at("properties") != Call("part.properties")) throw std::runtime_error("material changed exact geometry");
-    Write("scene.json", {{"geometry", geometry}, {"front_camera", frontCamera},
-                         {"oblique_camera", obliqueCamera}, {"timings", timings}});
-    Write("passed.json", {{"ok", true}});
+    if (before.at("properties") != Call("part.properties")) throw std::runtime_error("material changed exact geometry");
+
+    Write("scene.json", {{"geometry", before}, {"front_camera", top}, {"oblique_camera", iso}, {"timings", timings}});
 }
 
 int32_t Init(const BzHostApi* api) {
@@ -179,31 +169,18 @@ int32_t Init(const BzHostApi* api) {
 void Shutdown() { host = nullptr; }
 
 void Tick() {
-    if (!host || stage == 5) return;
+    if (!host || stage == 2) return;
     try {
-        // The application draws and synchronizes its viewport between
-        // main ticks. Capture after it has presented each new camera.
-        switch (stage++) {
-            case 0:
-                CheckCapability();
-                MakeScene();
-                break;
-            case 1:
-                PrepareFront();
-                break;
-            case 2:
-                CaptureFront();
-                break;
-            case 3:
-                CaptureOblique();
-                break;
-            case 4:
-                CaptureMatte();
-                return;
+        if (stage++ == 0) {
+            CheckCapability();
+            MakeScene();
+            host->request_main();
+            return;
         }
-        host->request_main();
+        RecordScene();
+        Write("passed.json", {{"ok", true}});
     } catch (const std::exception& error) {
-        stage = 5;
+        stage = 2;
         host->log(BZ_LOG_ERROR, error.what());
         Write("failed.json", {{"error", error.what()}});
     }

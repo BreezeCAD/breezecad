@@ -42,6 +42,9 @@ done
 if [[ -s "$proof/failed.json" ]]; then
   cat "$proof/failed.json"
   tail -n 40 "$proof/app.log"
+  if [[ -s "$proof/scene.json" ]]; then
+    python3 "$root/tests/visual/mikeview/check.py" "$proof"
+  fi
   exit 1
 fi
 if [[ ! -s "$installed" || ! -s "$proof/passed.json" ]]; then

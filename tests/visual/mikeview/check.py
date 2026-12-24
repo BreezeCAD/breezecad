@@ -98,21 +98,22 @@ if changed_from_stock < 0.08 * len(section) or statistics.median(wall_deltas) < 
     raise AssertionError(f"studio lighting did not change the stock glass pixels: {changed_from_stock}/{len(section)}, wall {wall_deltas}")
 rows["stock_control"] = {"changed_model_pixels": changed_from_stock, "mask_pixels": len(section)}
 
-stock_iso, studio_iso = images["stock-iso-dark"], images["studio-iso-dark"]
-changed_iso = sum(difference(stock_iso[i:i+3], studio_iso[i:i+3]) >= 12 for i in range(0, len(stock_iso), 4))
-if changed_iso < 0.02 * width * height:
-    raise AssertionError(f"oblique studio looks unchanged on all but {changed_iso} pixels")
-rows["oblique_stock_control"] = {"changed_pixels": changed_iso}
+if "oblique_camera" in scene:
+    stock_iso, studio_iso = images["stock-iso-dark"], images["studio-iso-dark"]
+    changed_iso = sum(difference(stock_iso[i:i+3], studio_iso[i:i+3]) >= 12 for i in range(0, len(stock_iso), 4))
+    if changed_iso < 0.02 * width * height:
+        raise AssertionError(f"oblique studio looks unchanged on all but {changed_iso} pixels")
+    rows["oblique_stock_control"] = {"changed_pixels": changed_iso}
 
-matte = "matte-front-dark"
-mx, my = project(0, -5)
-matte_center = region(matte, mx, my)
-if statistics.median(int(p[2]) - int(p[0]) for p in matte_center) < 12:
-    raise AssertionError("expected visible opaque blue cover over the red insert")
-hx, hy = project(23, 8)
-clear = pixel(matte, max(0, left - 12), hy)
-if statistics.median(difference(p, clear) for p in region(matte, hx, hy)) > 12:
-    raise AssertionError("opaque control lost the bore")
+    matte = "matte-front-dark"
+    mx, my = project(0, -5)
+    matte_center = region(matte, mx, my)
+    if statistics.median(int(p[2]) - int(p[0]) for p in matte_center) < 12:
+        raise AssertionError("expected visible opaque blue cover over the red insert")
+    hx, hy = project(23, 8)
+    clear = pixel(matte, max(0, left - 12), hy)
+    if statistics.median(difference(p, clear) for p in region(matte, hx, hy)) > 12:
+        raise AssertionError("opaque control lost the bore")
 
 for sample in scene["timings"].values():
     sample["capture_median_ms"] = statistics.median(sample["capture_ms"])
@@ -126,7 +127,8 @@ scene["renderer"] = renderer
 scene["scope"] = ("Software OpenGL. Times include capture and PNG encoding. "
                   "RSS is sampled process memory with reusable buffers, and peak RSS is cumulative.")
 (out / "scene.json").write_text(json.dumps(scene, indent=2) + "\n")
-print(f"MikeView PNG and geometry checks passed on {renderer}: {rows}")
+coverage = "front and oblique" if "oblique_camera" in scene else "front checkpoint only"
+print(f"MikeView PNG and geometry checks passed on {renderer} ({coverage}): {rows}")
 for name in ("lite-front-dark", "studio-front-dark"):
     sample = scene["timings"][name]
     print(f"{name}: {sample['capture_median_ms']:.2f} ms, "

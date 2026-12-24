@@ -176,6 +176,74 @@ exit "$failed"
 BASH
 done
 
+
+# Measure the real home header on synthetic 96 DPI displays. Every case uses
+# the same client size, so a difference comes from the monitor or the setting.
+desktop_scale_header() {
+    xvfb-run -a -s "-screen 0 $1x24 -dpi 96" bash -s -- "$program" "$2" "$3" <<'BASH'
+set -euo pipefail
+program=$1
+setting=$2
+name=$3
+config=$(mktemp -d)
+cleanup() {
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+    fi
+    rm -rf -- "$config"
+}
+trap cleanup EXIT
+mkdir -p "$config/breezecad"
+printf '{"language":"en","theme":"light","uiScale":%s}\n' "$setting" > "$config/breezecad/settings.json"
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 BZ_NO_TOUCHPAD=1 \
+    env -u LD_LIBRARY_PATH "$program" > "shots/desktop-scale-$name.log" 2>&1 &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD
+bench_dir=$(mktemp -d)
+trap 'rm -rf -- "$bench_dir"' EXIT
+for attempt in 1 2 3; do
+    echo "Assembly joint acceptance, run $attempt of 3"
+    BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
+        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
+done
+)
+xdotool windowmove "$window" 0 0
+xdotool windowsize "$window" 1200 700
+sleep 2
+import -window "$window" "shots/desktop-scale-$name.png"
+# The left edge of the header is clear of controls. Its first colour change
+# is the horizontal divider at the bottom of the header.
+convert "shots/desktop-scale-$name.png" -crop 1x90+4+0 +repage -depth 8 rgb:- |
+    python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+background = data[6:9]
+for y in range(25, 85):
+    if max(abs(a - b) for a, b in zip(data[3*y:3*y+3], background)) >= 6:
+        print(y + 1)
+        break
+else:
+    sys.exit("could not identify the desktop header divider")
+'
+BASH
+}
+normal=$(desktop_scale_header 1600x900 0 normal)
+wide=$(desktop_scale_header 2400x1350 0 wide)
+compact=$(desktop_scale_header 1320x730 0 compact)
+manual100=$(desktop_scale_header 2400x1350 1 manual100)
+manual125=$(desktop_scale_header 2400x1350 1.25 manual125)
+echo "Desktop scale header pixels: normal=$normal wide=$wide compact=$compact manual100=$manual100 manual125=$manual125"
+if [ "$manual100" -lt 38 ] || [ "$manual100" -gt 42 ] || [ "$((manual125 - manual100))" -lt 8 ]; then
+    echo "::error title=Desktop scale setup::could not distinguish the manual 100% and 125% controls"
+    exit 2
+fi
+if [ "$wide" -lt "$((normal + 4))" ] || [ "$compact" -lt "$((manual100 + 1))" ]; then
+    echo "::error title=Desktop scale regression::auto scale did not respond to synthetic screen space"
+    exit 1
+fi
+echo "::notice title=Desktop scale::the visible home header follows Auto and preserves manual scale"
+
 # Assembly-joint acceptance on the same packaged executable and scripting queue.
 bench_dir=$(mktemp -d)
 trap 'rm -rf -- "$bench_dir"' EXIT

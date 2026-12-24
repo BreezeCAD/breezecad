@@ -52,3 +52,18 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# Assembly-joint acceptance on the same packaged executable and scripting queue.
+bench_dir=$(mktemp -d) || exit 1
+if ! command -v xdotool >/dev/null; then
+  (cd "$bench_dir" && apt-get download xdotool libxdo3 libxtst6 &&
+    for pkg in *.deb; do dpkg-deb -x "$pkg" . || exit 1; done) || exit 1
+fi
+for attempt in 1 2 3; do
+  echo "Assembly joint acceptance, run $attempt of 3"
+  PATH="$bench_dir/usr/bin:$PATH" BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env LD_LIBRARY_PATH="$bench_dir/usr/lib/x86_64-linux-gnu:$bench_dir/usr/lib" \
+    bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
+  result=$?
+  if [ "$result" -ne 0 ]; then exit "$result"; fi
+done

@@ -1712,6 +1712,7 @@
     "Проволока, навитая по винтовой линии вокруг оси; вырезом — канавка": "Wire wound in a helix around an axis; as a cut — a groove",
     "Программа закрыта. Работу из автосохранения можно будет восстановить при следующем запуске.": "The program has closed. Work from autosave can be restored on the next start.",
     "Программа не отвечает уже {} с. Возможно, идёт долгая операция, и стоит подождать. Если ждать бессмысленно, закройте программу: работу из автосохранения можно будет восстановить при следующем запуске.": "The program has not responded for {} s. A long operation may be running, and it is worth waiting. If waiting is pointless, close the program: work from autosave can be restored on the next start.",
+    "Программная отрисовка на процессоре": "Software rendering on the CPU",
     "Продолжить": "Continue",
     "Продолжить на устройстве": "Continue on device",
     "Проект\n.bzp": "Project\n.bzp",

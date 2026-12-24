@@ -52,3 +52,70 @@ else
   echo "::warning title=Document screen::the screen did not change after a part opened (${changed:-?}%, 3D renders: $opened): frozen window? $(tail -3 document.log | tr '\n' ' ' | cut -c1-300)"
   exit 1
 fi
+
+# #34: the software renderer must be identified in the FPS tooltip. Capture
+# the actual window after a native X11 hover. A test environment without the
+# expected renderer or the existing tooltip cannot establish the regression.
+python3 scripts/i18n/extract.py || exit 2
+if ! grep -Fq '"Программная отрисовка на процессоре": ""' translations/template.json; then
+    echo "::warning title=FPS tooltip setup::the interface string was not extracted"
+    exit 2
+fi
+if ! command -v xdotool >/dev/null || ! command -v tesseract >/dev/null; then
+    sudo apt-get install -y -qq xdotool tesseract-ocr tesseract-ocr-eng || exit 2
+fi
+xvfb-run -a -s '-screen 0 1600x1000x24 -dpi 96' bash -s -- "$program" <<'BASH'
+set -euo pipefail
+config=$(mktemp -d)
+cleanup() {
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+        wait "$app" 2>/dev/null || true
+    fi
+    rm -rf -- "$config"
+}
+trap cleanup EXIT
+mkdir -p "$config/breezecad"
+printf '%s\n' '{"language":"en","theme":"light","uiScale":1.25}' > "$config/breezecad/settings.json"
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 BZ_NO_TOUCHPAD=1 LIBGL_ALWAYS_SOFTWARE=1 \
+    env -u LD_LIBRARY_PATH "$1" > shots/fps-renderer.log 2>&1 &
+app=$!
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
+xdotool windowmove "$window" 0 0
+xdotool windowsize "$window" 1440 900
+xdotool windowfocus --sync "$window"
+sleep 1
+if ! grep -Ei '^.*Graphics:.*(llvmpipe|softpipe|Microsoft Basic Render Driver)' shots/fps-renderer.log; then
+    echo "::warning title=FPS tooltip setup::did not identify a software renderer in the app's OpenGL log"
+    exit 2
+fi
+# Match the absolute pointer sequence used by scripts/ui-test/ui.sh.
+xdotool getwindowgeometry --shell "$window"
+if [ "$(xdotool getwindowfocus -f)" != "$window" ]; then
+    echo "::warning title=FPS tooltip setup::BreezeCAD does not have X11 input focus"
+    exit 2
+fi
+xdotool mousemove 1249 23
+sleep 0.3
+xdotool mousemove 1250 23
+sleep 1
+pointer=$(xdotool getmouselocation --shell)
+printf '%s\n' "$pointer"
+if ! grep -qx 'X=1250' <<< "$pointer" || ! grep -qx 'Y=23' <<< "$pointer"; then
+    echo "::warning title=FPS tooltip setup::the X11 pointer is outside the expected location"
+    exit 2
+fi
+import -window "$window" shots/fps-tooltip.png
+tesseract shots/fps-tooltip.png stdout -l eng --psm 11 > shots/fps-tooltip.txt
+cat shots/fps-tooltip.txt
+readback=$(tr '\r\n\t' '   ' < shots/fps-tooltip.txt)
+if ! grep -Eiq 'Frame[[:space:]]+time' <<< "$readback"; then
+    echo "::warning title=FPS tooltip setup::the current frame-time tooltip could not be read"
+    exit 2
+fi
+if ! grep -Eiq 'Software[[:space:]]+rendering' <<< "$readback"; then
+    echo "::error title=FPS tooltip regression::software renderer active but the visible frame-time tooltip has no software-rendering notice"
+    exit 1
+fi
+echo "::notice title=FPS tooltip::software-rendering notice visible with a software renderer"
+BASH

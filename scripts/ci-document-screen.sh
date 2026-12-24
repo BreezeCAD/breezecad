@@ -27,11 +27,15 @@ profile_cube() {
     echo "bz_openbench run $attempt, exit $status"
     if [ "$status" -ne 0 ]; then failed=1; fi
   done
+  # The runner has X11 runtime libraries but no Xlib.h. Keep the two XTest
+  # dependencies and the tool inside this job, without installing system packages.
   if ! command -v xdotool >/dev/null; then
-    cc -O2 scripts/dev/mini-xdotool.c -o "$work/xdotool" -l:libX11.so.6 -l:libXtst.so.6 || exit 1
+    (cd "$work" && apt-get download xdotool libxdo3 libxtst6 &&
+      for pkg in *.deb; do dpkg-deb -x "$pkg" . || exit 1; done) || exit 1
   fi
-  PATH="$work:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
-    env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" cube_open_geometry' \
+  PATH="$work/usr/bin:$PATH" BZ_BIN="$program" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    env LD_LIBRARY_PATH="$work/usr/lib/x86_64-linux-gnu:$work/usr/lib" \
+    bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 tools/bench/run.py --work "$1" cube_open_geometry' \
     _ "$work" || failed=1
   return "$failed"
 }

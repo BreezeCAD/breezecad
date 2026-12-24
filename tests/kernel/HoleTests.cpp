@@ -345,7 +345,7 @@ TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#
     // The plate ends at x = 60. An R5 drill at x = 70 cannot reach it.
     drill(70);
     CHECK(hole.status.state == FeatureState::Error);
-    CHECK_FALSE(hole.status.message.empty());
+    CHECK(hole.status.message == "Под отверстием нет материала");
     CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
     CHECK(kernel::DescribeTopology(model).faces.size() == 6);
 
@@ -365,6 +365,7 @@ TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#
             return f.kind == doc::SurfaceKind::Cylinder && f.axis && std::abs(f.axis->axisPoint.x - x) < 1e-7;
         });
         REQUIRE(wall != result.faces.end());
+        CHECK(std::abs(wall->axis->axisPoint.y) < 1e-7);
         CHECK(wall->axis->radius == doctest::Approx(5));
         CHECK(wall->boxMin.z == doctest::Approx(20).epsilon(1e-7));
         CHECK(wall->boxMax.z == doctest::Approx(30).epsilon(1e-7));
@@ -372,6 +373,22 @@ TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#
     drill(70);
     CHECK(hole.status.state == FeatureState::Error);
     CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    hole.throughAll = true;
+    drill(30);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(Cut(model) == doctest::Approx(2 * 750 * kPi).epsilon(1e-8));
+    drill(70);
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(kBox).epsilon(1e-10));
+
+    // Only the R8 counterbore reaches the plate, the R5 shank misses it.
+    hole.throughAll = false;
+    hole.type = HoleType::Counterbore;
+    drill(66);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    const double headSegment = 64 * std::acos(6.0 / 8) - 6 * std::sqrt(28.0);
+    CHECK(Cut(model) == doctest::Approx(5 * (89 * kPi + headSegment)).epsilon(1e-7));
 }
 
 TEST_SUITE_END();

@@ -162,6 +162,8 @@ TEST_CASE("dimension supports: a centre mark and a shaft axis refer to actual ro
     REQUIRE(side.axes.size() == 1);
     // A crossing horizontal shaft would have the same projected end.
     CHECK_FALSE(shapes.CircleAt(front.eye, front.up, side.axes[0].a, {1, 0, 0}, 0.1));
+    // AddAxes keeps shafts 0.001 radians apart distinct, even with a common end.
+    CHECK_FALSE(shapes.CircleAt(front.eye, front.up, side.axes[0].a, Vec3{0.001, 0, 1}.Normalized(), 0.1));
     const auto rim = shapes.CircleAt(front.eye, front.up, side.axes[0].a, {0, 0, 1}, 0.1);
     REQUIRE(rim);
     const auto found = shapes.Resolve({rim->ref});

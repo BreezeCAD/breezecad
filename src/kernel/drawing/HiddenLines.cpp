@@ -375,6 +375,9 @@ std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double t
 std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, Vec3 axis, double tolerance) const {
     if (!myData) return std::nullopt;
     const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
+    const bool endOn = std::abs(axis.Dot(e)) > 1 - 1e-6;
+    const Vec2 direction = Vec2{axis.Dot(r), axis.Dot(u)}.Normalized();
+    if (!endOn && direction.Length() == 0) return std::nullopt;
     std::optional<TopoDS_Edge> best;
     double bestDepth = -1e300;
     try {
@@ -385,9 +388,17 @@ std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, V
             if (curve.GetType() != GeomAbs_Circle) continue;
             const auto circle = curve.Circle();
             const auto n = circle.Axis().Direction();
-            // The ends of perpendicular shafts can coincide in projection.
-            // Filter by the direction actually selected before comparing depth.
-            if (std::abs(axis.Dot(Vec3{n.X(), n.Y(), n.Z()})) < 1 - 1e-6) continue;
+            // Distinct shafts can share a projected end. Use the same
+            // directions and tolerances as AddAxes before comparing depth.
+            const Vec3 normal{n.X(), n.Y(), n.Z()};
+            const double along = std::abs(normal.Dot(e));
+            if (endOn) {
+                if (along <= 1 - 1e-6) continue;
+            } else {
+                if (along >= 1e-6) continue;
+                const Vec2 side{normal.Dot(r), normal.Dot(u)};
+                if (std::abs(direction.Cross(side.Normalized())) > 1e-6) continue;
+            }
             const gp_Pnt c = circle.Location();
             const Vec3 p{c.X(), c.Y(), c.Z()};
             if ((Vec2{p.Dot(r), p.Dot(u)} - center).Length() > tolerance) continue;

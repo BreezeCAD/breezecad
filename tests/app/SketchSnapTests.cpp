@@ -5,6 +5,7 @@
 #include "../Fixtures.h"
 #include "app/sketch/SketchPick.h"
 #include "document/BzcFile.h"
+#include "sketch/Shapes.h"
 #include "sketch/Solver.h"
 
 #include <doctest.h>
@@ -325,6 +326,21 @@ TEST_CASE("a symmetric segment keeps its own geometry and midpoint without extra
     drag.drags.push_back({a, {-13, 9}});
     REQUIRE(sketch::Solve(sk, drag).converged);
     CHECK(Near(sk.PositionOf(b), {13, 9}));
+}
+
+TEST_CASE("the second midpoint of an offset rectangle follows the first during the solve") {
+    sketch::Sketch sk;
+    IdGenerator ids;
+    sk.EnsureOrigin(ids);
+    const auto a = sk.AddPoint(ids, {-4, 4}), c = sk.AddPoint(ids, {12, 10});
+    const auto rect = sketch::AddCornerRectangle(sk, ids, a, c);
+    const SketchView v = TopView();
+    const auto target = HitTest(sk, v, At(v, {0, 25}), {}, {}, true);
+    REQUIRE(ConstrainToGrid(sk, ids, {rect.sides[1], rect.sides[3]}, target));
+    CHECK(Near(sk.PositionOf(a), {-8, 4}));
+    CHECK(Near(sk.PositionOf(c), {8, 10}));
+    CHECK(sk.lines.size() == 4);
+    CHECK(sketch::Analyze(sk).converged);
 }
 
 TEST_SUITE_END();

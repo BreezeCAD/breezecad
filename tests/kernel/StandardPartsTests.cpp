@@ -6,6 +6,7 @@
 #include "document/ThreadFeature.h"
 #include "kernel/AssemblyModel.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
 #include "kernel/occt/ModelImpl.h"
 
 #include <BRepAlgoAPI_Common.hxx>
@@ -212,6 +213,14 @@ TEST_CASE("a real ISO 4032 M8 nut follows a nominal M8 thread without a clash (#
         REQUIRE(bodies[0].id == shaftId);
         REQUIRE(bodies[1].id == nutId);
         for (const auto& body : bodies) CHECK(BRepCheck_Analyzer(body.shape).IsValid());
+
+        // The 13 mm flats and 6.8 mm height locate a side on the placed nut.
+        const Vec3 flat = angle == 0 ? Vec3{0, 6.5, feed + 3.4} : Vec3{-6.5, 0, feed + 3.4};
+        const auto topology = kernel::DescribeTopology(m.Shown());
+        REQUIRE(std::ranges::any_of(topology.faces, [&](const auto& face) {
+            return face.body == nutId && face.kind == doc::SurfaceKind::Plane &&
+                   ((face.boxMin + face.boxMax) * 0.5 - flat).Length() < 1e-6;
+        }));
 
         // An empty clash list alone can also mean the boolean failed.
         BRepAlgoAPI_Common common(bodies[0].shape, bodies[1].shape);

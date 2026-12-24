@@ -357,7 +357,7 @@ fi
 # 16. The phone's Revolve angle: open the tool with its shortcut, then use
 # the visible extent control, field and numpad through Android input.
 revolve_angle() {
-    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh panel_bottom scroll_attempt
+    local cx cy cw ix iy iw ih fx fy fw fh nx ny nw nh nl kh panel_bottom margin previous_y deletion
     adb logcat -c || return 1
     start touchkeys,phone,new,sketch,revolve-profile 25
     adb shell input keyevent KEYCODE_R || return 1
@@ -387,19 +387,22 @@ revolve_angle() {
     fi
     # Block 1 reserves two 50 dp rows below its scrollable content.
     panel_bottom=$((h * 160 / density - 100))
-    for scroll_attempt in 1 2 3 4; do
+    # A short swipe reaches the movement threshold early. Vary the start
+    # within the panel to cover the blank area and scrollable contents.
+    for margin in 20 34 16 42; do
         if [ $((fy + fh / 2)) -lt $((panel_bottom - 12)) ]; then break; fi
-        adb shell input swipe "$(dp $((fx + fw / 2)))" "$(dp $((panel_bottom - 20)))" \
-            "$(dp 90)" 700 || return 2
+        previous_y=$fy
+        adb shell input swipe "$(dp $((fx + fw / 2)))" "$(dp $((panel_bottom - margin)))" \
+            "$(dp 86)" 300 || return 2
         sleep 1
         read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
         if [ -z "${fh:-}" ]; then return 2; fi
-        echo "step revolve-angle: panel swipe $scroll_attempt, field centre $((fy + fh / 2)) dp"
+        echo "step revolve-angle: panel swipe from $((panel_bottom - margin)) dp, field moved $((previous_y - fy)) dp"
     done
     shot 16aa-revolve-scrolled-angle 0
     if [ $((fy + fh / 2)) -ge "$panel_bottom" ]; then
-        echo "step revolve-angle: FAILED — the angle field is clipped after scrolling (centre $((fy + fh / 2)), panel ends at $panel_bottom)"
-        return 1
+        echo "step revolve-angle: setup failed — the angle field is still clipped (centre $((fy + fh / 2)), panel ends at $panel_bottom)"
+        return 2
     fi
     adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 1
     shot 16b-revolve-keypad 2
@@ -410,7 +413,15 @@ revolve_angle() {
     fi
     kh=$(((nh - nl - 4) / 4))
     # 45 is deliberately different from the editor's initial 90.
-    adb shell input keyevent KEYCODE_MOVE_END KEYCODE_DEL KEYCODE_DEL || return 1
+    adb shell input tap "$(dp $((nx + nw / 2)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if ! bhas 'Numpad: caret to 2'; then
+        echo "step revolve-angle: setup failed — could not place the caret after the default 90"
+        return 2
+    fi
+    for deletion in 1 2; do
+        adb shell input tap "$(dp $((nx + nw * 13 / 14)))" "$(dp $((ny + nl + 4 + kh / 2)))" || return 1
+    done
     adb shell input tap "$(dp $((nx + nw / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 1
     adb shell input tap "$(dp $((nx + nw * 3 / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 1
     adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 1

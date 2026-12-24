@@ -174,15 +174,18 @@ inline BoxStatus Evaluate(const kernel::ImportResult& input, const BoxBudget& bu
     source.Insert(std::move(body), 0);
     kernel::Model original;
     original.Rebuild(source);
+    if (const auto stop = budget.Stop()) return *stop;
     if (source.Features()[0]->status.state != doc::FeatureState::Ok) return BoxStatus::Unverified;
     if (original.Bodies().size() != 1) return BoxStatus::Ambiguous;
-    if (const auto stop = budget.Stop()) return *stop;
     const auto topology = kernel::DescribeTopology(original);
     out.estimate.faces = topology.faces.size();
     out.estimate.edges = topology.edges.size();
-    if (out.estimate.faces != 6 || out.estimate.edges != 12) return BoxStatus::Unsupported;
     if (const auto stop = budget.Stop()) return *stop;
+    // DescribeTopology also returns an empty result on a kernel error.
+    if (topology.faces.empty()) return BoxStatus::Unverified;
+    if (out.estimate.faces != 6 || out.estimate.edges != 12) return BoxStatus::Unsupported;
     const auto reference = original.Properties();
+    if (const auto stop = budget.Stop()) return *stop;
     if (!reference) return BoxStatus::Unverified;
     auto box = reference->bounds;
     const Vec3 size = box.max - box.min;
@@ -204,10 +207,16 @@ inline BoxStatus Evaluate(const kernel::ImportResult& input, const BoxBudget& bu
     const auto* profile = dynamic_cast<const doc::SketchFeature*>(part.Features().front().get());
     if (!profile || profile->analysis.degreesOfFreedom != 0 || rebuilt.Bodies().size() != 1) return BoxStatus::Unverified;
     const auto actual = rebuilt.Properties();
-    if (!actual || !SameMeasure(actual->volume, reference->volume) || !SameMeasure(actual->area, reference->area) ||
-        !((actual->centre - reference->centre).Length() <= kPositionTolerance) ||
-        !Matches(kernel::DescribeTopology(rebuilt), box)) return BoxStatus::Unverified;
     if (const auto stop = budget.Stop()) return *stop;
+    if (!actual || !SameMeasure(actual->volume, reference->volume) || !SameMeasure(actual->area, reference->area) ||
+        !((actual->centre - reference->centre).Length() <= kPositionTolerance)) return BoxStatus::Unverified;
+    const bool matches = Matches(kernel::DescribeTopology(rebuilt), box);
+    if (const auto stop = budget.Stop()) return *stop;
+    if (!matches) return BoxStatus::Unverified;
+
+    // Rebuild cleared the dirty range for our temporary model only. Another
+    // model can have matching document-local ids but completely different bodies.
+    part.KeepDirtyFrom(0);
     out.candidate.emplace(std::move(part));
     return BoxStatus::Verified;
 }

@@ -171,6 +171,7 @@ public:
         int  width = 1920, height = 1080;
         bool floor = true;      ///< the floor with the bodies' shadow (not on a transparent background)
         bool edges = true;
+        enum class Look : unsigned char { Default, GlassLite, Cinematic } look = Look::Default;
     };
     /// The whole picture at once (view.render for modules and MCP; the
     /// window waits).

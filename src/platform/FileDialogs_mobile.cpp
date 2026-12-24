@@ -99,7 +99,7 @@ std::optional<fs::path> ShowOpenDialog(const std::string&, const std::vector<Fil
 }
 
 std::optional<fs::path> ShowSaveDialog(const std::string&, const fs::path& suggested, const std::vector<FileFilter>&,
-                                       const std::string& extension) {
+                                       const std::string& extension, fs::path*) {
     std::string name = suggested.filename().string();
     if (!extension.empty() && !Lower(name).ends_with(Lower(extension))) name += extension;
     // Documents and exports go to the projects folder without asking, once

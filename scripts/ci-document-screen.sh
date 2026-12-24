@@ -286,5 +286,6 @@ run_assembly_scenario asm_save_component_target save 120
 run_assembly_scenario asm_save_busy_tab busy 120
 if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     run_assembly_scenario asm_drawing_bom drawing-bom 240
+    run_assembly_scenario asm_save_picker save-picker 120
 fi
 exit "$mikeview_status"

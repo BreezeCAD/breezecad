@@ -66,8 +66,9 @@ public:
     /// when `saveAs` is set. Returns false if cancelled or failed.
     bool Save(Session& session, bool saveAs, Notifications& notes, Settings& settings);
     /// Saves to `target` without asking (the session's file from now on).
+    /// Also guard the desktop picker's selection before adding the document extension.
     bool SaveTo(Session& session, const std::filesystem::path& target, Notifications& notes, Settings& settings,
-                std::string* error = nullptr);
+                std::string* error = nullptr, const std::filesystem::path& selected = {});
 
     /// Asks for a file name and exports the bodies.
     bool Export(Session& session, ExportFormat format, Notifications& notes);

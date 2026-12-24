@@ -4,6 +4,7 @@
 #include "app/Notifications.h"
 #include "app/Session.h"
 #include "app/Workspace.h"
+#include "app/drawing/DrawingViews.h"
 #include "app/features/OperationEditors.h"
 #include "app/scripting/Scripting.h"
 #include "app/sketch/SketchEditor.h"
@@ -158,10 +159,50 @@ Json Project(AppContext& app, const Json& request, bool sketch) {
     return {{"pixels", std::move(out)}, {"scene", Rect(scene)}, {"mm_per_pixel", projection.mmPerPixel}};
 }
 
+// Read the same specification rows and position targets as the drawing canvas.
+Json Bom(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) throw std::runtime_error("no active document");
+    if (s->assembly) {
+        const AssemblyState& state = *s->assembly;
+        Json components = Json::array();
+        for (const assembly::Component& c : state.assembly.components)
+            components.push_back({{"id", c.id.value}, {"quantity", c.properties.quantity}});
+        return {{"selected", state.selected.value}, {"components", std::move(components)}};
+    }
+    if (!s->drawing) throw std::runtime_error("no active drawing");
+    DrawingState& d = *s->drawing;
+    DrawingViews& views = DrawingViews::Of(d);
+    const drawing::SheetContent content = views.Content(app.workspace, d);
+    Json out = {{"drawing_sheets", 0}, {"specification_sheets", 0}, {"view_ready", false},
+                {"models", Json::array()}, {"rows", Json::array()}, {"balloons", Json::array()}};
+    for (const drawing::ModelRef& model : d.drawing.models) out["models"].push_back(model.path);
+    for (const drawing::Sheet& sheet : d.drawing.sheets) {
+        if (sheet.kind == drawing::SheetKind::Specification) {
+            out["specification_sheets"] = out["specification_sheets"].get<int>() + 1;
+            for (const drawing::SpecRow& row : content.spec(sheet))
+                if (row.kind == drawing::SpecRow::Kind::Item)
+                    out["rows"].push_back({row.position, row.name, row.quantity});
+            continue;
+        }
+        out["drawing_sheets"] = out["drawing_sheets"].get<int>() + 1;
+        for (const drawing::View& view : drawing::ViewsOf(sheet)) {
+            if (content.lines(sheet, view)) out["view_ready"] = true;
+            for (const drawing::Balloon& balloon : drawing::BalloonsOf(sheet)) {
+                if (balloon.view != view.id) continue;
+                const auto target = content.balloon(sheet, view, balloon);
+                out["balloons"].push_back({balloon.component.value, target ? target->number : "?"});
+            }
+        }
+    }
+    return out;
+}
+
 Json Answer(AppContext& app, const Json& request) {
     const std::string op = request.value("op", std::string());
     if (op == "items") return {{"items", Items(request)}};
     if (op == "state") return {{"state", StateOf(app)}};
+    if (op == "assembly_bom") return Bom(app);
     if (op == "project") return Project(app, request, false);
     if (op == "sketch_project") return Project(app, request, true);
     if (op == "run") return {{"reply", Json::parse(scripting::Run(app, request.at("request").dump()))}};
@@ -192,7 +233,18 @@ bool Enabled() { return S().on; }
 
 void Name(std::string_view kind, std::string_view text) {
     State& s = S();
-    if (!s.on || s.building.empty()) return;
+    if (!s.on) return;
+#if !defined(IMGUI_ENABLE_TEST_ENGINE)
+    if (kind != "assembly-bom" || (text != "quantity" && text != "properties")) return;
+    const ImGuiContext& context = *ImGui::GetCurrentContext();
+    Item observed;
+    observed.id = context.LastItemData.ID;
+    observed.rect = context.LastItemData.Rect;
+    observed.rect.ClipWith(context.CurrentWindow->ClipRect);
+    observed.window = context.CurrentWindow->Name;
+    s.building.push_back(std::move(observed));
+#endif
+    if (s.building.empty()) return;
     Item& item = s.building.back();
     item.label = std::string(kind) + ":" + std::string(text);
     item.hasLabel = true;

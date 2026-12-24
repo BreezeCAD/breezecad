@@ -176,11 +176,21 @@ exit "$failed"
 BASH
 done
 
-# Assembly-joint acceptance on the same packaged executable and scripting queue.
+# Use the packaged application, a fresh display and a separate work directory per run.
 bench_dir=$(mktemp -d)
 trap 'rm -rf -- "$bench_dir"' EXIT
+run_assembly_scenario() {
+    local scenario=$1 work=$2 limit=$3
+    BZ_BIN="$program" timeout "$limit" xvfb-run -a -s "-screen 0 1600x1000x24" \
+        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" "$2"' _ "$bench_dir/$work" "$scenario"
+}
+
+run_assembly_scenario asm_mesh_readback mesh 180
 for attempt in 1 2 3; do
     echo "Assembly joint acceptance, run $attempt of 3"
-    BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
-        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
+    run_assembly_scenario asm_product_joints "attempt-$attempt" 360
 done
+run_assembly_scenario asm_save_component_target save 120
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+    run_assembly_scenario asm_drawing_bom drawing-bom 240
+fi

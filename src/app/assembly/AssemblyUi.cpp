@@ -153,7 +153,9 @@ void DrawComponentProperties(AppContext& app, Session& session, Component& c, fl
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddRect(p, {p.x + width, p.y + ui.S(28)}, ui::ToU32(ui.C().fieldBorder), ui.S(5));
-        if (ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true)) {
+        const bool committed = ui::CommitInput(ui, "##c-qty", std::to_string(c.properties.quantity), app.shell.edit, width, true);
+        if (ui::probeName) ui::probeName("assembly-bom", "quantity");
+        if (committed) {
             const int q = std::atoi(app.shell.edit.text.c_str());
             if (q >= 1) {
                 st.Checkpoint(N_("Свойства компонента"));

@@ -279,8 +279,8 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
                        std::string* error) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
-    // One tab owns its open file, including when the target is an alias.
-    const auto isOpenElsewhere = [&](const std::filesystem::path& file) {
+    // Protect open files and the assembly's own parts, including aliases.
+    const auto isProtectedTarget = [&](const std::filesystem::path& file) {
         for (const auto& other : sessions) {
             if (other.get() == &session || other->path.empty()) continue;
             if (other->path == file || SameFile(other->path, file)) {
@@ -291,13 +291,28 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
                 return true;
             }
         }
+        // A placed part need not have an open tab or an in-place editing session.
+        if (session.assembly) {
+            for (const assembly::Component& c : session.assembly->assembly.components) {
+                const auto part = assembly::ResolvePartPath(session.path, c.path);
+                // Before the first save the part has a name but no file identity.
+                // Its parent can still be reached via "." or a directory symlink.
+                const bool sameEntry = part.filename() == file.filename() && SameFile(part.parent_path(), file.parent_path());
+                if (part != file && !sameEntry && !SameFile(part, file)) continue;
+                const std::string message = Trf("Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.",
+                                                ToUtf8(file.filename()));
+                if (error) *error = message;
+                notes.Error(message);
+                return true;
+            }
+        }
         return false;
     };
-    if (isOpenElsewhere(requested)) return false;
+    if (isProtectedTarget(requested)) return false;
     // Android: a projects-folder document whose copy lies apart from the
     // others (made by 0.2.3.x) is saved beside them from now on.
     const std::filesystem::path target = platform::SettledDocument(requested);
-    if (target != requested && isOpenElsewhere(target)) return false;
+    if (target != requested && isProtectedTarget(target)) return false;
 #if defined(BZ_MOBILE)
     // The local copy of a document lives in the app's cache, which the system
     // may clear while the app is away: its folder made again.

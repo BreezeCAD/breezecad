@@ -74,3 +74,18 @@ TEST_CASE("i18n: a pack replaces the built-in catalog of its language and adds n
     REQUIRE(i18n::Use(*Find(all, "de")));
     CHECK(std::string(Tr("Готово")) == "Fertig");
 }
+
+TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("i18n: a missing reference and a skipped seam both reach the English warning") {
+    Catalogs c;
+    const auto english = std::filesystem::path(BZ_SOURCE_DIR) / "assets" / "lang" / "en.json";
+    REQUIRE(i18n::Use({"en", "English", english, true}));
+    const std::string lost = "Не найдено рёбер: 1";
+    const std::string partial = "Операция «Фаска» выполнена частично. Обработано рёбер: 1 из 2. Пропущены швы у (10.00; 0.00; 10.00)";
+    CHECK(Tr(lost) == "Edges not found: 1");
+    CHECK(Tr(partial) == "“Chamfer” partially completed. Processed 1 of 2 edges. Skipped seams at (10.00; 0.00; 10.00)");
+    CHECK(Tr(lost + ". " + partial) == Tr(lost) + ". " + Tr(partial));
+}
+
+TEST_SUITE_END();

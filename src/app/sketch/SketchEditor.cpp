@@ -100,7 +100,7 @@ constexpr std::array<SketchToolInfo, 34> kTools{{
     {SketchTool::PatternCircular, N_("Круговой"), "sk-pattern-circular", N_("Выберите элементы, щёлкните центр и задайте число копий")},
     {SketchTool::Mirror, N_("Зеркало"), "sk-mirror", N_("Выберите элементы, затем «Линия зеркала» и щёлкните линию")},
     {SketchTool::Dimension, N_("Размер"), "sk-dimension", N_("Выберите отрезок, окружность или две точки")},
-    {SketchTool::Coincident, N_("Совпадение"), "c-coincident", N_("Выберите точку, затем другую точку, кривую или ось X или Y")},
+    {SketchTool::Coincident, N_("Совпадение"), "c-coincident", N_("Выберите две точки или точку и кривую")},
     {SketchTool::Horizontal, N_("Горизонтальность"), "c-horizontal", N_("Выберите отрезок или две точки")},
     {SketchTool::Vertical, N_("Вертикальность"), "c-vertical", N_("Выберите отрезок или две точки")},
     {SketchTool::Parallel, N_("Параллельность"), "c-parallel", N_("Выберите два отрезка")},
@@ -111,7 +111,7 @@ constexpr std::array<SketchToolInfo, 34> kTools{{
     {SketchTool::Fix, N_("Фиксация"), "c-fix", N_("Выберите точку, которую нужно закрепить")},
     {SketchTool::Midpoint, N_("Середина"), "c-midpoint", N_("Выберите точку и отрезок")},
     {SketchTool::Concentric, N_("Концентричность"), "c-concentric", N_("Выберите две окружности или дуги")},
-    {SketchTool::Symmetric, N_("Симметрия"), "c-symmetric", N_("Выберите две точки или два отрезка, затем прямую, ось X или Y либо начало координат")},
+    {SketchTool::Symmetric, N_("Симметрия"), "c-symmetric", N_("Выберите две точки или два отрезка, затем линию симметрии")},
 }};
 
 /// Sketch geometry plus dimension labels, in sketch coordinates.
@@ -1008,7 +1008,6 @@ void SketchEditor::HandleClipboard(AppContext& app, Session& session, const Sket
 }
 
 std::string SketchEditor::Hint(const Session& session) const {
-    (void)session;
     if (myEditDimension) return Tr("Введите значение или выражение, Enter — применить, Esc — отмена");
     if (myPickingBase) return Tr("Копирование: укажите базовую точку — она встанет под курсор при вставке");
     if (Pasting()) return Tr("Вставка: щелчок — поставить копию (базовой точкой в курсор), Esc — закончить");
@@ -1061,6 +1060,14 @@ std::string SketchEditor::Hint(const Session& session) const {
             if (mySelection.empty()) return Tr(InfoOf(myTool).hint);
             return step == 0 ? Tr("Укажите центр поворота (Ctrl+щелчок — изменить выбор)")
                              : step == 1 ? Tr("Укажите, откуда поворачивать") : Tr("Укажите, куда повернуть");
+        case SketchTool::Coincident:
+            if (myPicks.size() == 1) {
+                const auto* f = session.doc.FindAs<doc::SketchFeature>(session.activeSketch);
+                if (f && f->sketch.FindPoint(myPicks[0])) return Tr("Укажите вторую точку, кривую или ось X или Y");
+            }
+            return Tr(InfoOf(myTool).hint);
+        case SketchTool::Symmetric:
+            return myPicks.size() == 2 ? Tr("Укажите прямую, ось X или Y либо начало координат") : Tr(InfoOf(myTool).hint);
         case SketchTool::Dimension:
             return myPicks.empty() ? Tr(InfoOf(myTool).hint) : Tr("Укажите место размера или второй элемент");
         default: return Tr(InfoOf(myTool).hint);

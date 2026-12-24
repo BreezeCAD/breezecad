@@ -13,6 +13,7 @@
 #include "kernel/Topology.h"
 #include "kernel/occt/Import.h"
 #include "kernel/occt/ModelImpl.h"
+#include "recognition/StepBox.h"
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -693,6 +694,9 @@ TEST_CASE("large files: probe warns, import takes a measured time") {
     const double stlSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     REQUIRE(r);
     CHECK(monotonic);
+    const auto meshPreview = recognition::PreviewStepBox(*r);
+    CHECK(meshPreview.status == recognition::BoxStatus::Mesh);
+    CHECK_FALSE(meshPreview.candidate);
     CHECK(r->feature.triangles <= kernel::kMeshTriangleLimitPhone);
     MESSAGE("STL 2 000 000 → " << r->feature.triangles << " triangles: " << stlSeconds << " s, block "
                                << r->feature.data->size() / 1024 << " KiB");
@@ -718,6 +722,9 @@ TEST_CASE("large files: probe warns, import takes a measured time") {
     const double stepSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - stepStart).count();
     REQUIRE(s);
     CHECK(s->feature.bodyCount == 400);
+    const auto multiPreview = recognition::PreviewStepBox(*s);
+    CHECK(multiPreview.status == recognition::BoxStatus::Ambiguous);
+    CHECK_FALSE(multiPreview.candidate);
     doc::Document d;
     AddImported(d, std::move(s->feature));
     kernel::Model m;
@@ -818,8 +825,14 @@ TEST_CASE("STEP box: editable dimensions, absolute placement and a separate unto
     const auto snapshot = doc::DocumentToJson(original);
     fs::remove(path);
 
-    // Stage 0 baseline: the only tree available today is a copy of the import.
-    auto candidate = original.Clone();
+    auto preview = recognition::PreviewStepBox(*input);
+    REQUIRE(preview.status == recognition::BoxStatus::Verified);
+    REQUIRE(preview.candidate);
+    CHECK(preview.estimate.faces == 6);
+    CHECK(preview.estimate.edges == 12);
+    CHECK(preview.estimate.sketches == 1);
+    CHECK(preview.estimate.features == 2);
+    auto& candidate = *preview.candidate;
     kernel::Model rebuilt;
     rebuilt.Rebuild(candidate);
     CheckStepBox(rebuilt, 8.75, 420, 358);
@@ -857,6 +870,88 @@ TEST_CASE("STEP box: editable dimensions, absolute placement and a separate unto
     CHECK(body.data == input->feature.data);
     CHECK(doc::DocumentToJson(original) == snapshot);
     CheckStepBox(reference, 8.75, 420, 358);
+}
+
+TEST_CASE("STEP box: treat the import as millimetres even after the inch STEP is gone") {
+    const auto path = TempFile("recognition-inch.step");
+    WriteInchStep(BRepPrimAPI_MakeBox(1, 2, 3).Shape(), path);
+    const auto input = kernel::ImportFile(path);
+    REQUIRE(input);
+    fs::remove(path);
+    auto preview = recognition::PreviewStepBox(*input);
+    REQUIRE(preview.candidate);
+    kernel::Model model;
+    model.Rebuild(*preview.candidate);
+    const auto p = model.Properties();
+    REQUIRE(p);
+    const Vec3 hi{25.4, 50.8, 76.2};
+    CHECK((p->bounds.max - hi).Length() <= 1e-6);
+    CHECK(p->bounds.min.Length() <= 1e-6);
+}
+
+TEST_CASE("STEP box: decline a bore, a rotated prism and a base outside the XY tolerance") {
+    const auto path = TempFile("recognition-decline.step");
+    SUBCASE("same bounds, but a through bore") {
+        const auto box = BRepPrimAPI_MakeBox(12, 7, 5).Shape();
+        const auto bore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(6, 3, -1), gp_Dir(0, 0, 1)), 1, 7).Shape();
+        WriteStep(BRepAlgoAPI_Cut(box, bore).Shape(), path);
+    }
+    SUBCASE("same six planar faces and twelve lines, at an angle") {
+        const gp_Ax2 axes(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(3, 4, 0));
+        WriteStep(BRepPrimAPI_MakeBox(axes, 12, 7, 5).Shape(), path);
+    }
+    SUBCASE("same volume and area, wrong height above XY") {
+        WriteStep(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 2e-6), 12, 7, 5).Shape(), path);
+    }
+    const auto input = kernel::ImportFile(path);
+    REQUIRE(input);
+    REQUIRE(input->warnings.empty());
+    const auto bytes = *input->feature.data;
+    const auto preview = recognition::PreviewStepBox(*input);
+    CHECK(preview.status == recognition::BoxStatus::Unsupported);
+    CHECK_FALSE(preview.candidate);
+    CHECK(*input->feature.data == bytes);
+    const auto original = kernel::SummarizeImported(input->feature);
+    REQUIRE(original);
+    CHECK(original->solids == 1);
+}
+
+TEST_CASE("STEP box: budget, cancellation and warning keep the reference available") {
+    const auto path = TempFile("recognition-budget.step");
+    WriteStep(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0.5e-6), 12, 7, 5).Shape(), path);
+    auto input = kernel::ImportFile(path);
+    REQUIRE(input);
+    REQUIRE(input->warnings.empty());
+    const auto bytes = *input->feature.data;
+    recognition::BoxBudget budget;
+    budget.maxPackedBytes = bytes.size();
+    CHECK(recognition::PreviewStepBox(*input, budget).candidate.has_value());
+    SUBCASE("one byte over budget") {
+        --budget.maxPackedBytes;
+        const auto preview = recognition::PreviewStepBox(*input, budget);
+        CHECK(preview.status == recognition::BoxStatus::BudgetExceeded);
+        CHECK_FALSE(preview.candidate);
+    }
+    SUBCASE("deadline already passed") {
+        budget.deadline = std::chrono::steady_clock::now();
+        const auto preview = recognition::PreviewStepBox(*input, budget);
+        CHECK(preview.status == recognition::BoxStatus::BudgetExceeded);
+        CHECK_FALSE(preview.candidate);
+    }
+    SUBCASE("cancelled before decoding") {
+        const std::atomic<bool> cancel{true};
+        budget.cancel = &cancel;
+        const auto preview = recognition::PreviewStepBox(*input, budget);
+        CHECK(preview.status == recognition::BoxStatus::Cancelled);
+        CHECK_FALSE(preview.candidate);
+    }
+    SUBCASE("a warning about the imported shape cannot be ignored") {
+        input->warnings.emplace_back("unverified shape");
+        const auto preview = recognition::PreviewStepBox(*input);
+        CHECK(preview.status == recognition::BoxStatus::Unverified);
+        CHECK_FALSE(preview.candidate);
+    }
+    CHECK(*input->feature.data == bytes);
 }
 
 // --- Golden files ----------------------------------------------------------------

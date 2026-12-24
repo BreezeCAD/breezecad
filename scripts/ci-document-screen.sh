@@ -199,15 +199,7 @@ printf '{"language":"en","theme":"light","uiScale":%s}\n' "$setting" > "$config/
 XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 BZ_NO_TOUCHPAD=1 \
     env -u LD_LIBRARY_PATH "$program" > "shots/desktop-scale-$name.log" 2>&1 &
 app=$!
-window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD
-bench_dir=$(mktemp -d)
-trap 'rm -rf -- "$bench_dir"' EXIT
-for attempt in 1 2 3; do
-    echo "Assembly joint acceptance, run $attempt of 3"
-    BZ_BIN="$program" timeout 360 xvfb-run -a -s "-screen 0 1600x1000x24" \
-        env -u LD_LIBRARY_PATH bash -c 'BZ_BENCH_DISPLAY="$DISPLAY" python3 -u tools/bench/run.py --work "$1" asm_product_joints' _ "$bench_dir/attempt-$attempt"
-done
-)
+window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
 xdotool windowmove "$window" 0 0
 xdotool windowsize "$window" 1200 700
 sleep 2

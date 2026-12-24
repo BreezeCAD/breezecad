@@ -201,7 +201,8 @@ void RecordScene() {
         throw std::runtime_error("matte control camera differs");
     Capture("matte-front-dark", "cinematic", "dark", timings);
     if (before.at("properties") != Call("part.properties")) throw std::runtime_error("material changed exact geometry");
-    Call("part.set_appearance", {{"body", cover}, {"color", "#75B9E450"}, {"finish", "glass"}});
+    // Restore the undo step instead of re-adding an appearance in a different order.
+    Call("doc.undo");
     if (before != Model()) throw std::runtime_error("material control did not restore the original document state");
 
     Write("scene.json", {{"geometry", before}, {"front_camera", top}, {"oblique_camera", iso}, {"timings", timings}});

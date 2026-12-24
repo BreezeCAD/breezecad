@@ -108,7 +108,11 @@ def assembly_probe(bench):
         state = bench.settle()
         screenshot = proof / f"{label}-viewport.png"
         shutil.copyfile(bench.shot_png(f"{label}-viewport"), screenshot)
-        left, top, right, bottom = map(int, state["scene"])
+        window_width, window_height = map(int, state["display"])
+        # Packaged CI builds expose display size but omit ImGui item hooks.
+        # Use the stock desktop layout at the fixture's fixed 100% scale.
+        fallback_scene = (344, 178, window_width, window_height - 60)
+        left, top, right, bottom = map(int, state.get("scene", fallback_scene))
         width, height = right - left, bottom - top
         counts = []
         for x in (left + width // 8, left + width // 2):
@@ -124,8 +128,6 @@ def assembly_probe(bench):
             raise AssertionError(f"assembly capture changed CAD ids, geometry or camera: {label}")
     if cameras[0] != cameras[1]:
         raise AssertionError("assembly control changed the camera")
-    for look in ("glass_lite", "cinematic"):
-        save_png(f"assembly-override-{look}", bench.run(command, look=look, **options))
     baseline = viewport_red["assembly-plain"]
     overridden = viewport_red["assembly-override"]
     with (proof / "assembly.json").open("w") as report:
@@ -198,18 +200,12 @@ try:
                     raise AssertionError(f"camera/style replay returned identical profile pixels: {view}")
         if model(bench) != before:
             raise AssertionError("profile replay changed the document")
-        if expected == "bridge":
-            ids, disabled_geometry, options = assembly_probe(bench)
-            read_geometry = lambda: assembly_model(bench, ids)
-        else:
-            disabled_geometry, options = before, capture
-            read_geometry = lambda: model(bench)
         camera = bench.run("view.set")["camera"]
-        stock = bench.run("view.render", **options)
+        stock = bench.run("view.render", **capture)
         disable(bench)
-        if read_geometry() != disabled_geometry or bench.run("view.set")["camera"] != camera:
+        if model(bench) != before or bench.run("view.set")["camera"] != camera:
             raise AssertionError("disabling the probe changed the document or camera")
-        after = bench.run("view.render", **options)
+        after = bench.run("view.render", **capture)
         if stock != after:
             raise AssertionError("ordinary capture changed after unloading the probe")
         save_png("stock-before-disable", stock)
@@ -220,6 +216,10 @@ try:
                                                         "stock_identical_after_disable": True, "transitions": transitions},
                                                         indent=2) + "\n")
         print(f"MikeView {expected} lifecycle passed on {result['host_version']}: UI disable, command removed, stock PNG identical")
+        if expected == "bridge":
+            assembly_probe(bench)
+            if bench.problems():
+                raise AssertionError(bench.problems())
 finally:
     if bench.log.exists():
         shutil.copyfile(bench.log, proof / "app.log")

@@ -946,6 +946,11 @@ struct Viewport::Impl {
 
     Handle(OpenGl_Context) GlContext() const { return driver->GetSharedContext(); }
 
+    bool SupportsGlassShader() const {
+        const Handle(OpenGl_Context) gl = GlContext();
+        return !gl.IsNull() && gl->GraphicsLibrary() == Aspect_GraphicsLibrary_OpenGL && gl->IsGlGreaterEqual(3, 2);
+    }
+
     mutable Handle(Graphic3d_ShaderProgram) glass;   ///< see kGlassFragment; made once
     mutable bool                    glassFailed = false;
 
@@ -954,9 +959,8 @@ struct Viewport::Impl {
         if (!live || style == DisplayStyle::Transparent || a == nullptr || a->finish != doc::Finish::Glass || a->face.a >= 0.999f)
             return {};
         if (glass.IsNull() && !glassFailed) {
-            const Handle(OpenGl_Context) gl = GlContext();
             // Desktop OpenGL 3.2+ (GLSL 1.50); the live view is off on phones (OpenGL ES).
-            if (gl.IsNull() || gl->GraphicsLibrary() != Aspect_GraphicsLibrary_OpenGL || !gl->IsGlGreaterEqual(3, 2)) {
+            if (!SupportsGlassShader()) {
                 glassFailed = true;
                 return {};
             }
@@ -1855,10 +1859,13 @@ constexpr int kPhotoTile = 512;   ///< a tile's side: a few milliseconds each on
 
 bool Viewport::BeginPhoto(const PhotoOptions& o) {
     Impl& m = *myImpl;
+    using Look = PhotoOptions::Look;
+    if (o.look != Look::Default && (m.photo || m.photoState == PhotoState::Done)) return false;
     CancelPhoto();
     if (m.GlContext().IsNull()) m.view->Redraw();
     if (m.GlContext().IsNull() || o.width < 16 || o.height < 16) return false;
     using Bg = PhotoOptions::Background;
+    if (o.look == Look::Cinematic && !m.SupportsGlassShader()) return false;
     auto job = std::make_unique<Impl::PhotoJob>();
     job->options = o;
     job->style = m.style;
@@ -1892,15 +1899,22 @@ bool Viewport::BeginPhoto(const PhotoOptions& o) {
         job->pictures[i].SetTopDown(true);
         job->pictures[i].InitZero(Image_Format_RGBA, static_cast<std::size_t>(o.width), static_cast<std::size_t>(o.height));
     }
-    // The bodies: shaded, with or without the edges (a see-through style
-    // stays so), in «Живой вид» whatever the window's setting.
-    const DisplayStyle shot = m.style == DisplayStyle::Transparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+    // The standard capture inherits the all-transparent display style.
+    // The explicit looks both use the document's own opacity and materials.
+    const bool inheritTransparent = o.look == Look::Default && m.style == DisplayStyle::Transparent;
+    const DisplayStyle shot = inheritTransparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+    m.photo = std::move(job);   // make the view available to the capture cleanup
+    if (o.look == Look::Cinematic) {
+        // Camera-relative studio lights belong to the capture view. The
+        // interactive view keeps its lights and the scene keeps its materials.
+        m.photo->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(0.55, -0.5, -1.0), Quantity_Color(0.32, 0.24, 0.16, Quantity_TOC_RGB), true));
+        m.photo->view->SetLightOn(new V3d_DirectionalLight(gp_Dir(-0.65, -0.1, -1.0), Quantity_Color(0.11, 0.21, 0.29, Quantity_TOC_RGB), true));
+    }
     if (shot != m.style) {
         m.style = shot;
         m.ApplyStyleAll();
     }
-    m.photo = std::move(job);
-    SetLive(true);   // after: UpdateTransparency sees the photo's view too
+    SetLive(o.look != Look::GlassLite);
     m.floorFor.reset();
     m.UpdateFloor();
     m.dirty = true;
@@ -2045,8 +2059,13 @@ void Viewport::FinishPhoto() {
 
 std::optional<Image> Viewport::Photo(const PhotoOptions& o) {
     Impl& m = *myImpl;
-    if (!BeginPhoto(o)) return std::nullopt;
-    while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    try {
+        if (!BeginPhoto(o)) return std::nullopt;
+        while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    } catch (...) {
+        if (o.look != PhotoOptions::Look::Default && m.photo) CancelPhoto();
+        throw;
+    }
     FinishPhoto();
     return TakePhoto();
 }

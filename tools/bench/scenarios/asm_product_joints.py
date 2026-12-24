@@ -122,7 +122,7 @@ def rejection(b, part, defects):
     d = b.run("assembly.place", file=part, at=[0, 0, 18])["id"]
     add(b, "rigid", a, c, "xy", offset=7)
     before_tip = comps(b)
-    add(b, "rigid", c, d, "xy", offset=11)
+    middle_to_tip = add(b, "rigid", c, d, "xy", offset=11)
     before = comps(b)
     expect(b, c, (0, 0, 7), X, Z, (0, 0), "chain middle")
     expect(b, d, (0, 0, 18), X, Z, (0, 0), "chain tip")
@@ -136,6 +136,11 @@ def rejection(b, part, defects):
         check(comps(b) == before, "invalid joint left a change")
     print("JOINT invalid: missing component, self-loop and point-as-axis rejected", flush=True)
 
+    # Leave a real redo step available before asking for the incompatible link.
+    b.run("assembly.edit_constraint", id=middle_to_tip, name="redo-control")
+    renamed = comps(b)
+    b.run("doc.undo")
+    check(comps(b) == before, "test setup did not restore the accepted chain")
     # The two accepted links prescribe z=18; closing the loop requests z=10.
     reply = request(b, "rigid", d, a, "xy", offset=-10)
     after = comps(b)
@@ -143,11 +148,22 @@ def rejection(b, part, defects):
         defects.append(f"rigid cycle: reply ok={reply['ok']}, joints {len(before['constraints'])} -> "
                        f"{len(after['constraints'])}, expected reject with unchanged assembly")
         return
+    b.run("doc.redo")
+    check(comps(b) == renamed, "rejected cycle erased the previous redo step")
+    b.run("doc.undo")
     b.run("doc.undo")
     check(comps(b) == before_tip, "rejected cycle created an undo step")
     b.run("doc.redo")
     check(comps(b) == before, "redo after rejected cycle changed the accepted chain")
     print("JOINT inconsistent rigid cycle rejected with pose and history intact", flush=True)
+
+    compatible = request(b, "rigid", d, a, "xy", offset=-18)
+    check(compatible["ok"] and compatible["result"]["state"] in ("satisfied", "redundant"),
+          f"compatible closure refused: {compatible}")
+    expect(b, c, (0, 0, 7), X, Z, (0, 0), "compatible cycle middle")
+    expect(b, d, (0, 0, 18), X, Z, (0, 0), "compatible cycle tip")
+    anchored(b, a, "compatible cycle")
+    print("JOINT compatible rigid cycle accepted with unchanged positions", flush=True)
 
 
 def run(new):

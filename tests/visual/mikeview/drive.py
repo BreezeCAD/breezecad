@@ -93,10 +93,10 @@ def assembly_probe(bench):
     bench.run("assembly.new")
     ids = [bench.run("assembly.place", file=str(part), at=point, grounded=True)["id"]
            for point in ([-13, 0, 7], [13, 0, 0])]
+    bench.run("doc.save", path=str(plain))
     geometry = assembly_model(bench, ids)
     if len(set(ids)) != 2 or any(len(c["faces"]) != 6 for c in geometry["faces"]):
         raise AssertionError("assembly fixture does not have two separate solid instances")
-    bench.run("doc.save", path=str(plain))
     bench.run("doc.close", discard_changes=True)
 
     # The two plates overlap by 8 mm in the top view. The glass plate sits

@@ -72,7 +72,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$config/breezecad"
 printf '%s\n' '{"language":"en","theme":"light","uiScale":1.25}' > "$config/breezecad/settings.json"
-XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 LIBGL_ALWAYS_SOFTWARE=1 \
+XDG_CONFIG_HOME="$config" BZ_NO_SPLASH=1 BZ_NO_TOUCHPAD=1 LIBGL_ALWAYS_SOFTWARE=1 \
     env -u LD_LIBRARY_PATH "$1" > shots/fps-renderer.log 2>&1 &
 app=$!
 window=$(timeout 30 xdotool search --sync --all --onlyvisible --pid "$app" --name '^BreezeCAD$')
@@ -89,11 +89,12 @@ sleep 1
 import -window "$window" -crop 920x340+520+0 -resize 250% shots/fps-tooltip.png
 tesseract shots/fps-tooltip.png stdout -l eng --psm 11 > shots/fps-tooltip.txt
 cat shots/fps-tooltip.txt
-if ! grep -Eiq 'Frame[[:space:]]+time' shots/fps-tooltip.txt; then
+readback=$(tr '\r\n\t' '   ' < shots/fps-tooltip.txt)
+if ! grep -Eiq 'Frame[[:space:]]+time' <<< "$readback"; then
     echo "::warning title=FPS tooltip setup::the current frame-time tooltip could not be read"
     exit 2
 fi
-if ! grep -Eiq 'Software[[:space:]]+rendering' shots/fps-tooltip.txt; then
+if ! grep -Eiq 'Software[[:space:]]+rendering' <<< "$readback"; then
     echo "::error title=FPS tooltip regression::software renderer active but the visible frame-time tooltip has no software-rendering notice"
     exit 1
 fi

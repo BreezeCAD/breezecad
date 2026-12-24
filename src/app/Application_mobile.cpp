@@ -16,6 +16,7 @@
 #include "core/PathText.h"
 #include "document/BzcFile.h"
 #include "document/Origin.h"
+#include "document/RevolveFeature.h"
 #include "document/SketchFeature.h"
 #include "platform/Mobile.h"
 #include "platform/Paths.h"
@@ -26,11 +27,38 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <tuple>
 
 namespace bz::app {
 
 namespace droid = platform::mobile;   // the system (platform/Mobile.h)
+
+namespace {
+
+// Read the built model after the ordinary frame/rebuild path. The probe never rebuilds it.
+void ObserveRevolve(Session* session, const OperationEditor* editor) {
+    static const bool enabled = droid::TestCommands().find(",revolve-acceptance") != std::string::npos;
+    if (!enabled || !session || session->doc.DirtyFrom() < session->doc.FeatureCount()) return;
+    const auto* feature = session->doc.FindAs<doc::RevolveFeature>(session->selectedFeature);
+    if (!feature || feature->status.state != doc::FeatureState::Ok || feature->angle.HasError()) return;
+
+    const bool editing = editor && editor->EditedFeature() == feature->id;
+    const auto state = std::tuple{feature->id, editing, session->doc.Revision(), session->model.Revision()};
+    static std::optional<std::tuple<ObjectId, bool, std::uint64_t, std::uint64_t>> previous;
+    if (previous == state) return;
+    const auto properties = session->model.Properties();
+    if (!properties || session->model.Bodies().size() != 1 || session->model.Bodies().front().id != feature->id) return;
+    previous = state;
+    const auto span = properties->bounds.max - properties->bounds.min;
+    log::Info("Revolve acceptance: {} {} {} {} {} {:.9f} {:.9f} {:.9f} {:.9f} {:.9f}",
+              editing ? "preview" : "built", feature->id.value, static_cast<int>(feature->extent),
+              session->doc.units.angle == AngleUnit::Degree ? "deg" : "rad", feature->angle.expression,
+              feature->angle.value, properties->volume, span.x, span.y, span.z);
+}
+
+} // namespace
 
 void Application::InstallMobileClipboard() {
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
@@ -44,6 +72,7 @@ void Application::InstallMobileClipboard() {
 
 bool Application::MobileBetweenFrames(double now) {
     droid::Heartbeat();
+    ObserveRevolve(myWorkspace.Active(), myOps.Active());
 
     // In the background the system may end the app at any moment without a
     // word: everything unsaved goes to the autosave at once.

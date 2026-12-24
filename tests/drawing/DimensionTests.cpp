@@ -274,6 +274,16 @@ TEST_CASE("linear dimensions follow the selected ends after an edge changes leng
     REQUIRE(LinearEdge(d.edges[1]));
     CHECK(*LinearEdge(d.edges[0]) == first);
     CHECK(*LinearEdge(d.edges[1]) == second);
+    // A single pick at an endpoint followed by empty space still measures length.
+    Dimension one;
+    one.edges = {d.edges[0]};
+    PrepareLinearLength(v, one, a);
+    REQUIRE(one.edges.size() == 1);
+    CHECK(one.edges[0] == first);
+    const auto length = MeasureOf(v, one, {a});
+    REQUIRE(length);
+    CHECK(length->value == doctest::Approx(40));
+    CHECK(d.edges[0].contains("linearPoint"));
     CHECK_FALSE(MeasureOf(v, d, {std::nullopt, std::nullopt}));
     auto legacy = MakeDimensionItem(d);
     const auto parsed = ReadDimension(legacy);
@@ -391,6 +401,7 @@ TEST_CASE("linear pick uses the displayed centre cross and the ends of the side 
     REQUIRE(axis);
     CHECK(axis->kind == "axis");
     CHECK(axis->point == Vec2{30, 40});
+    CHECK(axis->direction == Vec2{0, 1});
     CHECK_FALSE(pick({115, 124}));
     v.axes = false;
     CHECK_FALSE(pick({104, 112}));

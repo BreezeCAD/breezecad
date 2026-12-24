@@ -898,6 +898,7 @@ dw::Dimension ToolDimension(const DimensionTool& t, const dw::View& view, Vec2 c
     dim.edges = t.refs;
     dim.at    = dw::ViewPointOf(view, cursor);
     if (t.kind != dw::DimensionKind::Linear) return dim;
+    if (t.edges.size() == 1) dw::PrepareLinearLength(view, dim, t.edges.front());
     std::vector<std::optional<dw::ModelEdge>> edges(t.edges.begin(), t.edges.end());
     dim.axis = dw::DimensionAxis::Aligned;
     const auto m = dw::MeasureOf(view, dim, edges);

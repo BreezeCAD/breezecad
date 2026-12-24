@@ -372,7 +372,7 @@ std::optional<PickedEdge> ViewShapes::EdgeAt(Vec3 eye, Vec3 up, Vec2 p, double t
     }
 }
 
-std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, double tolerance) const {
+std::optional<PickedEdge> ViewShapes::CircleAt(Vec3 eye, Vec3 up, Vec2 center, Vec3 /*axis*/, double tolerance) const {
     if (!myData) return std::nullopt;
     const Vec3 e = eye.Normalized(), u = up.Normalized(), r = u.Cross(e).Normalized();
     std::optional<TopoDS_Edge> best;

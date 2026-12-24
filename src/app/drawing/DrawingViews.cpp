@@ -296,7 +296,7 @@ std::optional<dw::ModelEdge> DrawingViews::EdgeAt(Workspace& ws, DrawingState& d
     if (!center) return std::nullopt;
     // The witness comes from the current view's projected cylinders, never
     // from a guessed point on the sheet or a body removed by the section.
-    const auto rim = topology->CircleAt(b.eye, b.up, center->point, 1e-4);
+    const auto rim = topology->CircleAt(b.eye, b.up, center->point, b.eye, 1e-4);
     if (!rim) return std::nullopt;
     const auto edge = ToDrawing(rim->edge);
     ref = dw::LinearReference(reference(*rim), std::string(center->kind));

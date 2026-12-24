@@ -259,6 +259,8 @@ Json LinearEnd(const View& view, const ModelEdge& edge, const Json& ref, Vec2 sh
     return LinearReference(ref, Json::array({u.x, u.y, u.z}));
 }
 
+void PrepareLinearLength(const View&, Dimension&, const ModelEdge&) {}
+
 std::optional<LinearSupport> SupportOf(const View& view, const ModelEdge& edge, const Json& ref) {
     const auto on = [&](Vec3 p) { return SheetPointOf(view, p); };
     if (!ref.contains("linearPoint")) {

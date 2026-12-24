@@ -26,7 +26,7 @@ using namespace bz::test;
 namespace {
 
 /// 120 × 80 × 30 on the XY plane (z 0…30), a Ø10 hole through it at the centre.
-kernel::Model Plate() {
+kernel::Model Plate(double secondHole = 0) {
     doc::Document d;
     auto& sk = AddSketch(d);
     AddRect(d, sk, {-60, -40}, {60, 40});
@@ -36,6 +36,7 @@ kernel::Model Plate() {
     h->name = d.UniqueFeatureName("Отверстие");
     h->face = {{0, 0, 1}, {10, 5, 30}};
     h->centres = {{0, 0}};
+    if (secondHole != 0) h->centres.push_back({secondHole, 0});
     h->type = doc::HoleType::Simple;
     h->throughAll = true;
     h->diameter.expression = "10";
@@ -151,21 +152,74 @@ TEST_CASE("dimension supports: a centre mark and a shaft axis refer to actual ro
     REQUIRE(top.marks.size() == 1);
     const auto center = top.marks[0].center;
     CHECK_FALSE(shapes.EdgeAt(above.eye, above.up, center, 0.1));
-    const auto hit = shapes.CircleAt(above.eye, above.up, center, 0.1);
+    const auto hit = shapes.CircleAt(above.eye, above.up, center, above.eye, 0.1);
     REQUIRE(hit);
     CHECK(hit->edge.kind == kernel::ModelEdge::Kind::Circle);
     CHECK(hit->edge.center.z == doctest::Approx(30));
-    CHECK_FALSE(shapes.CircleAt(above.eye, above.up, {60, 0}, 0.1));
+    CHECK_FALSE(shapes.CircleAt(above.eye, above.up, {60, 0}, above.eye, 0.1));
     const auto front = drawing::BasisOf(drawing::ViewDirection::Front);
     const auto side = Look(shapes, drawing::ViewDirection::Front);
     REQUIRE(side.axes.size() == 1);
-    const auto rim = shapes.CircleAt(front.eye, front.up, side.axes[0].a, 0.1);
+    // A crossing horizontal shaft would have the same projected end.
+    CHECK_FALSE(shapes.CircleAt(front.eye, front.up, side.axes[0].a, {1, 0, 0}, 0.1));
+    const auto rim = shapes.CircleAt(front.eye, front.up, side.axes[0].a, {0, 0, 1}, 0.1);
     REQUIRE(rim);
     const auto found = shapes.Resolve({rim->ref});
     REQUIRE(found.size() == 1);
     REQUIRE(found.front());
     CHECK(found.front()->kind == kernel::ModelEdge::Kind::Circle);
     CHECK(found.front()->radius == doctest::Approx(5));
+}
+
+TEST_CASE("a reopened centre dimension follows the moved one of two equal holes") {
+    const auto original = kernel::ViewShapes::Of(Plate(25));
+    drawing::View v;
+    v.id = ObjectId{3};
+    v.model = ObjectId{2};
+    v.direction = drawing::ViewDirection::Top;
+    const auto b = drawing::BasisOf(v);
+    const auto rim = original.CircleAt(b.eye, b.up, {25, 0}, b.eye, 1e-4);
+    const auto side = original.EdgeAt(b.eye, b.up, {60, 0}, 0.1);
+    REQUIRE(rim);
+    REQUIRE(side);
+    drawing::Drawing dr;
+    drawing::Dimension dim;
+    dim.view = v.id;
+    dim.id = ObjectId{4};
+    dim.edges = {drawing::LinearReference(doc::json_io::ToJson(rim->ref), "center"), doc::json_io::ToJson(side->ref)};
+    dr.models.push_back({v.model, "plate.bzc"});
+    dr.sheets[0].views.push_back(drawing::MakeViewItem(v));
+    dr.sheets[0].annotations.push_back(drawing::MakeDimensionItem(dim));
+    const auto path = std::filesystem::temp_directory_path() / "bz-two-holes-175.bzd";
+    REQUIRE(drawing::SaveDrawing(dr, path, "tests"));
+    auto opened = drawing::LoadDrawing(path);
+    std::filesystem::remove(path);
+    REQUIRE(opened);
+    const auto dims = drawing::DimensionsOf(opened->sheets[0]);
+    REQUIRE(dims.size() == 1);
+    std::vector<doc::EdgeReference> refs;
+    for (const auto& pick : dims[0].edges) {
+        const auto* raw = drawing::LinearEdge(pick);
+        REQUIRE(raw);
+        REQUIRE(doc::json_io::Read(*raw, refs.emplace_back()));
+    }
+    const auto rebuilt = kernel::ViewShapes::Of(Plate(35));
+    const auto found = rebuilt.Resolve(refs);
+    REQUIRE(found.size() == 2);
+    REQUIRE(found[0]);
+    REQUIRE(found[1]);
+    CHECK(found[0]->center.x == doctest::Approx(35));
+    drawing::ModelEdge circle, line;
+    circle.kind = drawing::ModelEdge::Kind::Circle;
+    circle.center = found[0]->center;
+    circle.axis = found[0]->axis;
+    circle.radius = found[0]->radius;
+    line.kind = drawing::ModelEdge::Kind::Line;
+    line.a = found[1]->a;
+    line.b = found[1]->b;
+    const auto size = drawing::MeasureOf(v, dims[0], {circle, line});
+    REQUIRE(size);
+    CHECK(size->value == doctest::Approx(25));
 }
 
 TEST_CASE("dimension edges: section picking excludes removed edges and undisplayed contours") {

@@ -48,7 +48,9 @@ struct Dimension {
     ObjectId          view;
     DimensionKind     kind = DimensionKind::Linear;
     DimensionAxis     axis = DimensionAxis::Aligned;
-    std::vector<Json> edges;   ///< Model EdgeReference, or {"sectionEdge": EdgeReference} on a cut solid. Kept verbatim.
+    /// EdgeReference or {"sectionEdge": EdgeReference}, optionally wrapped
+    /// in {"linearPoint": {"edge": …, "at": …}}. Kept verbatim.
+    std::vector<Json> edges;
     Vec2              at;      ///< the dimension line passes here: view plane, 1:1, model origin at (0, 0)
     std::string       text;    ///< the user's text, "<>" — the value; empty — the value alone
 };
@@ -75,6 +77,10 @@ struct ModelEdge {
 Json LinearReference(const Json& edge, const Json& at);
 const Json* LinearEdge(const Json& ref);
 Json LinearEnd(const View& view, const ModelEdge& edge, const Json& ref, Vec2 sheet, double tolerance);
+
+/// While placing the length of one straight edge, an endpoint pick still
+/// means the entire edge. Keep the tool's pick intact for a second click.
+void PrepareLinearLength(const View& view, Dimension& dim, const ModelEdge& edge);
 
 struct LinearSupport {
     Vec2 point;       ///< on the sheet

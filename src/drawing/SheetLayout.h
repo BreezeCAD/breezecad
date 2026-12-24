@@ -113,6 +113,7 @@ struct CenterPick {
     Vec2             point;   ///< circle centre or axis end in the view plane at 1:1
     std::string_view kind;    ///< center, x, y or axis
     double           distance;   ///< on the sheet
+    Vec2             direction{};   ///< side view axis, zero for an end view
 };
 
 /// Centre lines drawn by AddView, including their overrun beyond the contour.

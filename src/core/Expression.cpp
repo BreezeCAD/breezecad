@@ -418,9 +418,13 @@ namespace {
 /// True when `text` is a single number with nothing after it ("12,5").
 bool PlainNumber(std::string_view text) {
     if (text.empty() || !(std::isdigit(static_cast<unsigned char>(text.front())) || text.front() == '.')) return false;
-    for (const char c : text)
-        if (!std::isdigit(static_cast<unsigned char>(c)) && c != '.' && c != ',' && c != 'e' && c != 'E' && c != '+' && c != '-')
-            return false;
+    // The parser already validated this span. A sign outside an exponent
+    // needs the unit on the whole expression, not just its last operand.
+    for (std::size_t i = 1; i < text.size(); ++i) {
+        const char c = text[i];
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == ',' || c == 'e' || c == 'E') continue;
+        if ((c != '+' && c != '-') || (text[i - 1] != 'e' && text[i - 1] != 'E')) return false;
+    }
     return true;
 }
 

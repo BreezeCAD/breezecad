@@ -292,4 +292,45 @@ TEST_CASE("the filter cube chamfers all four pads despite nearby parallel edges"
     checkPads();
 }
 
+TEST_CASE("a repeated edge on a second body cannot take over a chamfer from the original body") {
+    doc::Document d;
+    auto& first = AddSketch(d);
+    AddRect(d, first, {0, 0}, {100, 4});
+    const auto a = AddExtrude(d, first.id, "10").id;
+    auto& second = AddSketch(d);
+    AddRect(d, second, {20, 0}, {80, 3});
+    AddRect(d, second, {20, 5}, {80, 8});
+    const auto b = AddExtrude(d, second.id, "10").id;
+    kernel::Model model;
+    model.Rebuild(d);
+    REQUIRE(model.Bodies().size() == 2);
+    const auto source = kernel::DescribeTopology(model);
+    const auto selected = std::ranges::find_if(source.edges, [&](const auto& e) {
+        return e.body == a && (e.middle - Vec3{50, 0, 10}).Length() < 1e-8;
+    });
+    REQUIRE(selected != source.edges.end());
+    REQUIRE(selected->length == doctest::Approx(100));
+
+    // Length and body ID are not part of the stored signature. The second body
+    // has an identical signature with a nearby competitor, the first has none.
+    const auto sameOnB = [&](const auto& e) { return e.body == b && e.ref == selected->ref; };
+    REQUIRE(std::ranges::count_if(source.edges, sameOnB) == 1);
+    auto f = std::make_unique<doc::ChamferFeature>();
+    f->id = d.Ids().Next();
+    f->name = d.UniqueFeatureName("Фаска");
+    f->edges = {selected->ref};
+    f->distance.expression = "1";
+    auto& chamfer = *f;
+    d.Insert(std::move(f), d.FeatureCount());
+    model.Rebuild(d);
+    REQUIRE(chamfer.status.state == doc::FeatureState::Ok);
+    REQUIRE(model.Bodies().size() == 2);
+    for (const auto& body : model.GetImpl().bodies)
+        CHECK(BRepCheck_Analyzer(body.shape).IsValid());
+    CHECK(model.Volume() == doctest::Approx(4000 + 3600 - 100 * 0.5).epsilon(1e-9));
+    const auto result = kernel::DescribeTopology(model);
+    CHECK(std::ranges::count_if(result.edges, sameOnB) == 1);
+    CHECK(std::ranges::none_of(result.edges, [&](const auto& e) { return e.body == a && e.ref == selected->ref; }));
+}
+
 TEST_SUITE_END();

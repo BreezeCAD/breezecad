@@ -1015,9 +1015,13 @@ void RevealImeField(AppContext& app, float top, float bottom) {
     if (!m.phone || m.numpad || m.keyboardHeight <= 0) return;
 
     const ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float clipTop = draw->GetClipRectMin().y;
+    const float clipBottom = draw->GetClipRectMax().y;
+    if (clipBottom - clipTop < bottom - top) return;
+
     const float scroll = ImGui::GetScrollY();
-    const bool concealedBelow = bottom > draw->GetClipRectMax().y && scroll < ImGui::GetScrollMaxY();
-    const bool concealedAbove = top < draw->GetClipRectMin().y && scroll > 0;
+    const bool concealedBelow = bottom > clipBottom && scroll < ImGui::GetScrollMaxY();
+    const bool concealedAbove = top < clipTop && scroll > 0;
     if (concealedBelow || concealedAbove) {
         ImGui::SetScrollFromPosY((top + bottom) * 0.5f - ImGui::GetWindowPos().y, 0.5f);
         app.shell.animateUi = true;

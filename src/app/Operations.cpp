@@ -132,7 +132,11 @@ void OpenDocument(AppContext& app, std::optional<std::filesystem::path> file) {
                                          {Tr("Проект BreezeCAD"), "*.bzp"},
                                          {Tr("STEP и STL (импорт)"), "*.step *.stp *.stl *.STEP *.STP *.STL"}},
                                         folder);
-        if (!file) return;
+        if (!file) {
+            if (const std::string problem = platform::FileDialogProblem(); !problem.empty())
+                app.notes.Error(Tr(problem));
+            return;
+        }
     }
     if (std::u8string ext = file->extension().u8string(); ext == u8".bzp" || ext == u8".BZP") {
         OpenProject(app, *file);

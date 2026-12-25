@@ -550,6 +550,10 @@ void Application::StartModules() {
 }
 
 const char* Application::WhyAnotherFrame() const {
+#if defined(__ANDROID__)
+    // Hardware key down/up pairs can require several ImGui frames after the last Android event.
+    if (myWindow.CanDraw() && ImGui::GetCurrentContext()->InputEventsQueue.Size > 0) return "queued input";
+#endif
     if (myBusy) return "animation";
     if (myNotes.Animating(platform::Window::Time())) return "animation";
     // Only a 3D view on screen needs drawing: on the home page nothing renders
@@ -973,7 +977,12 @@ void Application::UpdateDocument(AppContext& app) {
     } else {
         myViewport.SetContext(nullptr);
     }
-    app.SyncViewportLook(*s);
+    if (s->assembly) {
+        const doc::Look& look = s->assembly->ShownLook();
+        myViewport.SetLook(look, s, s->assembly->ShownLookRevision());
+    } else {
+        myViewport.SetLook(s->doc.look, s, s->doc.LookRevision());
+    }
     myViewport.SetDisplayStyle(myShell.displayStyle);
     myViewport.SetQuality(mySettings.graphics);
     myViewport.SetLive(mySettings.LiveView());

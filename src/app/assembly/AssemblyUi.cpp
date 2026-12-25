@@ -724,7 +724,12 @@ std::optional<std::filesystem::path> StandardPartFile(AppContext& app, const Ses
     // user's documents while it has no file): equal ones share one file.
     const std::filesystem::path base = session.path.empty() ? platform::DocumentsDir() / "BreezeCAD" : session.path.parent_path();
     const std::filesystem::path folder = base / PathFromUtf8("Стандартные изделия");
-    const std::filesystem::path file = folder / PathFromUtf8(SafeFileName(designation) + ".bzc");
+    const auto* standard = doc::parts::FindStandard(request.standard);
+    const bool realThread = request.realThread && standard && doc::parts::HasThread(standard->kind);
+    // A new cut thread cannot reuse the old designation-only file, which may
+    // contain a cosmetic or legacy thread. Existing component paths stay valid.
+    const std::filesystem::path file = folder / PathFromUtf8(SafeFileName(designation) +
+                                                            (realThread ? " (metric60).bzc" : ".bzc"));
     std::error_code ec;
     if (!std::filesystem::exists(file, ec)) {
         Expected<doc::parts::Made> made = doc::parts::MakePart(request);

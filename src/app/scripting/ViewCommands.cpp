@@ -7,7 +7,6 @@
 #include "app/AppearanceLibrary.h"
 #include "app/Session.h"
 #include "app/Workspace.h"
-#include "app/features/OperationEditors.h"
 #include "app/scripting/Commands.h"
 #include "core/I18n.h"
 #include "document/Commands.h"
@@ -72,7 +71,7 @@ Session& SyncedView(AppContext& app) {
     Session& s = Active(app);
     Rebuild(s);
     app.viewport.Sync(s.model);
-    app.SyncViewportLook(s);
+    app.viewport.SetLook(s.doc.look, &s, s.doc.LookRevision());
     app.viewport.SetDisplayStyle(app.shell.displayStyle);
     return s;
 }
@@ -98,19 +97,11 @@ Json Snapshot(AppContext& app, const Json& args) {
     return out;
 }
 
-const std::vector<std::string> kCaptureLooks = {"default", "glass_lite", "cinematic"};
-
 /// «Кадр» (view.render): the picture the "Сделать кадр" panel saves, with the
 /// window's camera; for modules and assistants.
 Json RenderPhoto(AppContext& app, const Json& args) {
-    render::Viewport::PhotoOptions o;
-    o.look = static_cast<render::Viewport::PhotoOptions::Look>(Choice(args, "look", kCaptureLooks, 0));
-    const auto photoState = app.viewport.PhotoStatus();
-    using State = render::Viewport::PhotoState;
-    if (o.look != render::Viewport::PhotoOptions::Look::Default &&
-        (app.ops.photo.Rendering() || photoState == State::Running || photoState == State::Done))
-        Fail(Tr("Дождитесь сохранения текущего кадра"));
     SyncedView(app);
+    render::Viewport::PhotoOptions o;
     static const std::vector<std::string> kBackgrounds = {"studio", "dark", "transparent"};
     o.background = static_cast<render::Viewport::PhotoOptions::Background>(Choice(args, "background", kBackgrounds, 0));
     o.width  = std::clamp(Integer(args, "width", 1920), 64, 4096);
@@ -411,8 +402,7 @@ void AddViewCommands(Commands& out) {
                    Schema({{"width", IntegerArg("Ширина, пикселей (64–4096, по умолчанию 1920).")},
                            {"height", IntegerArg("Высота, пикселей (по умолчанию 1080).")},
                            {"background", EnumArg("Фон: studio (по умолчанию), dark, transparent.", {"studio", "dark", "transparent"})},
-                           {"look", EnumArg("Вид кадра: обычный, простое стекло или студийное стекло.", kCaptureLooks)},
-                           {"floor", BoolArg("Пол с тенью (по умолчанию да, простой вид рисуется без пола).")},
+                           {"floor", BoolArg("Пол с тенью (по умолчанию да).")},
                            {"edges", BoolArg("Рёбра (по умолчанию да).")}}),
                    false, &RenderPhoto});
     out.push_back({"view.set",

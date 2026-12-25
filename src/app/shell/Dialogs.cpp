@@ -53,15 +53,16 @@
 
 namespace bz::app {
 
-bool BeginDialog(ui::Ui& ui, const char* id, bool& open, float width) {
+bool BeginDialog(ui::Ui& ui, const char* id, bool& open, float width, ImVec2 verticalInsets) {
     if (open && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos({display.x / 2, display.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
+    const float availableHeight = std::max(1.0f, display.y - verticalInsets.x - verticalInsets.y);
+    ImGui::SetNextWindowPos({display.x / 2, verticalInsets.x + availableHeight / 2}, ImGuiCond_Always, {0.5f, 0.5f});
 #if defined(BZ_MOBILE)
     // A phone held sideways is ~400 dp tall: the dialog fits the screen and
     // scrolls (a swipe) instead of running off it.
     width = std::min(width, display.x - ui.S(24));
-    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, display.y - ui.S(16)});
+    ImGui::SetNextWindowSizeConstraints({width, 0}, {width, std::max(1.0f, availableHeight - ui.S(16))});
 #endif
     ImGui::SetNextWindowSize({width, 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ui.S(24, 22));

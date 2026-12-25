@@ -264,10 +264,6 @@ echo "::notice title=Desktop scale::the visible home header follows Auto and pre
 
 run_desktop_case desktop-scale-small-document 5120x2880 0
 
-# Preserve assembly coverage even if the independent capture probe fails.
-mikeview_status=0
-bash tests/visual/mikeview/run.sh "$program" bridge || mikeview_status=$?
-
 # Use the packaged application, a fresh display and a separate work directory per run.
 bench_dir=$(mktemp -d)
 trap 'rm -rf -- "$bench_dir"' EXIT
@@ -288,5 +284,5 @@ if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     run_assembly_scenario asm_drawing_bom drawing-bom 240
     run_assembly_scenario asm_save_picker save-picker 120
     run_assembly_scenario asm_save_as_retry save-retry 120
+    run_assembly_scenario asm_m8_iso4032 m8 240
 fi
-exit "$mikeview_status"

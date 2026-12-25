@@ -152,7 +152,7 @@ RowResult Row(AppContext& app, const char* id, const std::string& name, const Ro
     const ui::ThemeColors& c = ui.C();
     RowResult r;
     // Compact rows on a desktop; a finger needs the taller ones.
-    const float h = app.shell.mobile.phone ? ui.S(30) : ui.S(22);
+    const float h = app.shell.mobile.phone ? ui.S(28) : ui.S(22);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(id);
     r.clicked = ImGui::InvisibleButton("##row", {width, h}, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
@@ -440,7 +440,7 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
     ImGui::SetCursorPosX(ui.S(6));
     ImGui::BeginGroup();
     // Rows packed close: the tree of a long part fits without scrolling.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, app.shell.mobile.phone ? ui.S(4) : ui.S(1)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, ui.S(1)});
     ImGui::Dummy({0, ui.S(4)});
     app.shell.hoveredTreeItem = {};
 
@@ -728,7 +728,7 @@ void DrawAssemblyTree(AppContext& app, Session& session, float width) {
     ImGui::SetCursorPosX(ui.S(6));
     ImGui::BeginGroup();
     // Rows packed close: the tree of a long part fits without scrolling.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, app.shell.mobile.phone ? ui.S(4) : ui.S(1)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, ui.S(1)});
     ImGui::Dummy({0, ui.S(4)});
     app.shell.hoveredTreeItem = {};
     {

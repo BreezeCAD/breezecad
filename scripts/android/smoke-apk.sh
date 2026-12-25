@@ -271,7 +271,7 @@ check dimension-name
 # app, the empty document of 0.2.3.1 opened again, a document that cannot be written.
 adb logcat -c
 start saveback 25
-if bhas "Saveback: ok"; then
+if bhas "Saveback: ok" && bhas "Project document identity: ok"; then
     echo "step saveback: saved, reopened, an empty document did not wipe the copy ($(blog | grep -o 'Saveback: .*' | tr '\n' ';'))"
 else
     echo "step saveback: FAILED — $(blog | grep -o 'Saveback: .*' | tr '\n' ';')"; broken=1

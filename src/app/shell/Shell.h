@@ -57,7 +57,7 @@ void  PickLibraryPart(AppContext& app, const ShellState::Library::Pick& pick);
 /// The pick for a standard, keeping the size and length of `from` where it has them.
 ShellState::Library::Pick LibraryPickFor(const doc::parts::StandardInfo& standard, const ShellState::Library::Pick& from);
 /// A centred modal window of the house style; false when it is not shown.
-bool  BeginDialog(ui::Ui& ui, const char* id, bool& open, float width);
+bool  BeginDialog(ui::Ui& ui, const char* id, bool& open, float width, ImVec2 verticalInsets = {});
 /// The "Создать" window (NewDocumentDialog.cpp); opened by OpenNewDocumentDialog.
 void  DrawNewDocumentDialog(AppContext& app);
 

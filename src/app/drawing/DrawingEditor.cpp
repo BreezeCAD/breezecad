@@ -5,6 +5,7 @@
 #include "app/Session.h"
 #include "app/Workspace.h"
 #include "app/drawing/DrawingViews.h"
+#include "app/mobile/MobileLayout.h"
 #include "app/shell/Shell.h"
 #include "core/I18n.h"
 #include "core/PathText.h"
@@ -44,6 +45,9 @@ constexpr std::array<dw::SheetSize, 5> kSizes{dw::SheetSize::A4, dw::SheetSize::
 struct SheetDialog {
     bool      open = false;
     bool      justOpened = false;
+#if defined(__ANDROID__)
+    float     imeHeight = 0;
+#endif
     ObjectId  sheet;
     dw::Sheet edit;
 };
@@ -1796,7 +1800,15 @@ void DrawDrawingDialogs(AppContext& app) {
     }
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    if (!BeginDialog(ui, "##drawing-sheet-dialog", dlg.open, ui.S(520))) return;
+    ImVec2 verticalInsets{};
+#if defined(__ANDROID__)
+    const auto& m = app.shell.mobile;
+    const float imeHeight = m.phone ? m.keyboardHeight : 0.0f;
+    const bool imeResized = dlg.justOpened || dlg.imeHeight != imeHeight;
+    dlg.imeHeight = imeHeight;
+    if (imeHeight > 0.0f) verticalInsets = {m.insets.top, std::max(m.insets.bottom, imeHeight)};
+#endif
+    if (!BeginDialog(ui, "##drawing-sheet-dialog", dlg.open, ui.S(520), verticalInsets)) return;
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Trf("{} — лист и основная надпись", dlg.edit.name).c_str());
@@ -1859,7 +1871,11 @@ void DrawDrawingDialogs(AppContext& app) {
             else dlg.edit.title.fields[f.key] = value;
         }
 #if defined(__ANDROID__)
-        if (ImGui::IsItemActive()) app.shell.mobile.fullKeyboard = true;
+        if (ImGui::IsItemActive()) {
+            app.shell.mobile.fullKeyboard = true;
+            if (imeResized || ImGui::IsItemActivated())
+                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y);
+        }
 #endif
         ImGui::PopID();
     }

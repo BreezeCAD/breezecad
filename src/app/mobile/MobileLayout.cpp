@@ -286,8 +286,18 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
     // taken by the touch input before ImGui, so nothing reaches the panel below.
     const bool room = contentH >= ui.S(40);
     {
-        const ImVec2 cp{pos.x + pad, y};
-        BeginArea("##block1-content", cp, {size.x - pad - 1, room ? contentH : row2Top - y}, c.panel, true);
+        ImVec2 cp{pos.x + pad, y};
+        float available = room ? contentH : row2Top - y;
+#if defined(__ANDROID__)
+        if (m.keyboardHeight > 0 && !m.numpad) {
+            const float imeTop = pos.y + size.y - std::max(m.insets.bottom, m.keyboardHeight);
+            const float bottom = std::min(cp.y + available, imeTop);
+            // A short landscape IME can leave only enough room for the editor.
+            cp.y = std::min(cp.y, std::max(pos.y + m.insets.top, bottom - ui.S(64)));
+            available = std::max(1.0f, bottom - cp.y);
+        }
+#endif
+        BeginArea("##block1-content", cp, {size.x - pad - 1, available}, c.panel, true);
         const float width = size.x - pad - 1;
         switch (m.block1Tab) {
             case 0:
@@ -998,6 +1008,22 @@ bool WantsPhoneLayout(const Settings& settings, const platform::Window& window) 
     return forced;
 #endif
 }
+
+#if defined(__ANDROID__)
+void RevealImeField(AppContext& app, float top, float bottom) {
+    const MobileState& m = app.shell.mobile;
+    if (!m.phone || m.numpad || m.keyboardHeight <= 0) return;
+
+    const ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float scroll = ImGui::GetScrollY();
+    const bool concealedBelow = bottom > draw->GetClipRectMax().y && scroll < ImGui::GetScrollMaxY();
+    const bool concealedAbove = top < draw->GetClipRectMin().y && scroll > 0;
+    if (concealedBelow || concealedAbove) {
+        ImGui::SetScrollFromPosY((top + bottom) * 0.5f - ImGui::GetWindowPos().y, 0.5f);
+        app.shell.animateUi = true;
+    }
+}
+#endif
 
 void DrawPhoneRoot(AppContext& app) {
     ui::Ui& ui = app.ui;

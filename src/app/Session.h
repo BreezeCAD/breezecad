@@ -54,6 +54,8 @@ public:
     AssemblyState& MakeAssembly();
     /// The kind of document (doc::DocumentTypes): "part", "assembly" or "drawing".
     std::string_view DocumentType() const;
+    /// Counts the component instances or part features displayed in the header.
+    std::size_t HeaderObjectCount() const { return assembly ? assembly->assembly.components.size() : doc.FeatureCount(); }
 
     /// Counts every change of the content (autosave).
     std::uint64_t ContentRevision() const;

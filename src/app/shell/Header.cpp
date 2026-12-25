@@ -314,7 +314,7 @@ void DrawHeader(AppContext& app, ImVec2 pos, float width) {
     if (statsWidth > 0) {
         ui::FontScope font(ui.fonts.mono);
         Session* s = app.Doc();
-        const int objects = s ? static_cast<int>(s->doc.FeatureCount()) : 0;
+        const std::size_t objects = s ? s->HeaderObjectCount() : 0;
         // Frames are drawn only when something changes, so counting them would
         // count mouse events. Shown instead: how many frames a second the work
         // per frame allows, up to the monitor's rate ("144+": room to spare).

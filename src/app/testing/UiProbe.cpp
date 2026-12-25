@@ -117,6 +117,7 @@ Json StateOf(AppContext& app) {
     if (!s || app.workspace.ShowsHome()) return j;
     j["title"] = s->Title();
     j["type"] = std::string(s->DocumentType());
+    j["header_objects"] = s->HeaderObjectCount();
     if (!s->drawing && app.shell.viewportSession == s) {
         j["viewport_size"] = Json::array({app.shell.viewportMax.x - app.shell.mobile.viewMin.x,
                                          app.shell.viewportMax.y - app.shell.mobile.viewMin.y});

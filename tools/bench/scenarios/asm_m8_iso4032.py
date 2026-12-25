@@ -85,6 +85,7 @@ def run(new):
         sid = b.run("assembly.place", file=str(shaft), at=[0, 0, 0])["id"]
         nid = b.run("assembly.place", file=str(nut), at=[0, 0, 0])["id"]
         b.settle()
+        check(b.state()["header_objects"] == 2, "header count omitted assembly components")
         check(not b.run("assembly.clashes")["clashes"], "aligned pair clashes")
         b.run("assembly.move", component=nid, rotate={"axis": Z, "angle": 90}, to=[0, 0, FEED])
         b.settle()
@@ -94,6 +95,7 @@ def run(new):
         saved = [p.read_bytes() for p in (shaft, nut, pair)]
         b = new(file=str(pair))
         b.settle()
+        check(b.state()["header_objects"] == 2, "header count changed after reopening")
         pose = comp(b, nid)["placement"]
         check(math.dist(pose["origin"], [0, 0, FEED]) < 1e-7 and math.dist(pose["x_axis"], [0, 1, 0]) < 1e-7,
               "reopened nut lost the screw motion")

@@ -20,6 +20,8 @@ namespace bz::app {
 namespace droid = platform::android;   // app::android is the input (android/AndroidInput.h)
 
 void Application::StartMobile() {
+    // Home and Save share this display label. The picker updates it while the app is running.
+    mySettings.mobile.projectsFolderName = droid::ProjectsFolderName();
     myShell.mobile.touchScreen = true;
     myShell.mobile.phone = mobile::WantsPhoneLayout(mySettings, myWindow);
     myStartedAt = platform::Window::Time();

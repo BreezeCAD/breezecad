@@ -39,6 +39,11 @@ bool WantsPhoneLayout(const Settings& settings, const platform::Window& window);
 /// The whole window in the phone layout (instead of Application::DrawRoot).
 void DrawPhoneRoot(AppContext& app);
 
+#if defined(__ANDROID__)
+/// Reveal an active field in the phone's system-keyboard-limited scroll area.
+void RevealImeField(AppContext& app, float top, float bottom);
+#endif
+
 /// The error screen after a crash or a hang last time (Android, layer 3).
 void DrawLastCrash(AppContext& app);
 

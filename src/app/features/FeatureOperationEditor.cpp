@@ -1,3 +1,6 @@
+#if defined(__ANDROID__)
+#include "app/mobile/MobileLayout.h"
+#endif
 #include "app/features/FeatureOperationEditor.h"
 #include "app/features/OperationEditors.h"
 #include "app/features/ToolChoice.h"
@@ -292,8 +295,14 @@ bool FeatureOperationEditor::ParameterField(AppContext& app, Session& session, c
                       ui.S(ui.theme.metrics.fieldHeight));
         }
     }
+#if defined(__ANDROID__)
+    const float fieldTop = ImGui::GetCursorScreenPos().y;
+#endif
     const ui::FieldResult r = ui::ExpressionField(ui, "value", text, UnitLabel(parameter.quantity, session.doc.units),
                                                   parameter.error, width, focus, showFx);
+#if defined(__ANDROID__)
+    if (r.active) mobile::RevealImeField(app, fieldTop, fieldTop + ui.S(ui.theme.metrics.fieldHeight));
+#endif
     bool changed = false;
     if (r.edited) {
         parameter.expression = text;

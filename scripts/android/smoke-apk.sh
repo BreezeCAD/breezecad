@@ -455,11 +455,11 @@ ime_sample() {
 }
 
 ime_visible() {
-    local kind=$1 id=$2 sample
+    local kind=$1 id=$2 sample display=${3:-400}
     sample=$(ime_sample "$kind" "$id") || return 2
     shot "17-ime-$kind" 0
     echo "IME smoke $kind: $sample"
-    awk -v k="$kind" -v h=400 '
+    awk -v k="$kind" -v h="$display" '
         k=="field" {top=$3; bottom=$4; ime=$5}
         k=="save-field" {top=$2; bottom=$3; ime=$4}
         END {
@@ -528,10 +528,49 @@ ime_checks() (
     blog > "$OUT/breezecad-ime-rename.log"
 
     adb logcat -c || return 2
+    if [ "${size%x*}" -lt "${size#*x}" ]; then target=330x960; else target=960x330; fi
+    adb shell wm size "$target" || return 2
     start touchkeys,phone,new,sketch,revolve-profile,ime-check 25
     # Standard phone brow: save follows the logo.
     adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
-    ime_visible save-field '' || status=$?
+    ime_visible save-field '' 330 || status=$?
+    local footer before
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    before=$(awk '{print $7}' <<< "$footer")
+    echo "IME smoke Save footer before scroll: $footer"
+    if ! awk 'NF==7 && $1>0 && $2-$1<=180 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: fixture did not create the short visible viewport'
+        status=1
+    fi
+    if ! awk '$3>=$5-1 && $4<=$2-$1+1 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: action row intersects the keyboard before scrolling'
+        status=1
+    fi
+    if ! awk '$6>0 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: the short IME viewport has no scroll range'
+        status=1
+    else
+        adb shell input swipe "$(dp 480)" "$(dp 110)" "$(dp 480)" "$(dp 55)" 600 || return 2
+        shot 18-ime-save-actions 2
+        footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+        echo "IME smoke Save footer after scroll: $footer"
+        if ! awk -v before="$before" '$7>before {ok=1} END {exit !ok}' <<< "$footer"; then
+            echo 'IME smoke Save FAILED: the swipe did not scroll the dialog body'
+            status=1
+        fi
+        if ! awk '$1>0 && $3>=$5-1 && $4<=$2-$1+1 {ok=1} END {exit !ok}' <<< "$footer"; then
+            echo 'IME smoke Save FAILED: scrolling did not expose the action row above the keyboard'
+            status=1
+        fi
+    fi
+    adb shell input keyevent KEYCODE_BACK || return 2
+    shot 18-ime-save-no-keyboard 2
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    echo "IME smoke Save footer without keyboard: $footer"
+    if ! awk 'NF==7 && $1==0 && $3>=$5-1 && $4<=$2 && $6==0 && $7==0 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: normal dialog geometry did not return'
+        status=1
+    fi
     blog > "$OUT/breezecad-ime-save.log"
     return "$status"
 )

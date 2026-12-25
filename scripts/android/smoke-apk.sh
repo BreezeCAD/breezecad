@@ -496,8 +496,14 @@ ime_checks() (
     adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
     shot 17-ime-tree 2
     read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
-    if [ -z "${y:-}" ] && bhas 'Keyboard: numpad on'; then
-        # The first confirmation may accept the default distance in its field.
+    if [ -z "${y:-}" ]; then
+        # After accepting the distance the keypad closes and the tool narrows.
+        # The first contour is deliberately selected through the ordinary panel.
+        adb shell input tap "$(dp 73)" "$(dp 105)" || return 2
+        sleep 1
+        read -r ox oy < <(blog | sed -n 's/.*Touch: row1 cancel at [0-9-]*,[0-9-]* ok at \([0-9-]*\),\([0-9-]*\).*/\1 \2/p' | tail -1)
+        read -r bw bh < <(blog | sed -n 's/.*Touch: row2 ctrl at .* size \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+        [ -n "${oy:-}" ] && [ -n "${bh:-}" ] || return 2
         adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
         shot 17-ime-tree 2
         read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)

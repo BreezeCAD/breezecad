@@ -401,7 +401,44 @@ public class BreezeActivity extends NativeActivity {
         }
         if (request == PICK_FOLDER)
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("projects", uri.toString()).apply();
-        nativePicked(kind, uri.toString(), request == PICK_FOLDER ? folderName(uri) : displayName(uri));
+        String name = request == PICK_FOLDER ? folderName(uri) : displayName(uri);
+        if (request == PICK_OPEN && name != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".bza")) {
+            Uri selected = uri;
+            uri = null;
+            String[] projects = listProjects();
+            for (int i = 0; i + 2 < projects.length; i += 3) {
+                Uri child = Uri.parse(projects[i + 1]);
+                if (name.equals(projects[i]) && sameProjectDocument(selected, child)) {
+                    uri = child;
+                    break;
+                }
+            }
+        }
+        nativePicked(kind, uri == null ? "breeze-rejected-assembly:" : uri.toString(), name);
+    }
+
+    // The candidate child comes from the provider's listing of the selected tree.
+    // IDs are opaque, decoded by DocumentsContract, and scoped to the authority.
+    private boolean sameProjectDocument(Uri picked, Uri child) {
+        return DocumentsContract.isDocumentUri(this, picked)
+                && child.getAuthority().equals(picked.getAuthority())
+                && DocumentsContract.getDocumentId(child).equals(DocumentsContract.getDocumentId(picked));
+    }
+
+    private void testProjectDocumentIdentity() {
+        String authority = "com.android.externalstorage.documents";
+        String a = "primary:Documents/first/QA";
+        String b = "primary:Documents/second/QA";
+        String suffix = "/sample.bza";
+        Uri picked = DocumentsContract.buildDocumentUri(authority, a + suffix);
+        Uri child = DocumentsContract.buildDocumentUriUsingTree(
+                DocumentsContract.buildTreeDocumentUri(authority, a), a + suffix);
+        Uri other = DocumentsContract.buildDocumentUriUsingTree(
+                DocumentsContract.buildTreeDocumentUri(authority, b), b + suffix);
+        Uri foreign = DocumentsContract.buildDocumentUri("com.android.providers.downloads.documents", a + suffix);
+        boolean ok = sameProjectDocument(picked, child) && !sameProjectDocument(picked, other)
+                && !sameProjectDocument(foreign, child);
+        android.util.Log.i("BreezeCAD", "Project document identity: " + (ok ? "ok" : "FAILED"));
     }
 
     private String folderName(Uri tree) {
@@ -527,6 +564,7 @@ public class BreezeActivity extends NativeActivity {
     /// with "--es bz example,sketch"); empty for a person.
     public String testCommands() {
         String s = getIntent() != null ? getIntent().getStringExtra("bz") : null;
+        if ("saveback".equals(s)) testProjectDocumentIdentity();
         return s != null ? s : "";
     }
 

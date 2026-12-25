@@ -1858,6 +1858,9 @@ void DrawDrawingDialogs(AppContext& app) {
             if (value.empty()) dlg.edit.title.fields.erase(f.key);
             else dlg.edit.title.fields[f.key] = value;
         }
+#if defined(__ANDROID__)
+        if (ImGui::IsItemActive()) app.shell.mobile.fullKeyboard = true;
+#endif
         ImGui::PopID();
     }
     dlg.justOpened = false;

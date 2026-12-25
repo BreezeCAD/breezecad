@@ -40,6 +40,7 @@
 #include "ui/Widgets.h"
 
 #if defined(__ANDROID__)
+#include "app/mobile/MobileLayout.h"
 #include "core/Log.h"
 #include "platform/Mobile.h"
 #include <cstring>
@@ -529,6 +530,9 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui.S(36) + ui.S(14) * static_cast<float>(std::max(0, depth - 1)));
             ui::TextField(ui, "##rename", app.shell.renameText, rowW - ui.S(48), nullptr, app.shell.renameFocus);
 #if defined(__ANDROID__)
+            if (ImGui::IsItemActive()) {
+                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y);
+            }
             ObserveImeItem(app, f, "field");
 #endif
             app.shell.renameFocus = false;

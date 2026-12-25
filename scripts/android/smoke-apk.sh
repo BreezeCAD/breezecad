@@ -496,6 +496,12 @@ ime_checks() (
     adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
     shot 17-ime-tree 2
     read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
+    if [ -z "${y:-}" ] && bhas 'Keyboard: numpad on'; then
+        # The first confirmation may accept the default distance in its field.
+        adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
+        shot 17-ime-tree 2
+        read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
+    fi
     if [ -z "${y:-}" ]; then
         echo 'IME smoke rename setup: no visible extrusion row'
         status=2
@@ -516,7 +522,7 @@ ime_checks() (
     blog > "$OUT/breezecad-ime-rename.log"
 
     adb logcat -c || return 2
-    start touchkeys,phone,new,ime-check 25
+    start touchkeys,phone,new,sketch,revolve-profile,ime-check 25
     # Standard phone brow: save follows the logo.
     adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
     ime_visible save-field '' || status=$?

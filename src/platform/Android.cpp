@@ -329,11 +329,12 @@ static fs::path ImportDocument(const std::string& uri, const std::string& name, 
         return ec ? std::uintmax_t{0} : n;
     };
     const std::uintmax_t had = size(local);
-    if (size(incoming) == 0 && had > 0) {
-        if (!recoverEmpty || assembly) {
-            fs::remove(incoming, ec);
-            return {};
-        }
+    const bool empty = size(incoming) == 0;
+    if (empty && (!recoverEmpty || assembly)) {
+        fs::remove(incoming, ec);
+        return {};
+    }
+    if (empty && had > 0) {
         // The document is empty, its copy here is not: the copy is the work
         // (a save of an older version that never got there). Kept, and given
         // back to the document so the folder has it too.
@@ -413,15 +414,17 @@ fs::path Settle(const fs::path& local) {
     return settled;
 }
 
-void FetchAgain(const fs::path& local) {
+bool FetchAgain(const fs::path& local) {
     const std::string tree = ProjectsFolder();
-    if (tree.empty() || local.parent_path() != ProjectsMirror(tree)) return;
+    if (tree.empty() || local.parent_path() != ProjectsMirror(tree)) return true;
     const std::string name = local.filename().string();
-    for (const FolderEntry& e : ListProjects())
-        if (e.name == name) {
-            ImportDocument(e.uri, e.name, false);
-            return;
-        }
+    std::string uri;
+    for (const FolderEntry& entry : ListProjects()) {
+        if (entry.name != name) continue;
+        if (!uri.empty()) return false;
+        uri = entry.uri;
+    }
+    return !uri.empty() && InProjectsTree(uri, tree) && ImportDocument(uri, name, false) == local;
 }
 
 void Link(const fs::path& local, const std::string& uri) {

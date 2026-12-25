@@ -146,7 +146,7 @@ std::string BesideProblem(const fs::path& document) {
            "(меню → «Папка проектов…») и сохраните сборку в неё";
 }
 
-void RefreshDocument(const fs::path& file) { mobile::FetchAgain(file); }
+bool RefreshDocument(const fs::path& file) { return mobile::FetchAgain(file); }
 
 bool FileWritten(const fs::path& file) {
     // A file of the app's own (the cache, a share) has no document elsewhere.

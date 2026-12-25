@@ -92,7 +92,10 @@ bool Application::MobileBetweenFrames(double now) {
             mySettings.mobile.projectsFolderName = picked->name;
             myNotes.Success(Trf("Папка проектов: {}", picked->name));
         } else if (picked->kind == droid::PickResult::Kind::Open && !picked->uri.empty()) {
-            if (const auto local = droid::Import(picked->uri, picked->name); !local.empty()) OpenDropped(*myContext, local);
+            if (picked->uri == "breeze-rejected-assembly:")
+                myNotes.Error(Tr("Сборку можно открыть только из выбранной папки проектов"));
+            else if (const auto local = droid::Import(picked->uri, picked->name); !local.empty())
+                OpenDropped(*myContext, local);
         }
         myFramesToDraw = std::max(myFramesToDraw, 3);
     }
@@ -239,7 +242,10 @@ void Application::TestSaveBack() {
     const bool refused = s->IsModified();
     log::Info("Saveback: an unwritable document left the work unsaved {}", refused);
 
-    const bool ok = saved && written > 0 && opens && kept && healed && refused;
+    const bool assemblyRefused = droid::Import(uri, "saveback.bza").empty() && bytes(remote) == written;
+    log::Info("Saveback: assembly outside the projects folder refused {}", assemblyRefused);
+
+    const bool ok = saved && written > 0 && opens && kept && healed && refused && assemblyRefused;
     if (ok) log::Info("Saveback: ok");
     else log::Error("Saveback: FAILED");
     s->path = local;

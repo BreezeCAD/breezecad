@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -294,7 +295,14 @@ std::vector<FolderEntry> ListProjects() {
     return out;
 }
 
-fs::path Import(const std::string& uri, const std::string& name) {
+static fs::path ImportDocument(const std::string& uri, const std::string& name, bool recoverEmpty) {
+    std::string extension = fs::u8path(name).extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool assembly = extension == ".bza";
+    if (assembly && !InProjectsTree(uri, ProjectsFolder())) {
+        log::Warn("Android: assembly must be opened from the selected projects folder");
+        return {};
+    }
     const fs::path local = LocalFor(uri, name.empty() ? std::string("document.bzc") : name);
     // Into a file beside the copy first: the copy may be the only good one.
     // Up to 0.2.3.1 a save never reached the projects folder (it kept an
@@ -322,6 +330,10 @@ fs::path Import(const std::string& uri, const std::string& name) {
     };
     const std::uintmax_t had = size(local);
     if (size(incoming) == 0 && had > 0) {
+        if (!recoverEmpty || assembly) {
+            fs::remove(incoming, ec);
+            return {};
+        }
         // The document is empty, its copy here is not: the copy is the work
         // (a save of an older version that never got there). Kept, and given
         // back to the document so the folder has it too.
@@ -341,6 +353,10 @@ fs::path Import(const std::string& uri, const std::string& name) {
     Links()[local.string()] = uri;
     SaveLinks();
     return local;
+}
+
+fs::path Import(const std::string& uri, const std::string& name) {
+    return ImportDocument(uri, name, true);
 }
 
 fs::path CreateInProjects(const std::string& name) {
@@ -398,11 +414,12 @@ fs::path Settle(const fs::path& local) {
 }
 
 void FetchAgain(const fs::path& local) {
-    if (!InProjects(local)) return;
+    const std::string tree = ProjectsFolder();
+    if (tree.empty() || local.parent_path() != ProjectsMirror(tree)) return;
     const std::string name = local.filename().string();
     for (const FolderEntry& e : ListProjects())
         if (e.name == name) {
-            Import(e.uri, e.name);
+            ImportDocument(e.uri, e.name, false);
             return;
         }
 }

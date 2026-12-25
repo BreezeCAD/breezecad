@@ -437,13 +437,105 @@ else
 fi
 
 
+
+# System keyboard: exercise a real Android IME through the tree menu and Save.
+ime_sample() {
+    local kind=$1 target=$2 row
+    for _ in $(seq 1 25); do
+        row=$(blog | sed -n "s/.*IME smoke: $kind //p" | tail -1)
+        if awk -v k="$kind" -v id="$target" '
+            k=="field" {ok=($1==id && $2=="true" && $5+0>0)}
+            k=="save-field" {ok=($1=="true" && $4+0>0)}
+            END {exit !ok}
+        ' <<< "$row"; then printf '%s\n' "$row"; return 0; fi
+        sleep 1
+    done
+    echo "IME smoke setup: no active $kind with a positive system IME inset: $row" >&2
+    return 2
+}
+
+ime_visible() {
+    local kind=$1 id=$2 sample
+    sample=$(ime_sample "$kind" "$id") || return 2
+    shot "17-ime-$kind" 0
+    echo "IME smoke $kind: $sample"
+    awk -v k="$kind" -v h=400 '
+        k=="field" {top=$3; bottom=$4; ime=$5}
+        k=="save-field" {top=$2; bottom=$3; ime=$4}
+        END {
+            visible=h-ime;
+            printf "IME smoke %s: field %.1f..%.1f dp; keyboard starts at %.1f dp\n", k, top, bottom, visible;
+            exit !(top>=0 && bottom>top && bottom<=visible+1);
+        }
+    ' <<< "$sample" || { echo "IME smoke $kind FAILED: focused field intersects the visible keyboard"; return 1; }
+    adb shell input text ImeProof || return 2
+    sleep 1
+    sample=$(ime_sample "$kind" "$id") || return 2
+    if [[ "$sample" != *ImeProof* ]]; then
+        echo "IME smoke $kind FAILED: focused field did not retain typed text"
+        return 1
+    fi
+    echo "IME smoke $kind: field stayed visible and received text"
+}
+
+ime_checks() (
+    local override show_ime target ox oy bw bh id x y seen menu status=0
+    override=$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p') || return 2
+    show_ime=$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r') || return 2
+    trap 'adb shell wm size "${override:-reset}" >/dev/null
+        if [ "$show_ime" = null ]; then adb shell settings delete secure show_ime_with_hard_keyboard >/dev/null
+        else adb shell settings put secure show_ime_with_hard_keyboard "$show_ime"; fi' EXIT
+    if [ "${size%x*}" -lt "${size#*x}" ]; then target=400x960; else target=960x400; fi
+    adb shell wm size "$target" || return 2
+    adb shell settings put secure show_ime_with_hard_keyboard 1 || return 2
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile,extrude,ime-check 25
+    read -r ox oy < <(blog | sed -n 's/.*Touch: row1 cancel at [0-9-]*,[0-9-]* ok at \([0-9-]*\),\([0-9-]*\).*/\1 \2/p' | tail -1)
+    read -r bw bh < <(blog | sed -n 's/.*Touch: row2 ctrl at .* size \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+    [ -n "${oy:-}" ] && [ -n "${bh:-}" ] || { echo 'IME smoke rename setup: no operation buttons'; return 2; }
+    adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
+    shot 17-ime-tree 2
+    read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
+    if [ -z "${y:-}" ]; then
+        echo 'IME smoke rename setup: no visible extrusion row'
+        status=2
+    else
+        seen=$(blog | grep -c "IME smoke: rename $id ")
+        adb shell input swipe "$(dp "$x")" "$(dp "$y")" "$(dp "$x")" "$(dp "$y")" 750 || return 2
+        shot 17-ime-menu 2
+        menu=$(blog | grep -c "IME smoke: rename $id ")
+        if [ "$menu" -le "$seen" ]; then
+            echo 'IME smoke rename setup: long press did not open Rename'
+            status=2
+        else
+            read -r x y < <(blog | sed -n "s/.*IME smoke: rename $id //p" | tail -1)
+            adb shell input tap "$(dp "$x")" "$(dp "$y")" || return 2
+            ime_visible field "$id" || status=$?
+        fi
+    fi
+    blog > "$OUT/breezecad-ime-rename.log"
+
+    adb logcat -c || return 2
+    start touchkeys,phone,new,ime-check 25
+    # Standard phone brow: save follows the logo.
+    adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
+    ime_visible save-field '' || status=$?
+    blog > "$OUT/breezecad-ime-save.log"
+    return "$status"
+)
+if [ "$density" -eq 160 ]; then
+    if ! ime_checks; then broken=1; fi
+    check system-ime
+fi
+
+
 start "" 15
 if [ $failed -ne 0 ] || [ -z "$(alive)" ]; then
     echo "the app died:"; grep -E "FATAL|DEBUG|libbreezecad|backtrace|#[0-9]+ pc|AndroidRuntime" "$OUT/errors.log" | head -60
     exit 1
 fi
 if [ $broken -ne 0 ]; then
-    echo "a check failed (steps 13–16 above)"
+    echo "a check failed (steps 13–17 above)"
     exit 1
 fi
 echo "smoke test passed"

@@ -1313,6 +1313,17 @@ void DrawSaveAsk(AppContext& app) {
     ImGui::SetNextWindowSize({w, 0});
     ui::FontScope font(ui.fonts.body);
     if (!ImGui::BeginPopupModal("##save-ask", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const auto& style = ImGui::GetStyle();
+    const float actionHeight = ui.S(40);
+    if (m.keyboardHeight > 0.0f) {
+        const float safeBottom = io.DisplaySize.y - std::max(m.insets.bottom, m.keyboardHeight);
+        const float footerHeight = actionHeight + style.WindowPadding.y + style.ItemSpacing.y;
+        const float bodyHeight = std::max(1.0f, safeBottom - ImGui::GetCursorScreenPos().y - footerHeight);
+        ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f}, {io.DisplaySize.x, bodyHeight});
+    }
+    // Use the same input window when the keyboard opens, so the name field keeps focus.
+    ImGui::BeginChild("##save-body", {0.0f, 0.0f},
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize);
     const char* ext = session->drawing ? ".bzd" : session->assembly ? ".bza" : ".bzc";
     ImGui::PushFont(ui.fonts.strong);
     ImGui::TextUnformatted(session->drawing ? Tr("Сохранить чертёж") : session->assembly ? Tr("Сохранить сборку") : Tr("Сохранить деталь"));
@@ -1322,7 +1333,7 @@ void DrawSaveAsk(AppContext& app) {
     // No characters a file name cannot have.
     std::erase_if(a.name, [](char ch) { return std::strchr("/\\:*?\"<>|", ch) != nullptr; });
     const float extW = ImGui::CalcTextSize(ext).x + ui.S(10);
-    ImGui::SetNextItemWidth(w - ui.S(24) - extW);
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - extW));
     if (a.focus) {
         ImGui::SetKeyboardFocusHere();
         a.focus = false;
@@ -1361,7 +1372,7 @@ void DrawSaveAsk(AppContext& app) {
     // The folder's row: a tap opens the system's folder picker.
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float rh = ui.S(40), rw = w - ui.S(24);
+        const float rh = ui.S(40), rw = ImGui::GetContentRegionAvail().x;
         const bool tapped = ImGui::InvisibleButton("##save-folder", {rw, rh});
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(p, {p.x + rw, p.y + rh}, ui::ToU32(ImGui::IsItemActive() ? c.pressed : c.field), ui.S(10));
@@ -1383,15 +1394,26 @@ void DrawSaveAsk(AppContext& app) {
         ImGui::TextWrapped("%s", Trf("«{}» уже есть в папке — сохранение заменит его", file).c_str());
         ImGui::PopStyleColor();
     }
-    ImGui::Spacing();
-    const float bw = (w - ui.S(24) - ui.S(8)) / 2;
-    bool cancel = ui::SecondaryButton(ui, "##save-cancel", Tr("Отмена"), nullptr, {bw, ui.S(40)});
+#if defined(__ANDROID__)
+    const float bodyScroll = imeCheck ? ImGui::GetScrollMaxY() : 0.0f;
+#endif
+    ImGui::EndChild();
+    const float bw = (ImGui::GetContentRegionAvail().x - ui.S(8)) / 2;
+    bool cancel = ui::SecondaryButton(ui, "##save-cancel", Tr("Отмена"), nullptr, {bw, actionHeight});
     ImGui::SameLine(0, ui.S(8));
     const bool canSave = haveFolder && !a.name.empty();
     ImGui::BeginDisabled(!canSave);
-    const bool save = ui::PrimaryButton(ui, "##save-ok", exists ? Tr("Заменить") : Tr("Сохранить"), nullptr, {bw, ui.S(40)}) ||
+    const bool save = ui::PrimaryButton(ui, "##save-ok", exists ? Tr("Заменить") : Tr("Сохранить"), nullptr, {bw, actionHeight}) ||
                       (entered && canSave);
     ImGui::EndDisabled();
+#if defined(__ANDROID__)
+    if (imeCheck) {
+        const auto* draw = ImGui::GetWindowDrawList();
+        log::Info("IME smoke: save-footer {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}",
+                  m.keyboardHeight, ImGui::GetIO().DisplaySize.y, ImGui::GetItemRectMin().y,
+                  ImGui::GetItemRectMax().y, draw->GetClipRectMin().y, bodyScroll);
+    }
+#endif
     if (save) {
 #if defined(BZ_MOBILE)
         const std::filesystem::path local = platform::mobile::CreateInProjects(file);

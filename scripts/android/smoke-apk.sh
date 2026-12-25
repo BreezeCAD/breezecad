@@ -572,6 +572,35 @@ ime_checks() (
         status=1
     fi
     blog > "$OUT/breezecad-ime-save.log"
+
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile,ime-check 25
+    adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
+    ime_sample save-field '' >/dev/null || return 2
+    if ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo 'IME smoke Save setup: Android did not report a shown keyboard before Cancel'
+        return 2
+    fi
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    local cancel_y
+    cancel_y=$(awk '$1>0 && $4>$3 {print int(($3+$4)/2)}' <<< "$footer")
+    [ -n "$cancel_y" ] || return 2
+    adb shell input tap "$(dp 380)" "$(dp "$cancel_y")" || return 2
+    local dismissed=0
+    for _ in $(seq 1 10); do
+        if bhas 'IME smoke: save-closed' && adb shell dumpsys input_method | grep -F 'mInputShown=false' >/dev/null; then
+            dismissed=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$dismissed" -eq 0 ]; then
+        echo 'IME smoke Save FAILED: Cancel did not close the modal and dismiss the system keyboard'
+        status=1
+    else
+        echo 'IME smoke Save: Cancel closed the modal and dismissed the system keyboard'
+    fi
+    blog > "$OUT/breezecad-ime-save-dismiss.log"
     return "$status"
 )
 if [ "$density" -eq 160 ]; then

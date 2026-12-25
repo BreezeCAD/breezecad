@@ -1432,6 +1432,11 @@ void DrawSaveAsk(AppContext& app) {
     if (cancel) {
         a.open = false;
         ImGui::CloseCurrentPopup();
+#if defined(__ANDROID__)
+        // This dialog owns the system IME. Dismiss it on the same frame as the modal.
+        if (m.keyboardHeight > 0.0f) platform::mobile::ShowKeyboard(false);
+        if (imeCheck) log::Info("IME smoke: save-closed");
+#endif
     }
     ImGui::EndPopup();
 }

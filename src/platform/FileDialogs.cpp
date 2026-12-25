@@ -72,6 +72,6 @@ bool PartsInSubfolders() { return true; }
 
 std::string BesideProblem(const std::filesystem::path&) { return {}; }
 
-void RefreshDocument(const std::filesystem::path&) {}
+bool RefreshDocument(const std::filesystem::path&) { return true; }
 
 } // namespace bz::platform

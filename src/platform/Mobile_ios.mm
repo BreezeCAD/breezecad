@@ -274,7 +274,7 @@ bool mobile::WriteBack(const fs::path& local) { return InProjects(local); }   //
 
 bool mobile::InProjects(const fs::path& local) { return Under(local, Projects()); }
 fs::path mobile::Settle(const fs::path& local) { return local; }
-void mobile::FetchAgain(const fs::path&) {}
+bool mobile::FetchAgain(const fs::path&) { return true; }
 void mobile::Link(const fs::path&, const std::string&) {}
 bool mobile::IsImported(const fs::path&) { return false; }
 

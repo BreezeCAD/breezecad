@@ -63,7 +63,7 @@ bool PartsInSubfolders();
 std::string BesideProblem(const std::filesystem::path& document);
 
 /// Before reading `file`: on Android a projects-folder document is fetched
-/// again (it may have been changed there: synced from a computer). Nothing on the desktop.
-void RefreshDocument(const std::filesystem::path& file);
+/// again. False if the projects folder could not supply a fresh copy.
+bool RefreshDocument(const std::filesystem::path& file);
 
 } // namespace bz::platform

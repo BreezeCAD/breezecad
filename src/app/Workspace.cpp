@@ -213,8 +213,13 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
     // Its parts as they are now in their folder (Android: fetched again from
     // the projects folder — they may come from a computer).
     if ((*loaded)->assembly)
-        for (const assembly::Component& c : (*loaded)->assembly->assembly.components)
-            platform::RefreshDocument(assembly::ResolvePartPath(file, c.path));
+        for (const assembly::Component& c : (*loaded)->assembly->assembly.components) {
+            const auto part = assembly::ResolvePartPath(file, c.path);
+            if (platform::RefreshDocument(part)) continue;
+            lastOpenError = Trf("Не удалось обновить деталь «{}» из папки проектов", ToUtf8(part.filename()));
+            notes.Error(lastOpenError);
+            return false;
+        }
     sessions.push_back(std::move(*loaded));
     Activate(static_cast<int>(sessions.size()) - 1);
     settings.AddRecent(file);

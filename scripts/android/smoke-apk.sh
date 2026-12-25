@@ -440,16 +440,23 @@ fi
 
 # System keyboard: exercise a real Android IME through the tree menu and Save.
 ime_sample() {
-    local kind=$1 target=$2 row
+    local kind=$1 target=$2 expected=${3:-} row
     for _ in $(seq 1 25); do
         row=$(blog | sed -n "s/.*IME smoke: $kind //p" | tail -1)
         if awk -v k="$kind" -v id="$target" '
             k=="field" {ok=($1==id && $2=="true" && $5+0>0)}
             k=="save-field" {ok=($1=="true" && $4+0>0)}
             END {exit !ok}
-        ' <<< "$row"; then printf '%s\n' "$row"; return 0; fi
+        ' <<< "$row" && [[ "$row" == *"$expected"* ]]; then
+            printf '%s\n' "$row"
+            return 0
+        fi
         sleep 1
     done
+    if [ -n "$expected" ]; then
+        echo "IME smoke $kind FAILED: focused field did not retain typed text; last sample: $row" >&2
+        return 1
+    fi
     echo "IME smoke setup: no active $kind with a positive system IME inset: $row" >&2
     return 2
 }
@@ -468,14 +475,15 @@ ime_visible() {
             exit !(top>=0 && bottom>top && bottom<=visible+1);
         }
     ' <<< "$sample" || { echo "IME smoke $kind FAILED: focused field intersects the visible keyboard"; return 1; }
-    adb shell input text ImeProof || return 2
-    sleep 1
-    sample=$(ime_sample "$kind" "$id") || return 2
-    if [[ "$sample" != *ImeProof* ]]; then
-        echo "IME smoke $kind FAILED: focused field did not retain typed text"
-        return 1
+    local marker=ImeProof
+    if [[ "$sample" == *"$marker"* ]]; then
+        echo "IME smoke $kind setup: marker already present before input"
+        return 2
     fi
-    echo "IME smoke $kind: field stayed visible and received text"
+    adb shell input text "$marker" || return 2
+    # Poll for the text itself: the previous active row can still be the latest log entry.
+    sample=$(ime_sample "$kind" "$id" "$marker") || return $?
+    echo "IME smoke $kind: field stayed visible and received text: $sample"
 }
 
 ime_checks() (

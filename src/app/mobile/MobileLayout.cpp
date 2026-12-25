@@ -1392,6 +1392,14 @@ void DrawSaveAsk(AppContext& app) {
     const bool save = ui::PrimaryButton(ui, "##save-ok", exists ? Tr("Заменить") : Tr("Сохранить"), nullptr, {bw, ui.S(40)}) ||
                       (entered && canSave);
     ImGui::EndDisabled();
+#if defined(__ANDROID__)
+    if (imeCheck) {
+        const auto* draw = ImGui::GetWindowDrawList();
+        log::Info("IME smoke: save-footer {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}",
+                  m.keyboardHeight, ImGui::GetIO().DisplaySize.y, ImGui::GetItemRectMin().y,
+                  ImGui::GetItemRectMax().y, draw->GetClipRectMin().y, ImGui::GetScrollMaxY());
+    }
+#endif
     if (save) {
 #if defined(BZ_MOBILE)
         const std::filesystem::path local = platform::mobile::CreateInProjects(file);

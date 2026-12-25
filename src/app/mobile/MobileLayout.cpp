@@ -1298,6 +1298,13 @@ void DrawSaveAsk(AppContext& app) {
         a.focus = false;
     }
     const bool entered = ImGui::InputText("##save-name", &a.name, ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+#if defined(__ANDROID__)
+    static const bool imeCheck = platform::mobile::TestCommands().find(",ime-check") != std::string::npos;
+    if (imeCheck) {
+        log::Info("IME smoke: save-field {} {:.1f} {:.1f} {:.1f} {}",
+                  ImGui::IsItemActive(), ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y, m.keyboardHeight, a.name);
+    }
+#endif
     ImGui::SameLine();
     ImGui::TextDisabled("%s", ext);
     ImGui::Spacing();

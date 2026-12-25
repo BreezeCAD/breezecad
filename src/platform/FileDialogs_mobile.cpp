@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -83,16 +84,25 @@ std::string MimeOf(const std::string& extension) {
 
 } // namespace
 
-std::string FileDialogProblem() { return {}; }
+namespace {
+std::string openProblem;
+}
+
+std::string FileDialogProblem() { return std::exchange(openProblem, {}); }
 
 std::optional<fs::path> ShowOpenDialog(const std::string&, const std::vector<FileFilter>& filters, const fs::path&) {
     // Images get the gallery's types; anything else any file (a .bzc has no MIME type of its own).
     std::vector<std::string> mimes;
     for (const FileFilter& f : filters)
         if (f.pattern.find("*.png") != std::string::npos) mimes = {"image/*"};
+    openProblem.clear();
     mobile::PickToOpen(mimes);
     const auto picked = Wait(mobile::PickResult::Kind::Open);
     if (!picked || picked->uri.empty()) return std::nullopt;
+    if (picked->uri == "breeze-rejected-assembly:") {
+        openProblem = "Сборку можно открыть только из выбранной папки проектов";
+        return std::nullopt;
+    }
     fs::path local = mobile::Import(picked->uri, picked->name);
     if (local.empty()) return std::nullopt;
     return local;

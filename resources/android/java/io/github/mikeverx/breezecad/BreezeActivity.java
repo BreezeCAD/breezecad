@@ -352,6 +352,11 @@ public class BreezeActivity extends NativeActivity {
         return getSharedPreferences(PREFS, MODE_PRIVATE).getString("projects", "");
     }
 
+    public String projectsFolderName() {
+        String tree = projectsFolder();
+        return tree.isEmpty() ? "" : folderName(Uri.parse(tree));
+    }
+
     public void chooseProjectsFolder() {
         runOnUiThread(() -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);

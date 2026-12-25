@@ -22,6 +22,9 @@ namespace bz::platform::android {
 void          SetApp(android_app* app);
 android_app*  App();
 
+/// Display label of the saved SAF tree, or empty when no tree is selected.
+std::string ProjectsFolderName();
+
 // The calls every mobile system has (folders, screen, keyboard, files,
 // "share", crashes, clipboard) are in platform/Mobile.h; android:: names them
 // too, so the Android code says android::DataDir as before.

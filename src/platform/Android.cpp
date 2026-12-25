@@ -575,6 +575,15 @@ using mobile::Env;
 void SetApp(android_app* app) { mobile::gApp = app; }
 android_app* App() { return mobile::gApp; }
 
+std::string ProjectsFolderName() {
+    return mobile::WithMethod("projectsFolderName", "()Ljava/lang/String;", [](JNIEnv* env, jmethodID method) {
+        auto name = static_cast<jstring>(env->CallObjectMethod(Activity(), method));
+        std::string label = mobile::Text(env, name);
+        if (name) env->DeleteLocalRef(name);
+        return label;
+    });
+}
+
 int UnicodeChar(int deviceId, int keyCode, int metaState) {
     JNIEnv* env = Env();
     if (!env || !Activity()) return 0;

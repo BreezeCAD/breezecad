@@ -111,6 +111,7 @@ bool CheckMembers(const std::string& bytes, const doc::BzcArchive& archive) {
             std::string raw(static_cast<std::size_t>(stat.m_uncomp_size), '\0');
             Require(mz_zip_reader_extract_to_mem(&zip, i, raw.data(), raw.size(), 0) != 0, Tr("Ошибка manifest.json"));
             const auto manifest = Parse(raw);
+            Require(manifest.contains("documentType"), Tr("В manifest.json отсутствует тип документа"));
             for (const auto& [key, value] : manifest.items()) {
                 const bool valid = (key == "format" && value == "bzc") ||
                     (key == "formatVersion" && value.is_number_integer() && value == doc::kBzcFormatVersion) ||
@@ -439,7 +440,8 @@ void Interrupt(int) { interrupted = 1; }
 
 } // namespace
 
-Json Run(const fs::path& project, const std::optional<fs::path>& destination, const std::function<bool()>& cancelled) {
+Json Run(const fs::path& project, const std::optional<fs::path>& destination, const std::function<bool()>& cancelled,
+         const Json* reviewedFiles) {
     Json report{{"ok", false}, {"published", false}, {"changes", 0}, {"files", Json::array()},
                 {"operations", Json::array()}, {"warnings", Json::array()}};
     fs::path leftover;
@@ -449,6 +451,8 @@ Json Run(const fs::path& project, const std::optional<fs::path>& destination, co
         const auto source = fs::canonical(project);
         plan.main = Read(source, source.filename(), doc::kAssemblyType);
         Inspect(plan, report);
+        Require(!reviewedFiles || report.at("files") == *reviewedFiles,
+                Tr("После анализа исходные файлы изменились. Повторите анализ."));
         Require(!cancelled || !cancelled(), Tr("Миграция прервана"));
         if (destination && plan.changed) {
             Copy(plan, *destination, cancelled, leftover);

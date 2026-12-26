@@ -47,6 +47,13 @@ def rejections(shaft, pair):
     rewrite(shaft, manifest, "manifest.json")
     failure = invoke("--project-migrate", pair, output, ok=False)
     check("manifest.json" in failure["error"] and not output.exists(), "unsupported units")
+    with ZipFile(shaft) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    manifest["internalUnits"]["length"] = "mm"
+    del manifest["documentType"]
+    rewrite(shaft, manifest, "manifest.json")
+    check("тип документа" in invoke("--project-analyze", pair, ok=False)["error"],
+          "inferred missing document type")
     shaft.write_bytes(saved)
     for src, edit in (
         (pair, lambda d: d["components"][0].update(path="missing.bzc")),

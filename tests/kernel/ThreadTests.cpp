@@ -3,6 +3,11 @@
 #include "document/StandardParts.h"
 #include "document/ThreadFeature.h"
 #include "kernel/Model.h"
+#include "kernel/ThreadMigration.h"
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
 #include "kernel/occt/ModelImpl.h"
 
 #include <BRepGProp.hxx>
@@ -35,6 +40,17 @@ doc::ThreadFeature& AddThread(doc::Document& d, double radius, const std::string
 }
 
 } // namespace
+
+TEST_CASE("migration refuses two coaxial thread faces of equal radius") {
+    BRep_Builder builder;
+    TopoDS_Compound stock;
+    builder.MakeCompound(stock);
+    const doc::CylinderTouch ref{{0, 0, 0}, {0, 0, 1}, 4, {1, 0, 0}};
+    builder.Add(stock, BRepPrimAPI_MakeCylinder(4, 5).Shape());
+    REQUIRE(kernel::UniqueThreadCylinder(stock, ref));
+    builder.Add(stock, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 6), gp_Dir(0, 0, 1)), 4, 5).Shape());
+    CHECK_FALSE(kernel::UniqueThreadCylinder(stock, ref));
+}
 
 TEST_CASE("an external thread cuts a groove along the shaft") {
     doc::Document d;

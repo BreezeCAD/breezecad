@@ -108,6 +108,12 @@ def run(new, migrate=None):
               "reopened nut lost the screw motion")
         check(fid(b, nid, "plane", [-6.5, 0, 3.4 + FEED], [-1, 0, 0]) == flat, "nut flat changed")
         check(not b.run("assembly.clashes")["clashes"], "matched pair clashes after reopening")
+        if migrate:
+            b.run("assembly.move", component=nid, rotate={"axis": Z, "angle": -90}, to=[0, 0, 0])
+            b.settle()
+            check(not b.run("assembly.clashes")["clashes"], "migrated aligned pair clashes")
+            b.run("assembly.move", component=nid, rotate={"axis": Z, "angle": 90}, to=[0, 0, FEED])
+            b.settle()
         before = comps(b)["components"]
         for ext in ("step", "stl", "3mf"):
             path = root / f"pair.{ext}"

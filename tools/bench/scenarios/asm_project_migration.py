@@ -1,8 +1,11 @@
 """Packaged CLI, then the same GUI readback and exports as the #235 control."""
+from copy import deepcopy
 import hashlib
 import json
 import os
+import signal
 import subprocess
+import time
 from zipfile import ZipFile
 
 from _asm import check
@@ -11,7 +14,7 @@ import asm_m8_iso4032 as control
 
 def invoke(*args, ok=True):
     result = subprocess.run([os.environ["BZ_BIN"], *args], capture_output=True,
-                            timeout=90, text=True, env={**os.environ, "BZ_SCREENSHOT": "probe.ppm:10"})
+                            timeout=90, text=True, env=os.environ)
     print("migrator", args, result.returncode, result.stdout, result.stderr[-500:], flush=True)
     check((result.returncode == 0) == ok, "unexpected migration exit status")
     report = json.loads(result.stdout)
@@ -33,8 +36,85 @@ def rewrite(path, document):
             archive.writestr(name, data)
 
 
+def rejections(shaft, pair):
+    root = pair.parent
+    output = root / "failed"
+    for src, edit in (
+        (pair, lambda d: d["components"][0].update(path="missing.bzc")),
+        (pair, lambda d: d["components"][0].update(id=d["components"][1]["id"])),
+        (shaft, lambda d: d["features"][-1].update(profile="future")),
+        (shaft, lambda d: d["features"][-1].update(profile="metric60")),
+        (shaft, lambda d: d["features"][1].update(sketch=99999)),
+        (shaft, lambda d: d["features"][-1]["face"].update(radius=3.99)),
+        (shaft, lambda d: d["features"][-1]["pitch"].update(expression="1.5")),
+    ):
+        saved, data = src.read_bytes(), recipe(src)
+        edit(data)
+        rewrite(src, data)
+        broken = src.read_bytes()
+        invoke("--project-migrate", pair, output, ok=False)
+        check(not output.exists() and src.read_bytes() == broken, "unsafe failure")
+        src.write_bytes(saved)
+
+    output.mkdir()
+    invoke("--project-migrate", pair, output, ok=False)
+    check(output.is_dir() and not list(output.iterdir()), "replaced existing directory")
+    output.rmdir()
+    locked = root / "locked"
+    locked.mkdir(mode=0o500)
+    try:
+        invoke("--project-migrate", pair, locked / "new", ok=False)
+        check(not list(locked.iterdir()), "leaked files on write denial")
+    finally:
+        locked.chmod(0o700)
+        locked.rmdir()
+
+
+def interrupt(pair):
+    root = pair.parent
+    before = set(root.iterdir())
+    with subprocess.Popen([os.environ["BZ_BIN"], "--project-migrate", pair, root / "cancelled"],
+                          stdout=subprocess.PIPE, text=True) as proc:
+        deadline = time.monotonic() + 90
+        while not list(root.glob(".bz-migrate-*")):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                raise AssertionError("did not observe staging")
+            time.sleep(.01)
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=90)
+        check(proc.returncode > 0 and not json.loads(out)["ok"], "cancellation ignored")
+    check(set(root.iterdir()) == before, "cancellation left a partial copy")
+
+
+def shared(pair):
+    project = pair.with_name("shared.bza")
+    data = recipe(pair)
+    instance = deepcopy(data["components"][0])
+    instance.update(id=data["nextId"], name="second shaft")
+    instance["placement"]["origin"] = [50, 0, 0]
+    data["nextId"] += 1
+    data["components"].append(instance)
+    project.write_bytes(pair.read_bytes())
+    rewrite(project, data)
+    output = pair.parent / "shared"
+    check(invoke("--project-migrate", project, output)["changes"] == 2, "duplicate definition")
+    check(recipe(output / project.name) == data and len(list(output.glob("*.bzc"))) == 2,
+          "shared part copied twice or placement lost")
+
+
 def migrate(shaft, nut, pair):
-    originals = [shaft, nut, pair]
+    drawing = pair.with_suffix(".bzd")
+    sheet = {"id": 2, "model": 1, "name": "Спецификация", "size": "A4",
+             "orientation": "portrait", "titleBlock": {"fields": {"name": "M8"}},
+             "kind": "specification", "views": [], "annotations": []}
+    document = {"formatVersion": 1, "nextId": 3, "models": [{"id": 1, "path": pair.name}],
+                "sheets": [sheet]}
+    with ZipFile(drawing, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({"format": "bzc", "formatVersion": 1,
+                                                      "documentType": "drawing"}))
+        archive.writestr("document.json", json.dumps(document))
+    originals = [shaft, nut, pair, drawing]
     reference = [recipe(p) for p in originals]
     for part in (shaft, nut):
         data = recipe(part)
@@ -48,20 +128,27 @@ def migrate(shaft, nut, pair):
     before = hashes()
     root = pair.parent
     output = root / "Новая копия"
+    rejections(shaft, pair)
+    interrupt(pair)
+    shared(pair)
     entries = set(root.iterdir())
     analysis = invoke("--project-analyze", pair)
     check(analysis["changes"] == 2 and hashes() == before and set(root.iterdir()) == entries,
           "analysis changed the source or missed a thread")
+    check({f["sha256"] for f in analysis["files"]} == set(before.values()), "hash mismatch")
+    check(all(abs(part["after_mm3"] - (control.SHAFT if part["external"] else control.NUT)) < .05
+              and abs(part["after_mm3"] - part["before_mm3"]) > .01
+              for part in analysis["operations"]), "expected independent reference volumes")
     report = invoke("--project-migrate", pair, output)
     check(report["changes"] == 2 and hashes() == before, "source changed during migration")
     copied = [output / p.name for p in originals]
     check([recipe(p) for p in copied] == reference, "changed more than the two profiles")
     again = output / "repeat"
-    check(invoke("--project-migrate", copied[-1], again)["changes"] == 0, "rule ran twice")
+    check(invoke("--project-migrate", copied[2], again)["changes"] == 0, "rule ran twice")
     check(hashes() == before and not again.exists(), "unexpected rewrite")
     for p in originals:
-        p.rename(p.with_suffix(".offline"))
-    return copied
+        p.rename(p.with_name(p.name + ".offline"))
+    return copied[:3]
 
 
 def run(new):

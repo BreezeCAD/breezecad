@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 from zipfile import ZipFile
@@ -15,9 +16,9 @@ from _asm import check
 import asm_m8_iso4032 as control
 
 
-def invoke(*args, ok=True):
+def invoke(*args, ok=True, env=None):
     result = subprocess.run([os.environ["BZ_BIN"], *args], capture_output=True,
-                            timeout=90, text=True, env=os.environ)
+                            timeout=90, text=True, env=env)
     print("migrator", args, result.returncode, result.stdout, result.stderr[-500:], flush=True)
     check((result.returncode == 0) == ok, "unexpected migration exit status")
     report = json.loads(result.stdout)
@@ -60,6 +61,10 @@ def rejections(shaft, pair):
     for src, edit in (
         (pair, lambda d: d["components"][0].update(path="missing.bzc")),
         (pair, lambda d: d["components"][0].update(id=d["components"][1]["id"])),
+        # 4e800416 used a different thread recipe, reverted in 1207f407.
+        # Even a nominal metric specimen must not be silently read as a V cut.
+        (shaft, lambda d: d["features"][-1].update(
+            thread={"standard": "metric", "fit": "nominal", "leadChamfer": False})),
         (shaft, lambda d: d["features"][-1].update(profile="future")),
         (shaft, lambda d: d["features"][-1].update(profile="metric60")),
         (shaft, lambda d: d["features"][1].update(sketch=99999)),
@@ -121,6 +126,57 @@ def interrupt(pair):
     check(set(root.iterdir()) == before, "cancellation left a partial copy")
 
 
+def publication(pair, originals, reference, hashes):
+    """Kill only our CLI child, after the files exist but before the rename."""
+    before = hashes()
+    with TemporaryDirectory(prefix="m8-publication-") as folder:
+        root = Path(folder)
+        target = root / "project"
+        env = dict(os.environ, HOME=folder, XDG_CONFIG_HOME=str(root / "config"))
+        args = [os.environ["BZ_BIN"], "--project-migrate", pair, target]
+
+        def wait_for_stage(proc):
+            deadline = time.monotonic() + 90
+            while proc.poll() is None and time.monotonic() < deadline:
+                for stage in root.glob(".bz-migrate-*"):
+                    if all((stage / f.name).is_file() for f in originals):
+                        check(not target.exists(), "published before validation")
+                        return stage
+                time.sleep(.01)
+            proc.kill()
+            raise AssertionError("missed pre-publication window")
+
+        # Another writer claims the still-free final name. An empty directory
+        # distinguishes no-replace publication from a plain POSIX rename.
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True) as proc:
+            stage = wait_for_stage(proc)
+            target.mkdir()
+            identity = target.stat()
+            out, _ = proc.communicate(timeout=90)
+            failure = json.loads(out)
+            check(proc.returncode == 1 and not failure["ok"] and not failure["published"] and
+                  "атомарно" in failure["error"], "publication conflict was not reported")
+            check(os.path.samestat(identity, target.stat()) and not list(target.iterdir()) and
+                  not stage.exists() and hashes() == before, "replaced another writer's directory")
+            target.rmdir()  # Only the empty directory created by this test.
+
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True) as proc:
+            orphan = wait_for_stage(proc)
+            proc.kill()
+            out, _ = proc.communicate(timeout=90)
+            check(proc.returncode == -signal.SIGKILL and not out and not target.exists() and
+                  orphan.is_dir() and hashes() == before, "abrupt exit published or damaged files")
+        leftovers = {p: p.read_bytes() for p in orphan.rglob("*") if p.is_file()}
+        check(all(orphan / f.name in leftovers for f in originals), "unexpected orphan contents")
+        retry = invoke("--project-migrate", pair, target, env=env)
+        check(retry["published"] and [recipe(target / p.name) for p in originals] == reference and
+              hashes() == before, "restart failed to create a fresh verified project")
+        check({p: p.read_bytes() for p in orphan.rglob("*") if p.is_file()} == leftovers,
+              "restart modified another run's staging directory")
+        print("M8 publication: empty target protected, SIGKILL before rename, source SHA and restart passed",
+              flush=True)
+
+
 def shared(pair):
     project = pair.with_name("shared.bza")
     data = recipe(pair)
@@ -145,6 +201,31 @@ def shared(pair):
     instance["path"] = "./" + instance["path"]
     rewrite(project, data)
     check("группировк" in invoke("--project-analyze", project, ok=False)["error"], "merged BOM positions")
+
+
+def install_during_copy(b, target):
+    # The bench sets HOME and XDG_CONFIG_HOME per process. Never install in
+    # the runner's normal user profile or modify the shipped library.
+    check(sys.platform == "linux" and b.home.resolve() == b.work.resolve() / "home",
+          "standard-pack test requires an isolated Linux profile")
+    template = Path(__file__).resolve().parents[3] / "assets" / "library" / "angles.bzlib"
+    pack = json.loads(template.read_text(encoding="utf-8"))
+    pack["id"] = "migration-test"
+    for kind in pack["kinds"]:
+        kind["id"] = "migration." + kind["id"]
+    for standard in pack["standards"]:
+        standard["id"] = "migration." + standard["id"]
+        standard["kind"] = "migration." + standard["kind"]
+    source = b.work / "migration-test.bzlib"
+    source.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
+    installed = b.home / ".config" / "breezecad" / "library" / source.name
+    check(not installed.exists(), "pack directory is not fresh")
+    b.wait_for("migrate-stop")
+    result = b.run("library.add_pack", path=str(source))
+    check(b.find("migrate-stop") and not target.exists(), "pack reload missed the migration")
+    check(result["pack"] == pack["id"] and set(result["standards"]) == {s["id"] for s in pack["standards"]}
+          and installed.read_bytes() == source.read_bytes(), "pack did not load in the isolated profile")
+    print("M8 pack: library.add_pack completed while ISO 4017 copy was running", flush=True)
 
 
 def dialog(new, pair, originals, reference, *, exercise_failures=True):
@@ -188,6 +269,8 @@ def dialog(new, pair, originals, reference, *, exercise_failures=True):
         b.click("migrate-retry")
         b.click("migrate-folder", timeout=60)
     b.click("migrate-create")
+    if pair.suffix == ".bza":
+        install_during_copy(b, target)
     b.click("migrate-open", timeout=90)
     b.settle()
     check([recipe(target / p.name) for p in originals] == reference, "dialog copy diverged")
@@ -248,6 +331,7 @@ def migrate(new, shaft, nut, pair):
     output = root / "Новая копия"
     rejections(shaft, pair)
     interrupt(pair)
+    publication(pair, originals, reference, hashes)
     shared(pair)
     entries = set(root.iterdir())
     analysis = invoke("--project-analyze", pair)

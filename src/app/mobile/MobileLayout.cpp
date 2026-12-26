@@ -1010,6 +1010,10 @@ bool WantsPhoneLayout(const Settings& settings, const platform::Window& window) 
 }
 
 #if defined(__ANDROID__)
+void DismissDialogIme(const AppContext& app) {
+    if (app.shell.mobile.keyboardHeight > 0.0f) platform::mobile::ShowKeyboard(false);
+}
+
 void RevealImeField(AppContext& app, float top, float bottom) {
     const MobileState& m = app.shell.mobile;
     if (!m.phone || m.numpad || m.keyboardHeight <= 0) return;
@@ -1434,7 +1438,7 @@ void DrawSaveAsk(AppContext& app) {
         ImGui::CloseCurrentPopup();
 #if defined(__ANDROID__)
         // This dialog owns the system IME. Dismiss it on the same frame as the modal.
-        if (m.keyboardHeight > 0.0f) platform::mobile::ShowKeyboard(false);
+        DismissDialogIme(app);
         if (imeCheck) log::Info("IME smoke: save-closed");
 #endif
     }

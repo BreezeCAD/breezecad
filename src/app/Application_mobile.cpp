@@ -264,6 +264,9 @@ void Application::RunTestCommands() {
             OpenDocument(*myContext, platform::AssetsDir() / "examples" / "bracket.bzc");
         } else if (c == "new") {
             NewDocument(*myContext);
+        } else if (c == "sheet-ime") {
+            myActions.Run("file.newDrawing");
+            myActions.Run("drawing.sheet");
         } else if (c == "sketch") {
             if (myWorkspace.Active() == nullptr) NewDocument(*myContext);
             if (Session* s = myWorkspace.Active()) {

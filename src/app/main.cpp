@@ -247,7 +247,13 @@ int main(int argc, char** argv) {
         app.ScreenshotAndQuit(spec, frame);
     }
     if (const char* dir = std::getenv("BZ_SHOT_DIR")) app.EnableShotRequests(dir);
-    if (const char* dir = std::getenv("BZ_PROBE_DIR")) bz::app::probe::Enable(dir);   // tools/bench
+#if defined(_WIN32)
+    // Keep the probe directory in Windows' native path encoding.
+    const wchar_t* probeDir = _wgetenv(L"BZ_PROBE_DIR");
+#else
+    const char* probeDir = std::getenv("BZ_PROBE_DIR");
+#endif
+    if (probeDir && *probeDir) bz::app::probe::Enable(probeDir);   // tools/bench
     const int code = app.Run();
     bz::mon::Stop(code);
     bz::app::beta::EndSession(code);

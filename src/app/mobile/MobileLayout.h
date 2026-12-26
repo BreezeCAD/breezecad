@@ -42,6 +42,8 @@ void DrawPhoneRoot(AppContext& app);
 #if defined(__ANDROID__)
 /// Reveal an active field in the phone's system-keyboard-limited scroll area.
 void RevealImeField(AppContext& app, float top, float bottom);
+/// Dismiss the system IME when the modal that owns its input closes.
+void DismissDialogIme(const AppContext& app);
 #endif
 
 /// The error screen after a crash or a hang last time (Android, layer 3).

@@ -72,12 +72,17 @@ def run(new):
         b.run("sketch.add", sketch=sk, items=[{"type": "circle", "center": [0, 0], "diameter": 8}])
         b.run("feature.extrude", sketch=sk, distance=5)
         b.run("feature.thread", axis_point=[0, 0, 0], diameter=8, size=8, pitch="1.25", cosmetic=False)
+        volume_errors = []
         for path, expected in ((shaft, SHAFT), (nut, NUT)):
             if path == nut:
                 b.run("library.make_part", standard="iso4032", size="M8", real_thread=True)
             b.settle()
             v = b.run("part.properties")["volume_mm3"]
-            check(abs(v - expected) < 0.05, f"{path.name}: wrong thread cut {v}")
+            print("part report", path.name, v, "analytic", expected, flush=True)
+            # Keep the existing cutoff, but collect the pose and export
+            # evidence even when the app's volume report disagrees.
+            if abs(v - expected) >= 0.05:
+                volume_errors.append(f"{path.name}: wrong thread cut {v}, expected {expected}")
             b.run("doc.save", path=str(path))
             b.run("doc.close", discard_changes=True)
 
@@ -120,3 +125,4 @@ def run(new):
         box = props["bounds_mm"]
         verify(props["volume_mm3"], box["min"] + box["max"], SHAFT + NUT, BOX, 0.005)
         b.run("doc.close", discard_changes=True)
+        check(not volume_errors, "; ".join(volume_errors))

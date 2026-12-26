@@ -487,7 +487,7 @@ ime_visible() {
 }
 
 ime_checks() (
-    local override show_ime target ox oy bw bh id x y seen menu status=0
+    local override show_ime target ox oy bw bh id x y seen menu action status=0
     override=$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p') || return 2
     show_ime=$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r') || return 2
     trap 'adb shell wm size "${override:-reset}" >/dev/null
@@ -609,8 +609,64 @@ ime_checks() (
         echo 'IME smoke Save: Cancel closed the modal and dismissed the system keyboard'
     fi
     blog > "$OUT/breezecad-ime-save-dismiss.log"
+    for action in cancel ok; do
+        sheet_ime_check "$action" || status=1
+        blog > "$OUT/breezecad-ime-sheet-$action.log"
+    done
     return "$status"
 )
+sheet_ime_check() {
+    local action=$1 marker=SheetImeProof pending footer x from to ok_x cancel_x y tap_x expected
+    adb logcat -c || return 2
+    start touchkeys,phone,sheet-ime 10
+    for _ in $(seq 1 15); do
+        pending=$(blog | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        if [ -n "$pending" ] && adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then break; fi
+        sleep 1
+    done
+    if [ -z "$pending" ] || ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo "IME smoke sheet $action setup FAILED: no system keyboard"
+        return 2
+    fi
+    adb shell input text "$marker" || return 2
+    for _ in $(seq 1 15); do
+        pending=$(blog | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        if [[ "$pending" == *" $marker" ]]; then break; fi
+        sleep 1
+    done
+    if [[ "$pending" != *" $marker" ]]; then
+        echo "IME smoke sheet $action FAILED: title field did not receive the full marker"
+        return 1
+    fi
+    read -r x from to _ <<< "$pending"
+    for _ in $(seq 1 8); do
+        footer=$(blog | sed -n 's/.*IME smoke: sheet-footer //p' | tail -1)
+        if [ -n "$footer" ]; then break; fi
+        adb shell input swipe "$(dp "$x")" "$(dp "$from")" "$(dp "$x")" "$(dp "$to")" 400 || return 2
+        sleep 0.5
+    done
+    if [ -z "$footer" ] || ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo "IME smoke sheet $action FAILED: action row unavailable while keyboard is shown"
+        return 1
+    fi
+    read -r ok_x cancel_x y <<< "$footer"
+    case "$action" in
+        ok) tap_x=$ok_x; expected=$marker ;;
+        cancel) tap_x=$cancel_x; expected=empty ;;
+    esac
+    adb shell input tap "$(dp "$tap_x")" "$(dp "$y")" || return 2
+    for _ in $(seq 1 10); do
+        if bhas "IME smoke: sheet-closed $action $expected" &&
+            adb shell dumpsys input_method | grep -F 'mInputShown=false' >/dev/null; then
+            echo "IME smoke sheet $action: modal closed with expected title and system keyboard dismissed"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "IME smoke sheet $action FAILED: modal, title or system keyboard state did not match"
+    return 1
+}
+
 if [ "$density" -eq 160 ]; then
     if ! ime_checks; then broken=1; fi
     check system-ime

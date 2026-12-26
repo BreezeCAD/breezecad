@@ -1,7 +1,12 @@
 #include "../Fixtures.h"
 #include "document/BzcFile.h"
+#include "document/StandardParts.h"
 #include "document/ThreadFeature.h"
 #include "kernel/Model.h"
+#include "kernel/occt/ModelImpl.h"
+
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include <doctest.h>
 #include <nlohmann/json.hpp>
@@ -94,6 +99,71 @@ TEST_CASE("an unknown thread profile cannot silently change the cut") {
     REQUIRE(fields.at("profile") == "metric60");
     fields["profile"] = "future";
     CHECK_FALSE(thread.LoadFields(fields));
+
+    doc::Document part;
+    auto& t = AddThread(part, 4, "1.25");
+    auto json = nlohmann::json::parse(doc::DocumentToJson(part));
+    json.at("features").at(0)["profile"] = "future";
+    doc::LoadReport report;
+    auto opened = doc::DocumentFromJson(json.dump(), &report);
+    REQUIRE(opened);
+    CHECK_FALSE(report.warnings.empty());
+    CHECK(opened->Find(t.id));
+    CHECK_FALSE(opened->FindAs<doc::ThreadFeature>(t.id));
+    const auto saved = nlohmann::json::parse(doc::DocumentToJson(*opened));
+    CHECK(saved.at("features").at(0).at("profile") == "future");
+}
+
+TEST_CASE("a standard part cache requires an active real thread with the new profile") {
+    const doc::parts::Request request{"iso4032", "M8", 0, true};
+    const std::string designation = doc::parts::Designation(request);
+    auto made = doc::parts::MakePart(request);
+    REQUIRE(made);
+    auto& d = made->doc;
+    auto* thread = dynamic_cast<doc::ThreadFeature*>(d.Features().back().get());
+    REQUIRE(thread);
+    CHECK(doc::parts::MatchesMetricThreadCache(d, designation));
+    auto current = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(current);
+    CHECK(doc::parts::MatchesMetricThreadCache(*current, designation));
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, "different designation"));
+    thread->legacyProfile = true;
+    auto legacy = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(legacy);
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(*legacy, designation));
+    thread->legacyProfile = false;
+    thread->cosmetic = true;
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+    thread->cosmetic = false;
+    thread->suppressed = true;
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+    thread->suppressed = false;
+    d.SetEndMarker(d.FeatureCount() - 1);
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+}
+
+TEST_CASE("the ISO 4032 M8 cut matches the analytic nut volume") {
+    auto nut = doc::parts::MakePart({"iso4032", "M8", 0, true});
+    REQUIRE(nut);
+    kernel::Model model;
+    model.Rebuild(nut->doc);
+    const auto& bodies = model.GetImpl().bodies;
+    REQUIRE(bodies.size() == 1);
+    const auto properties = model.Properties();  // also reported by part.properties
+    REQUIRE(properties);
+    const Vec3 size = properties->bounds.max - properties->bounds.min;
+    // The 13 mm across flats can be right even on a stretched hexagon.
+    CHECK(std::abs(size.x - 26 / std::sqrt(3.0)) < 1e-5);
+    CHECK(std::abs(size.y - 13) < 1e-5);
+    GProp_GProps volume;
+    const double estimatedError = BRepGProp::VolumeProperties(bodies.front().shape, volume, 1e-7, true);
+    // A 13 AF by 6.8 mm hexagon minus the mean bore area integrated over
+    // one pitch, from the 3.325 mm crest radius to the 4.0008 mm root.
+    constexpr double expected = 713.8391748544291;
+    MESSAGE("ISO 4032 M8 nut volume: ordinary=", properties->volume, ", adaptive=", volume.Mass(),
+            ", estimate=", estimatedError, ", analytic=", expected);
+    CHECK(std::abs(properties->volume - expected) < 0.05);
+    CHECK(std::abs(volume.Mass() - expected) < 0.05);
 }
 
 TEST_CASE("an internal thread cuts into the hole wall") {

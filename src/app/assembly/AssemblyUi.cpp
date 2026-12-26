@@ -731,7 +731,23 @@ std::optional<std::filesystem::path> StandardPartFile(AppContext& app, const Ses
     const std::filesystem::path file = folder / PathFromUtf8(SafeFileName(designation) +
                                                             (realThread ? " (metric60).bzc" : ".bzc"));
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
+    const bool cached = realThread ? std::filesystem::exists(std::filesystem::symlink_status(file, ec))
+                                   : std::filesystem::exists(file, ec);
+    if (realThread && ec && ec != std::errc::no_such_file_or_directory) {
+        app.notes.Error(Trf("Не удалось открыть «{}»: {}", ToUtf8(file.filename()), ec.message()));
+        return std::nullopt;
+    }
+    if (realThread && cached) {
+        // Existing files may have been edited or copied here by hand.
+        if (std::filesystem::is_regular_file(file, ec)) {
+            const auto stored = doc::LoadBzc(file);
+            if (stored && doc::parts::MatchesMetricThreadCache(*stored, designation)) return file;
+        }
+        app.notes.Error(Trf("Файл «{}» не соответствует выбранной настоящей резьбе стандартной детали",
+                            ToUtf8(file.filename())));
+        return std::nullopt;
+    }
+    if (!cached) {
         Expected<doc::parts::Made> made = doc::parts::MakePart(request);
         if (!made) {
             app.notes.Error(Tr(made.GetError().message));

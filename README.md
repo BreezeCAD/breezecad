@@ -168,6 +168,12 @@ and step-by-step recipes for adding a sketch tool, a model operation or a
 setting. Then [`CONTRIBUTING.md`](CONTRIBUTING.md) for the rules and the commit
 format. Bugs and ideas: [issues](https://github.com/BreezeCAD/breezecad/issues).
 
+## Project contributors
+
+BreezeCAD was founded and is led by Mikhail Verkholashin with support from contributors and beta testers. Special thanks to the AI development assistants: **Gipi (ChatGPT / Codex, OpenAI)** for implementation, code review, bug fixes, testing and release preparation; **Claude (Anthropic)** for major early development and architectural contributions.
+
+[Project contributors](https://breezecad.ru/en/people.html).
+
 ## License
 
 [Mozilla Public License 2.0](LICENSE). Changes to BreezeCAD files come back to

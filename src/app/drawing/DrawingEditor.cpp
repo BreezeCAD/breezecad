@@ -1816,7 +1816,7 @@ void DrawDrawingDialogs(AppContext& app) {
     ImVec2 verticalInsets{};
 #if defined(__ANDROID__)
     const auto& m = app.shell.mobile;
-    const float imeHeight = m.phone ? m.keyboardHeight : 0.0f;
+    const float imeHeight = m.keyboardHeight;
     const bool imeResized = dlg.justOpened || dlg.imeHeight != imeHeight;
     dlg.imeHeight = imeHeight;
     if (imeHeight > 0.0f) verticalInsets = {m.insets.top, std::max(m.insets.bottom, imeHeight)};
@@ -1895,7 +1895,7 @@ void DrawDrawingDialogs(AppContext& app) {
         if (ImGui::IsItemActive()) {
             app.shell.mobile.fullKeyboard = true;
             if (imeResized || ImGui::IsItemActivated())
-                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y);
+                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y, true);
             if (imeCheck && m.keyboardHeight > 0.0f && std::string_view(f.key) == dw::field::kName) {
                 const ImDrawList* draw = ImGui::GetWindowDrawList();
                 const float centerX = (draw->GetClipRectMin().x + draw->GetClipRectMax().x) / 2.0f;

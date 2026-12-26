@@ -1018,9 +1018,9 @@ void DismissDialogIme(const AppContext& app) {
     if (app.shell.mobile.keyboardHeight > 0.0f) platform::mobile::ShowKeyboard(false);
 }
 
-void RevealImeField(AppContext& app, float top, float bottom) {
+void RevealImeField(AppContext& app, float top, float bottom, bool includeTablet) {
     const MobileState& m = app.shell.mobile;
-    if (!m.phone || m.numpad || m.keyboardHeight <= 0) return;
+    if ((!m.phone && !includeTablet) || m.numpad || m.keyboardHeight <= 0) return;
 
     const ImDrawList* draw = ImGui::GetWindowDrawList();
     const float clipTop = draw->GetClipRectMin().y;

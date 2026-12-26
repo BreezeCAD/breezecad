@@ -111,6 +111,9 @@ def run(new, migrate=None):
         if migrate:
             b.run("assembly.move", component=nid, rotate={"axis": Z, "angle": -90}, to=[0, 0, 0])
             b.settle()
+            zero = comp(b, nid)["placement"]
+            check(math.dist(zero["origin"], [0, 0, 0]) < 1e-7 and math.dist(zero["x_axis"], [1, 0, 0]) < 1e-7,
+                  "nut did not move to zero pose")
             check(not b.run("assembly.clashes")["clashes"], "migrated aligned pair clashes")
             b.run("assembly.move", component=nid, rotate={"axis": Z, "angle": 90}, to=[0, 0, FEED])
             b.settle()

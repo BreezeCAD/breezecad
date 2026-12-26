@@ -155,7 +155,7 @@ if(IOS)
     return()
 endif()
 
-add_executable(breezecad WIN32 main.cpp ${BZ_APP_SOURCES})
+add_executable(breezecad WIN32 main.cpp migration/ProjectMigrator.cpp ${BZ_APP_SOURCES})
 if(WIN32)
     # The icon in the exe (Explorer, a pinned taskbar button). Without the
     # RC language the .rc file was silently left out.

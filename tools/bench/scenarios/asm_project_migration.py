@@ -83,7 +83,7 @@ def interrupt(pair):
             time.sleep(.01)
         proc.send_signal(signal.SIGINT)
         out, _ = proc.communicate(timeout=90)
-        check(proc.returncode > 0 and not json.loads(out)["ok"], "cancellation ignored")
+        check(proc.returncode > 0 and "прервана" in json.loads(out)["error"], "cancellation ignored")
     check(set(root.iterdir()) == before, "cancellation left a partial copy")
 
 
@@ -135,17 +135,29 @@ def migrate(shaft, nut, pair):
     analysis = invoke("--project-analyze", pair)
     check(analysis["changes"] == 2 and hashes() == before and set(root.iterdir()) == entries,
           "analysis changed the source or missed a thread")
-    check({f["sha256"] for f in analysis["files"]} == set(before.values()), "hash mismatch")
+    def verify(report):
+        check(len(report["files"]) == len(before) and
+              {f["path"]: f["sha256"] for f in report["files"]} == {str(p): h for p, h in before.items()},
+              "hash mismatch")
+        expected = {(str(p), recipe(p)["features"][-1]["id"], p == shaft) for p in (shaft, nut)}
+        check(len(report["operations"]) == 2 and
+              {(op["path"], op["feature"], op["external"]) for op in report["operations"]} == expected,
+              "incorrect operation identities")
+    verify(analysis)
+    check(not analysis["published"], "analysis published a copy")
     check(all(abs(part["after_mm3"] - (control.SHAFT if part["external"] else control.NUT)) < .05
               and abs(part["after_mm3"] - part["before_mm3"]) > .01
               for part in analysis["operations"]), "expected independent reference volumes")
     report = invoke("--project-migrate", pair, output)
-    check(report["changes"] == 2 and hashes() == before, "source changed during migration")
+    verify(report)
+    check(report["published"] and report["changes"] == 2 and hashes() == before, "source changed during migration")
     copied = [output / p.name for p in originals]
     check([recipe(p) for p in copied] == reference, "changed more than the two profiles")
+    check((output / recipe(copied[3])["models"][0]["path"]).resolve() == copied[2], "broken BOM link")
+    current = [p.read_bytes() for p in copied]
     again = output / "repeat"
     check(invoke("--project-migrate", copied[2], again)["changes"] == 0, "rule ran twice")
-    check(hashes() == before and not again.exists(), "unexpected rewrite")
+    check(current == [p.read_bytes() for p in copied] and hashes() == before and not again.exists(), "unexpected rewrite")
     for p in originals:
         p.rename(p.with_name(p.name + ".offline"))
     return copied[:3]

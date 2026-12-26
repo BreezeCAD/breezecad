@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <future>
 
 using namespace bz;
 
@@ -76,6 +77,23 @@ TEST_CASE("i18n: a pack replaces the built-in catalog of its language and adds n
 }
 
 TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("i18n: migration diagnostics keep the language selected at dispatch") {
+    Catalogs c;
+    c.Write(c.dir / "en.json", R"({"code":"en","name":"English","strings":{"Готово":"Done","Удалить {}":"Delete {}"}})");
+    REQUIRE(i18n::Use({"en", "English", c.dir / "en.json", true}));
+    std::string label, message;
+    auto task = i18n::WithWorkerLanguage([&] {
+        label = Tr("Готово##test");
+        message = Tr(std::string("Удалить 2"));
+    });
+    REQUIRE(i18n::Use({"ru", "Русский", {}, true}));
+    std::async(std::launch::async, std::move(task)).get();
+    CHECK(label == "Done##test");
+    CHECK(message == "Delete 2");
+    CHECK(i18n::Current() == "ru");
+}
+
 
 TEST_CASE("i18n: a missing reference and a skipped seam both reach the English warning") {
     Catalogs c;

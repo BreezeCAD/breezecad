@@ -5,6 +5,7 @@
 #include "platform/Mobile.h"
 #endif
 #include "app/BetaTesting.h"
+#include "app/migration/MigrationDialog.h"
 #include "kernel/occt/BooleanBudget.h"
 #include "app/Format.h"
 #include "app/Language.h"
@@ -2184,6 +2185,9 @@ void DrawDialogs(AppContext& app) {
     DrawImportDialog(app);
     DrawChangeDialog(app);
     DrawHandoff(app);
+#if !defined(BZ_MOBILE)
+    DrawMigration(app);
+#endif
     DrawModulePanels(app);
     DrawDrawingDialogs(app);
     DrawRestoreNotice(app);

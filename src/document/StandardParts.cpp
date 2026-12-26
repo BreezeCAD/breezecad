@@ -1050,11 +1050,13 @@ std::vector<const StandardInfo*> StandardsOf(PartKind kind) {
 }
 
 const StandardInfo* FindStandard(std::string_view id) {
-    const StandardInfo* found = nullptr;
-    ForEachStandard([&](const StandardInfo& s) {
-        if (!found && s.id == id) found = &s;
-    });
-    return found;
+    // A background migration builds a reference ISO part. A built-in hit
+    // must not enter the UI's mutable pack catalogue, even for enumeration.
+    for (const StandardInfo& s : kStandards)
+        if (s.id == id) return &s;
+    for (const StandardInfo& s : Cat().standards)
+        if (s.id == id) return &s;
+    return nullptr;
 }
 
 std::vector<std::string> Sizes(const StandardInfo& s) {

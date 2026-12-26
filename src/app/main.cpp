@@ -13,6 +13,7 @@
 // the crash or hang window instead of the program (shell/CrashWindow.h).
 
 #include "app/Application.h"
+#include "app/migration/ProjectMigrator.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
 #include "app/shell/CrashWindow.h"
@@ -221,6 +222,8 @@ std::vector<std::filesystem::path> CommandLineFiles(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     const std::vector<std::filesystem::path> args = CommandLineFiles(argc, argv);
+    if (!args.empty() && (args.front() == "--project-analyze" || args.front() == "--project-migrate"))
+        return bz::app::migration::Command(args);
     if (bz::app::IsCrashWindowRequest(args)) return bz::app::RunCrashWindow(args);   // no session, no log of its own
     bz::app::beta::BeginSession();   // the testers' build: monitoring into its session folder
     bz::mon::StartFromEnvironment();

@@ -68,6 +68,7 @@ void MainMenu(AppContext& app) {
     ImGui::Separator();
     MenuAction(app, "file.save");
     MenuAction(app, "file.saveAs");
+    MenuAction(app, "file.migrateProject");
     if (ui::BeginSubmenu(ui, Tr("Экспорт"), "ui-export", app.Doc() != nullptr)) {
         if (app.Doc()->drawing) MenuAction(app, "file.exportPdf");   // a drawing: its sheets; no bodies to export
         else {
@@ -235,6 +236,7 @@ void DrawHeader(AppContext& app, ImVec2 pos, float width) {
     ImGui::SetCursorScreenPos({pos.x + ui.S(10), cy});
     const ImVec2 mp = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##brand", ui.S(46, 30))) ImGui::OpenPopup("##main-menu");
+    if (ui::probeName) ui::probeName("migration", "brand");
     if (ImGui::IsItemHovered()) dl->AddRectFilled(mp, {mp.x + ui.S(46), mp.y + ui.S(30)}, ui::ToU32(c.hover), ui.S(6));
     ui.icons.Draw(dl, "brand-mark", {mp.x + ui.S(6), mp.y + ui.S(4)}, ui.S(22), {1, 1, 1, 1});
     ui.icons.Draw(dl, "ui-chevron-down", {mp.x + ui.S(30), mp.y + ui.S(10)}, ui.S(10), c.textMuted);

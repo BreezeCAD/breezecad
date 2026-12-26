@@ -75,12 +75,26 @@ const std::string* Exact(const Catalog& c, std::string_view text) {
     return it == c.strings.end() ? nullptr : &it->second;
 }
 
+thread_local Catalog* workerCatalog = nullptr;
+
 Catalog& Active() {
     static Catalog catalog;
-    return catalog;
+    return workerCatalog ? *workerCatalog : catalog;
 }
 
 } // namespace
+
+std::function<void()> WithWorkerLanguage(std::function<void()> task) {
+    const auto& c = Active();
+    return [copy = Catalog{c.code, c.strings, c.patterns, {}, {}}, task = std::move(task)]() mutable {
+        struct Restore {
+            Catalog* previous;
+            ~Restore() { workerCatalog = previous; }
+        } restore{workerCatalog};
+        workerCatalog = &copy;
+        task();
+    };
+}
 
 std::string AllTranslatedText() {
     std::string out;

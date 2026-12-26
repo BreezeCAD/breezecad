@@ -21,7 +21,7 @@ struct ThreadMeasure {
     double volume;
 };
 
-/// The reference pair from #235 only. Re-evaluates the recipe from scratch.
+/// The #235 reference pair or the ISO 4017 M8x20 bolt with the same nut. Re-evaluates the recipe from scratch.
 Expected<ThreadMeasure> MeasureM8(std::string_view document);
 
 /// Check every placed pair, including a failed Common (not a zero volume).

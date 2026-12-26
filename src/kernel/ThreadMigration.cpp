@@ -5,6 +5,7 @@
 #include "document/ExtrudeFeature.h"
 #include "document/Origin.h"
 #include "document/SketchFeature.h"
+#include "document/StandardParts.h"
 #include "kernel/occt/ModelImpl.h"
 
 #include <BRepAdaptor_Surface.hxx>
@@ -85,6 +86,27 @@ doc::CylinderTouch Reference(const doc::Document& part, const sketch::Sketch& sk
     return ref;
 }
 
+// Only the built-in five-operation ISO 4017 M8x20 recipe qualifies. Do not
+// select by name, by feature count alone, or by the presence of a hexagon.
+// MakePart constructs a fresh document in memory without touching the cache.
+Status CheckBolt(const nlohmann::json& source, bool legacy) {
+    auto made = doc::parts::MakePart({"iso4017", "M8", 20, true});
+    if (!made) return made.GetError();
+    Model reference;
+    reference.Rebuild(made->doc);
+    for (const auto& feature : made->doc.Features())
+        if (feature->status.state != doc::FeatureState::Ok)
+            return Error{Tr("Не удалось перестроить эталонный болт ISO 4017")};
+    auto recipe = nlohmann::json::parse(doc::DocumentToJson(made->doc));
+    if (legacy) recipe.at("features").back().erase("profile");
+    for (const char* key : {"units", "variables", "features", "nextId"})
+        if (source.at(key) != recipe.at(key)) {
+            const auto delta = nlohmann::json::diff(recipe.at(key), source.at(key));
+            return Error{Trf("Отличие от эталона ISO 4017 M8×20 — {}{}", key, delta.front().at("path").get<std::string>())};
+        }
+    return Status::Ok();
+}
+
 } // namespace
 
 Expected<ThreadMeasure> MeasureM8(std::string_view document) {
@@ -92,30 +114,36 @@ Expected<ThreadMeasure> MeasureM8(std::string_view document) {
     auto part = doc::DocumentFromJson(document, &report);
     if (!part) return part.GetError();
     if (!report.warnings.empty()) return Error{report.warnings.front()};
-    if (part->FeatureCount() != 3 || part->EndMarker() != 3)
-        return Error{Tr("Ожидались эскиз, выдавливание и резьба без отката")};
+    const bool bolt = part->FeatureCount() == 5;
+    if ((!bolt && part->FeatureCount() != 3) || part->EndMarker() != part->FeatureCount())
+        return Error{Tr("Ожидался полный рецепт пары M8 без отката")};
     const auto& features = part->Features();
-    const auto* sketch = dynamic_cast<const doc::SketchFeature*>(features[0].get());
-    const auto* extrude = dynamic_cast<const doc::ExtrudeFeature*>(features[1].get());
-    const auto* thread = dynamic_cast<const doc::ThreadFeature*>(features[2].get());
-    if (!sketch || !extrude || !thread || !thread->face || extrude->sketch != sketch->id ||
-        !sketch->projections.empty() || !sketch->contextProjections.empty() ||
-        sketch->placement.onFace || sketch->placement.support != doc::origin::kPlaneXY ||
-        extrude->extent != doc::ExtentType::Distance || extrude->reversed ||
-        thread->cosmetic || !thread->fullLength || thread->fromOtherEnd || thread->leftHanded || thread->size != 8 ||
-        (thread->face->axisDir - Vec3{0, 0, 1}).Length() > 1e-7)
-        return Error{Tr("Не подтверждён рецепт правой резьбы M8 на всю длину или нарушена ссылка на эскиз")};
+    const auto* thread = dynamic_cast<const doc::ThreadFeature*>(features.back().get());
+    if (!thread || !thread->face || thread->cosmetic || !thread->fullLength || thread->fromOtherEnd ||
+        thread->leftHanded || thread->size != 8 || (thread->face->axisDir - Vec3{0, 0, 1}).Length() > 1e-7)
+        return Error{Tr("Не подтверждён рецепт правой резьбы M8 на всю длину")};
     if (!part->look.faces.empty()) return Error{Tr("Не подтверждена привязка оформления грани детали")};
-    if (!ValidSketchIds(*part, sketch->sketch)) return Error{Tr("Повреждены идентификаторы или связи эскиза M8")};
-    // Reject malformed fields that a normal open can discard or default.
-    if (nlohmann::json::parse(doc::DocumentToJson(*part)) != nlohmann::json::parse(document))
+    const auto source = nlohmann::json::parse(document);
+    if (nlohmann::json::parse(doc::DocumentToJson(*part)) != source)
         return Error{Tr("Деталь не проходит обратную сериализацию без потерь")};
+    const auto* sketch = dynamic_cast<const doc::SketchFeature*>(features[0].get());
+    if (bolt) {
+        if (auto match = CheckBolt(source, thread->legacyProfile); !match) return match.GetError();
+    } else {
+        const auto* extrude = dynamic_cast<const doc::ExtrudeFeature*>(features[1].get());
+        if (!sketch || !extrude || extrude->sketch != sketch->id ||
+            !sketch->projections.empty() || !sketch->contextProjections.empty() ||
+            sketch->placement.onFace || sketch->placement.support != doc::origin::kPlaneXY ||
+            extrude->extent != doc::ExtentType::Distance || extrude->reversed)
+            return Error{Tr("Не подтверждены эскиз и выдавливание пары M8")};
+        if (!ValidSketchIds(*part, sketch->sketch)) return Error{Tr("Повреждены идентификаторы или связи эскиза M8")};
+    }
 
     Model model;
-    model.RebuildUpTo(*part, 1, Model::Stopped::ShowAtStop);
+    model.RebuildUpTo(*part, part->FeatureCount() - 2, Model::Stopped::ShowAtStop);
     const auto& bodies = model.GetImpl().bodies;
     if (bodies.size() != 1 || bodies.front().mesh) return Error{Tr("Ожидалось одно тело перед резьбой")};
-    const auto ref = Reference(*part, sketch->sketch, *thread);
+    const auto ref = bolt ? *thread->face : Reference(*part, sketch->sketch, *thread);
     if (auto match = UniqueThreadCylinder(bodies.front().shape, ref); !match) return match.GetError();
     model.Rebuild(*part);
     for (const auto& f : features)
@@ -126,18 +154,23 @@ Expected<ThreadMeasure> MeasureM8(std::string_view document) {
 
     const bool external = thread->site->external;
     const auto props = model.Properties();
-    const Vec3 expectedMin = external ? Vec3{-4, -4, 0} : Vec3{-13 / std::sqrt(3.), -6.5, 0};
-    const Vec3 expectedMax = external ? Vec3{4, 4, 5} : Vec3{13 / std::sqrt(3.), 6.5, 6.8};
+    if (bolt && !external) return Error{Tr("У болта должна быть наружная резьба")};
+    const double radius = 13 / std::sqrt(3.);
+    const Vec3 expectedMin = bolt ? Vec3{-radius, -6.5, -20} : external ? Vec3{-4, -4, 0} : Vec3{-radius, -6.5, 0};
+    const Vec3 expectedMax = bolt ? Vec3{radius, 6.5, 5.3} : external ? Vec3{4, 4, 5} : Vec3{radius, 6.5, 6.8};
+    const double length = bolt ? 20 - 1.25 : expectedMax.z;
     if (bodies.size() != 1 || !props || !BRepCheck_Analyzer(bodies.front().shape).IsValid() ||
-        std::abs(thread->site->length - expectedMax.z) > 1e-6 ||
+        std::abs(thread->site->length - length) > 1e-6 ||
         (props->bounds.min - expectedMin).Length() > 1e-4 || (props->bounds.max - expectedMax).Length() > 1e-4)
         return Error{Tr("Неверное тело или габариты контрольной пары M8")};
 
     GProp_GProps volume;
     BRepGProp::VolumeProperties(bodies.front().shape, volume, 1e-7, true);
-    // Independent integrals of the profiles used by asm_m8_iso4032.
+    // Independent profile integrals. For ISO 4017 include the hexagonal
+    // head and tip frustum, and subtract only the closed-ended sweep.
+    const double target = bolt ? 1600.675455 : external ? 204.860899 : 713.839175;
     if (!std::isfinite(volume.Mass()) || volume.Mass() <= 0 ||
-        (!thread->legacyProfile && std::abs(volume.Mass() - (external ? 204.860899 : 713.839175)) >= 0.05))
+        (!thread->legacyProfile && std::abs(volume.Mass() - target) >= 0.05))
         return Error{Trf("Объём {} мм³ не прошёл проверку профиля M8", volume.Mass())};
     return ThreadMeasure{thread->id, external, thread->legacyProfile, thread->site->length, volume.Mass()};
 }

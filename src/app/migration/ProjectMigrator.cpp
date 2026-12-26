@@ -147,7 +147,7 @@ struct Rule {
     Expected<kernel::ThreadMeasure> (*measure)(std::string_view);
 };
 
-constexpr std::array rules{Rule{"thread.m8.metric60", 1, doc::ThreadFeature::kType, "profile", "metric60", kernel::MeasureM8}};
+constexpr std::array rules{Rule{"thread.m8.metric60", 2, doc::ThreadFeature::kType, "profile", "metric60", kernel::MeasureM8}};
 
 std::map<fs::path, std::string> DrawingIndex(const fs::path& root, const fs::path& skip = {}) {
     std::map<fs::path, std::string> result;

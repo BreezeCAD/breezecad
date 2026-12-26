@@ -347,9 +347,16 @@ def headed(new, root):
         rewrite(f, data)
     hashes = [hashlib.sha256(f.read_bytes()).digest() for f in original]
     dest = root / "converted"
+    saved = bolt.read_bytes()
+    altered = recipe(bolt)
+    next(v for v in altered["variables"] if v["name"] == "L")["expression"] = "21"
+    rewrite(bolt, altered)
+    check("ISO 4017" in invoke("--project-migrate", pair, dest, ok=False)["error"] and not dest.exists(),
+          "unverified bolt recipe accepted")
+    bolt.write_bytes(saved)
     plan = invoke("--project-analyze", pair)
     op = next(o for o in plan["operations"] if o["external"])
-    check(abs(op["length_mm"] - cylinder) < 1e-6 and abs(op["after_mm3"] - expected) < .05,
+    check(op["version"] == 2 and abs(op["length_mm"] - cylinder) < 1e-6 and abs(op["after_mm3"] - expected) < .05,
           "bolt length or volume changed")
     result = invoke("--project-migrate", pair, dest)
     check(result["published"] and result["changes"] == 2, "bolt not migrated")

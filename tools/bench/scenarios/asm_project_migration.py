@@ -442,9 +442,34 @@ def headed(new, root):
         data = recipe(f)
         check(data["features"][-1].pop("profile") == "metric60", "wrong source profile")
         rewrite(f, data)
-    hashes = [hashlib.sha256(f.read_bytes()).digest() for f in original]
     dest = root / "converted"
+    # The first cached X is the 0.2.6.1 full-precision control value.
+    # Only the marker may change in the output, even at sub-picometre scale.
+    x = 7.505553499465673
+    reference[0]["features"][2]["points"][1]["pos"][0] = x
+    control_bolt = recipe(bolt)
+    control_bolt["features"][2]["points"][1]["pos"][0] = x
+    rewrite(bolt, control_bolt)
     saved = bolt.read_bytes()
+
+    for path, value in (("constraints/0/parameter/expression", "(s) / 1.73"),
+                        ("points/1/pos/0", x + .001)):
+        altered = deepcopy(control_bolt)
+        head_sketch = altered["features"][2]
+        if path.startswith("constraints"):
+            head_sketch["constraints"][0]["parameter"]["expression"] = value
+        else:
+            head_sketch["points"][1]["pos"][0] = value
+        rewrite(bolt, altered)
+        before = [hashlib.sha256(f.read_bytes()).digest() for f in original]
+        for args in (("--project-analyze", pair), ("--project-migrate", pair, dest)):
+            refusal = invoke(*args, ok=False)
+            check(not refusal["published"] and "features/2/" + path in refusal["error"] and
+                  not dest.exists() and not list(root.glob(".bz-migrate-*")) and
+                  [hashlib.sha256(f.read_bytes()).digest() for f in original] == before,
+                  "wrong refusal, incomplete cleanup or changed source")
+    bolt.write_bytes(saved)
+    hashes = [hashlib.sha256(f.read_bytes()).digest() for f in original]
     altered = recipe(bolt)
     next(v for v in altered["variables"] if v["name"] == "L")["expression"] = "21"
     rewrite(bolt, altered)
@@ -454,6 +479,8 @@ def headed(new, root):
     check([f.read_bytes() for f in original] == changed, "rejected bolt migration modified sources")
     bolt.write_bytes(saved)
     plan = invoke("--project-analyze", pair)
+    check(not plan["published"] and not dest.exists() and
+          [hashlib.sha256(f.read_bytes()).digest() for f in original] == hashes, "analysis wrote to disk")
     op = next(o for o in plan["operations"] if o["external"])
     check(op["version"] == 2 and abs(op["length_mm"] - cylinder) < 1e-6 and abs(op["after_mm3"] - expected) < .05,
           "bolt length or volume changed")
@@ -461,6 +488,9 @@ def headed(new, root):
     check(result["published"] and result["changes"] == 2, "bolt not migrated")
     copied = [dest / f.name for f in original]
     check([recipe(f) for f in copied] == reference, "headed pair lost history or placement")
+    check(not list(root.glob(".bz-migrate-*")) and
+          [hashlib.sha256(f.read_bytes()).digest() for f in original] == hashes, "publication damaged source")
+    print("ISO 4017 X roundoff preserved, rounded expression and shifted point refused, SHA verified", flush=True)
     dialog(new, pair, original, reference, exercise_failures=False)
     check([hashlib.sha256(f.read_bytes()).digest() for f in original] == hashes, "modified ISO files")
     for f in original:

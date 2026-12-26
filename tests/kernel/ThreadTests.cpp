@@ -52,6 +52,44 @@ TEST_CASE("migration refuses two coaxial thread faces of equal radius") {
     CHECK_FALSE(kernel::UniqueThreadCylinder(stock, ref));
 }
 
+TEST_CASE("ISO 4017 migration accepts only roundoff of the driven hexagon X coordinates") {
+    auto made = doc::parts::MakePart({"iso4017", "M8", 20, true});
+    REQUIRE(made);
+    kernel::Model model;
+    model.Rebuild(made->doc);
+    auto recipe = nlohmann::json::parse(doc::DocumentToJson(made->doc));
+    recipe.at("features").back().erase("profile");
+    auto& head = recipe.at("features").at(2);
+    auto& points = head.at("points");
+    REQUIRE(points.size() == 7);
+    const double r = 13 / std::sqrt(3.0);
+    // First X reported by the Windows 0.2.6.1 full-precision control.
+    // The remaining vertices are synthetic, including negative coordinates.
+    const double x = 7.505553499465673;
+    REQUIRE(std::abs(x - r) < 1e-12);
+    const double xs[] = {x, x / 2, -x / 2, -x, -x / 2, x / 2};
+    for (std::size_t i = 1; i <= 6; ++i) points.at(i).at("pos").at(0) = xs[i - 1];
+    const auto accepted = kernel::MeasureM8(recipe.dump());
+    REQUIRE(accepted);
+    CHECK(accepted->legacy);
+    CHECK(accepted->external);
+
+    // Keep the accepted noise present: it must not hide a second difference.
+    const auto refuse = [&](const char* pointer, const nlohmann::json& value) {
+        auto other = recipe;
+        other.at(nlohmann::json::json_pointer(pointer)) = value;
+        CAPTURE(pointer);
+        CHECK_FALSE(kernel::MeasureM8(other.dump()));
+    };
+    refuse("/features/2/points/1/pos/0", r + 3e-12);
+    refuse("/features/2/points/4/pos/0", -r + 0.001);
+    refuse("/features/2/points/2/pos/1", 6.5 + 5e-13);
+    refuse("/features/2/constraints/0/parameter/expression", "(s) / 1.73");
+    refuse("/features/2/constraints/0/parameter/value", r + 5e-13);
+    refuse("/features/2/constraints/0/refs/1", points.at(2).at("id"));
+    refuse("/features/4/face/radius", 4.0 + 5e-13);
+}
+
 TEST_CASE("an external thread cuts a groove along the shaft") {
     doc::Document d;
     auto& sk = AddSketch(d);

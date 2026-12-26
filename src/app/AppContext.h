@@ -40,6 +40,7 @@ enum class LeftTab : unsigned char { Tree, Properties, Variables, Mate };
 enum class RibbonTab : unsigned char { Model, Sketch, View };
 
 struct ChangeDialogState;   // app/assembly/ChangeDialog.cpp
+struct MigrationState;
 struct HandoffState;        // app/handoff/HandoffUi.cpp
 struct ImportState;         // app/Import.cpp
 
@@ -154,6 +155,9 @@ struct ShellState {
     RestoreNotice restoreNotice;
     /// «Продолжить на устройстве»: the computer's window or the device's copy (HandoffUi.h).
     std::shared_ptr<HandoffState> handoff;
+#if !defined(BZ_MOBILE)
+    std::shared_ptr<MigrationState> migration;
+#endif
     /// The question asked before an import (app/Import.h).
     std::shared_ptr<ImportState> import;
 

@@ -2,6 +2,7 @@
 // keyboard shortcuts all run actions from here.
 
 #include "app/viewport/Section.h"
+#include "app/migration/MigrationDialog.h"
 #include "app/Application.h"
 #include "app/BetaTesting.h"
 #include "app/Import.h"
@@ -122,6 +123,11 @@ void RegisterActions(AppContext& app) {
     a.Add({"file.import", N_("Импорт…"), "ui-import", Ctrl(ImGuiKey_I), N_("STEP (.step, .stp) — точная деталь, STL (.stl) — сетка"), {},
            [&app] { StartImport(app); }});
     a.Add({"file.save", N_("Сохранить"), "ui-save", Ctrl(ImGuiKey_S), {}, hasDoc, [&app] { SaveDocument(app, false); }});
+#if !defined(BZ_MOBILE)
+    a.Add({"file.migrateProject", N_("Обновить проект до актуальной версии"), "ui-save", 0,
+           N_("Проверить сохранённую сборку и создать отдельную обновлённую копию"), asmDoc,
+           [&app] { StartMigration(app); }});
+#endif
     a.Add({"file.saveAs", N_("Сохранить как…"), "ui-save", CtrlShift(ImGuiKey_S), {}, hasDoc, [&app] { SaveDocument(app, true); }});
     a.Add({"file.close", N_("Закрыть документ"), "ui-close", Ctrl(ImGuiKey_W), {}, hasDoc,
            [&app] { RequestClose(app, app.workspace.ActiveIndex()); }});

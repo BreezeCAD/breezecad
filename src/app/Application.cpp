@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "app/migration/MigrationDialog.h"
 #include "app/DesktopScale.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
@@ -605,6 +606,9 @@ void Application::ReportRedraws(double now) {
 }
 
 bool Application::WaitsForBackground() const {
+#if !defined(BZ_MOBILE)
+    if (MigrationBusy(myShell)) return true;
+#endif
     // Only the document on screen: another one takes its result when shown.
     const Session* s = myWorkspace.Active();
     if (s && s->RebuildingInBackground()) return true;

@@ -212,7 +212,15 @@ void StartMigration(AppContext& app) {
 void DrawMigration(AppContext& app) {
     if (!app.shell.migration) return;
     auto& d = *app.shell.migration;
-    Collect(app, d);
+    if (app.shell.quitRequested && d.work.valid()) {
+        d.job->cancel = true;
+        Collect(app, d);
+        // A publish may have won the race. Keep the outcome or a cleanup warning visible.
+        if (!d.work.valid() && (d.step == Step::Done || d.report.contains("cleanupPath")))
+            app.shell.quitRequested = false;
+    } else {
+        Collect(app, d);
+    }
     auto& ui = app.ui;
     const auto display = ImGui::GetIO().DisplaySize;
     const auto id = "##project-migration";
@@ -249,7 +257,7 @@ void DrawMigration(AppContext& app) {
                 for (const auto& warning : d.report.at("warnings")) Text(warning.get<std::string>());
         } else if (step == Step::Done) {
             ImGui::TextColored(ui::ToVec4(ui.C().success), "%s", Tr("Копия создана"));
-            Text(Trf("Обновлено операций — {}. Сборка открылась из новой папки. Контрольные суммы исходных файлов совпали ({})",
+            Text(Trf("Обновлено операций — {}. Копия проверена перед публикацией. Контрольные суммы исходных файлов совпали ({})",
                      d.report.at("changes").get<int>(), d.report.at("files").size()));
             Text(ToUtf8(d.target / d.source.filename()));
         } else if (step == Step::Current) {
@@ -271,7 +279,7 @@ void DrawMigration(AppContext& app) {
         if (ui::probeName && enabled) ui::probeName("migration", key + 2);
         return clicked;
     };
-    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool close = app.shell.quitRequested || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (busy) {
         if (button("##migrate-stop", Tr("Отменить"), false, !d.job->cancel) || close) d.job->cancel = true;
         close = false;
@@ -290,7 +298,10 @@ void DrawMigration(AppContext& app) {
         close |= button("##migrate-current", Tr("Закрыть"), true);
     } else {
         if (step == Step::Failed) {
-            if (button("##migrate-retry", Tr("Повторить анализ"), true)) Launch(app, d, false);
+            const auto reason = d.report.is_object() ? d.report.value("reason", "") : std::string{};
+            const auto idRetry = reason == "source_changed" ? "##migrate-retry|migrate-source-changed" :
+                                 reason == "cancelled" ? "##migrate-retry|migrate-cancelled" : "##migrate-retry";
+            if (button(idRetry, Tr("Повторить анализ"), true)) Launch(app, d, false);
         } else if (step == Step::Folder) {
             if (button("##migrate-create", Tr("Создать копию"), true, canCopy)) Launch(app, d, true);
             ImGui::SameLine();

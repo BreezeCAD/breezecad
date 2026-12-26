@@ -370,9 +370,11 @@ void Write(const File& file, const fs::path& folder) {
             Trf("Не совпали данные после записи {}", ToUtf8(path)));
 }
 
+struct Cancelled {};
+
 void Copy(const Plan& plan, const fs::path& destination, const std::function<bool()>& cancelled,
           fs::path& leftover) {
-    const auto check = [&] { Require(!cancelled || !cancelled(), Tr("Миграция прервана")); };
+    const auto check = [&] { if (cancelled && cancelled()) throw Cancelled{}; };
     check();
     Require(!destination.filename().empty() && destination.filename() != "." && destination.filename() != "..",
             Tr("Укажите имя новой папки"));
@@ -451,14 +453,19 @@ Json Run(const fs::path& project, const std::optional<fs::path>& destination, co
         const auto source = fs::canonical(project);
         plan.main = Read(source, source.filename(), doc::kAssemblyType);
         Inspect(plan, report);
-        Require(!reviewedFiles || report.at("files") == *reviewedFiles,
-                Tr("После анализа исходные файлы изменились. Повторите анализ."));
-        Require(!cancelled || !cancelled(), Tr("Миграция прервана"));
+        if (cancelled && cancelled()) throw Cancelled{};
+        if (reviewedFiles && report.at("files") != *reviewedFiles) {
+            report["reason"] = "source_changed";
+            throw std::runtime_error(Tr("После анализа исходные файлы изменились. Повторите анализ."));
+        }
         if (destination && plan.changed) {
             Copy(plan, *destination, cancelled, leftover);
             report["published"] = true;
         }
         report["ok"] = true;
+    } catch (const Cancelled&) {
+        report["reason"] = "cancelled";
+        report["error"] = Tr("Миграция прервана");
     } catch (const Standard_Failure& failure) {
         report["error"] = Trf("Ошибка геометрического ядра — {}", failure.GetMessageString());
     } catch (const std::exception& failure) {

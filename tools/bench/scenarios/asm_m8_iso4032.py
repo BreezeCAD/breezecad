@@ -34,13 +34,13 @@ def mesh(tris, expected, bounds):
     verify(v, box, expected, bounds, 0.02)
 
 
-def read_mesh(path):
+def read_mesh(path, expected=SHAFT + NUT, bounds=BOX, parts=None):
     if path.suffix == ".stl":
         data = path.read_bytes()
         count, = struct.unpack_from("<I", data, 80)
         check(count and len(data) == 84 + 50 * count, "invalid binary STL")
         tris = [(t[:3], t[3:6], t[6:]) for t in struct.iter_unpack("<12x9f2x", data[84:])]
-        mesh(tris, SHAFT + NUT, BOX)
+        mesh(tris, expected, bounds)
         return
 
     with ZipFile(path) as archive:
@@ -58,8 +58,10 @@ def read_mesh(path):
         tris = [tuple(pts[int(t.get(k))] for k in ("v1", "v2", "v3")) for t in obj.findall(".//{*}triangle")]
         groups.append(tris)
     groups.sort(key=lambda ts: max(p[2] for tri in ts for p in tri))
-    mesh(groups[0], SHAFT, [-4, -4, 0, 4, 4, 5])
-    mesh(groups[1], NUT, [-6.5, -R, FEED, 6.5, R, 6.8 + FEED])
+    if parts is None:
+        parts = [(SHAFT, [-4, -4, 0, 4, 4, 5]), (NUT, [-6.5, -R, FEED, 6.5, R, 6.8 + FEED])]
+    for group, (volume, box) in zip(groups, parts, strict=True):
+        mesh(group, volume, box)
 
 
 def run(new, migrate=None):

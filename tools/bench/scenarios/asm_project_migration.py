@@ -2,10 +2,12 @@
 from copy import deepcopy
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 from zipfile import ZipFile
 
@@ -293,5 +295,89 @@ def migrate(new, shaft, nut, pair):
     return copied[:3]
 
 
+def headed(new, root):
+    """ISO 4017 M8x20, including both closed ends of the helical cut."""
+    pitch, radius = control.P, control.R
+    tip = 4 - pitch
+    cylinder = 20 - pitch
+    # Integrate the removed section over the swept angle. The full-diameter
+    # cylinder lies between the 45 degree chamfer and the head. Neither end
+    # is open at half the depth of the cut. Allow for the end of the tool.
+    half = pitch * (7 / 16 + 0.1 / math.sqrt(3))
+    head = 13 ** 2 * math.sqrt(3) / 2 * 5.3
+    chamfer = math.pi * pitch * (16 + 4 * tip + tip ** 2) / 3
+    swept = (math.pi * 16 - control.SHAFT / 5) * (cylinder - 2 * half)
+    expected = head + chamfer + math.pi * 16 * cylinder - swept
+    aligned = -cylinder + half + 5 * pitch
+    z = aligned + control.FEED
+    bolt, nut, pair = root / "bolt.bzc", root / "nut.bzc", root / "pair.bza"
+    b = new()
+    for path, standard, length, volume in [(bolt, "iso4017", 20, expected), (nut, "iso4032", 0, control.NUT)]:
+        b.run("library.make_part", standard=standard, size="M8", length=length, real_thread=True)
+        b.settle()
+        actual = b.run("part.properties")["volume_mm3"]
+        print("headed", standard, "mm3", actual, "analytic", volume, flush=True)
+        check(abs(actual - volume) < .05, "reference part volume mismatch")
+        b.run("doc.save", path=str(path))
+        b.run("doc.close", discard_changes=True)
+    control.new_assembly(b)
+    bid = b.run("assembly.place", file=str(bolt), at=[0, 0, 0])["id"]
+    nid = b.run("assembly.place", file=str(nut), at=[0, 0, aligned])["id"]
+    b.settle()
+    check(not b.run("assembly.clashes")["clashes"], "headed reference pair interferes")
+    b.run("doc.save", path=str(pair))
+    b.run("doc.close", discard_changes=True)
+    original = [bolt, nut, pair]
+    reference = [recipe(f) for f in original]
+    for f in (bolt, nut):
+        data = recipe(f)
+        check(data["features"][-1].pop("profile") == "metric60", "wrong source profile")
+        rewrite(f, data)
+    hashes = [hashlib.sha256(f.read_bytes()).digest() for f in original]
+    dest = root / "converted"
+    plan = invoke("--project-analyze", pair)
+    op = next(o for o in plan["operations"] if o["external"])
+    check(abs(op["length_mm"] - cylinder) < 1e-6 and abs(op["after_mm3"] - expected) < .05,
+          "bolt length or volume changed")
+    result = invoke("--project-migrate", pair, dest)
+    check(result["published"] and result["changes"] == 2, "bolt not migrated")
+    copied = [dest / f.name for f in original]
+    check([recipe(f) for f in copied] == reference, "headed pair lost history or placement")
+    check([hashlib.sha256(f.read_bytes()).digest() for f in original] == hashes, "modified ISO files")
+    for f in original:
+        f.rename(f.with_suffix(".offline"))
+    repeat = dest / "repeat"
+    check(invoke("--project-migrate", copied[2], repeat)["changes"] == 0 and not repeat.exists(),
+          "headed bolt migrated twice")
+    b = new(file=str(copied[2]))
+    b.settle()
+    check(not b.run("assembly.clashes")["clashes"], "migrated bolt at 0 degrees")
+    b.run("assembly.move", component=nid, rotate={"axis": control.Z, "angle": 90}, to=[0, 0, z])
+    b.settle()
+    check(not b.run("assembly.clashes")["clashes"], "migrated bolt at 90 degrees")
+    bounds = [-radius, -radius, -20, radius, radius, 5.3]
+    parts = [(control.NUT, [-6.5, -radius, z, 6.5, radius, z + 6.8]),
+             (expected, [-radius, -6.5, -20, radius, 6.5, 5.3])]
+    for ext in ("step", "stl", "3mf"):
+        path = root / f"bolt-pair.{ext}"
+        b.run("doc.export", path=str(path))
+        if ext != "step":
+            control.read_mesh(path, expected + control.NUT, bounds, parts)
+    b.run("assembly.move", component=nid, to=[0, 0, aligned])
+    b.settle()
+    hits = b.run("assembly.clashes")["clashes"]
+    check(len(hits) == 1 and set(hits[0]["components"]) == {bid, nid} and hits[0]["volume_mm3"] > 1,
+          "missing interference on the headed bolt")
+    b.run("doc.close", discard_changes=True)
+    b, props = control.imported(new, root / "bolt-pair.step")
+    check(props["bodies"] == 2, "lost headed bolt or nut")
+    box = props["bounds_mm"]
+    control.verify(props["volume_mm3"], box["min"] + box["max"], expected + control.NUT, bounds, .005)
+    b.run("doc.close", discard_changes=True)
+    print("ISO 4017 M8x20 + ISO 4032: both poses, interference, STEP/STL/3MF passed", flush=True)
+
+
 def run(new):
     control.run(new, migrate)
+    with TemporaryDirectory(prefix="asm-iso4017-") as folder:
+        headed(new, Path(folder))

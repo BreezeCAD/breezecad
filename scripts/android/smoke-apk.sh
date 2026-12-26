@@ -139,7 +139,7 @@ check layout-editor
 # The app logs where the first fold opener and the operation's fields are, in dp.
 broken=0
 adb logcat -d -s BreezeCAD:* > "$OUT/breezecad-1.log"   # steps 1–12: the log is cleared below
-blog() { adb logcat -d -s BreezeCAD:* | tr -d '\r'; }
+blog() { adb logcat -d "$@" -s BreezeCAD:* | tr -d '\r'; }
 # A line in the log. grep -q would stop reading early and, with pipefail, the adb on the
 # left of the pipe dies of SIGPIPE: the check failed with the line right there (20.10).
 bhas() { blog | grep -c "$@" >/dev/null; }
@@ -271,7 +271,7 @@ check dimension-name
 # app, the empty document of 0.2.3.1 opened again, a document that cannot be written.
 adb logcat -c
 start saveback 25
-if bhas "Saveback: ok"; then
+if bhas "Saveback: ok" && bhas "Project document identity: ok"; then
     echo "step saveback: saved, reopened, an empty document did not wipe the copy ($(blog | grep -o 'Saveback: .*' | tr '\n' ';'))"
 else
     echo "step saveback: FAILED — $(blog | grep -o 'Saveback: .*' | tr '\n' ';')"; broken=1
@@ -353,13 +353,339 @@ if [ "$(focused)" -eq 0 ]; then
 else
     echo "step back-twice: FAILED — still in front"; broken=1
 fi
+
+# 16. Open Revolve from the phone ribbon, choose Angle, and use its calculator.
+revolve_angle() {
+    local ix iy iw ih cx cy cw fx fy fw fh panel_x panel_bottom
+    local nx ny nw nh nl kh submitted
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile 25
+    shot 16-revolve-entry 0
+    # Fixed 160-dpi emulator layout: the second icon of Create on the right.
+    adb shell input tap $((w - $(dp 92))) "$(dp 143)" || return 2
+    shot 16-revolve-full 2
+    read -r ix iy iw ih < <(blog | sed -n 's/.*Touch: choices ##island-choices at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+    if [ -z "${ih:-}" ]; then
+        echo 'step revolve-angle: setup failed — Revolve island not found after tapping Create'
+        return 2
+    fi
+    read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+    if [ -z "${cw:-}" ]; then
+        adb shell input swipe "$(dp $((ix + iw - 12)))" "$(dp $((iy + ih / 2)))" \
+            "$(dp $((ix + 12)))" "$(dp $((iy + ih / 2)))" 600 || return 2
+        shot 16-revolve-choices 2
+        read -r cx cy cw < <(blog | sed -n 's/.*Touch: choice extent 1 at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\).*/\1 \2 \3/p' | tail -1)
+    fi
+    if [ -z "${cw:-}" ]; then
+        echo 'step revolve-angle: setup failed — Angle icon not reached'
+        return 2
+    fi
+    adb shell input tap "$(dp $((cx + cw / 2)))" "$(dp $((cy + 15)))" || return 2
+    shot 16-revolve-angle 2
+    read -r fx fy fw fh < <(blog | sed -n 's/.*Touch: field angle at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p' | tail -1)
+    read -r panel_x panel_bottom < <(blog | sed -n 's/.*Touch: row2 ctrl at \([0-9-]*\),\([0-9-]*\) .*/\1 \2/p' | tail -1)
+    if ! bhas 'Choice: extent 1' || [ -z "${panel_bottom:-}" ]; then
+        echo 'step revolve-angle: setup failed — Angle selection or panel geometry not observed'
+        return 2
+    fi
+    if [ -z "${fh:-}" ]; then
+        echo 'step revolve-angle: FAILED — Angle was selected without an angle field'
+        return 1
+    fi
+    if [ "$fy" -lt 82 ] || [ $((fy + fh)) -gt "$panel_bottom" ]; then
+        echo "step revolve-angle: FAILED — Angle field y=$fy..$((fy + fh)) is outside pane y=82..$panel_bottom dp"
+        return 1
+    fi
+    adb shell input tap "$(dp $((fx + fw / 2)))" "$(dp $((fy + fh / 2)))" || return 2
+    shot 16-revolve-keypad 2
+    read -r nx ny nw nh nl < <(blog | sed -n 's/.*Touch: numpad at \([0-9-]*\),\([0-9-]*\) size \([0-9]*\)x\([0-9]*\) line \([0-9]*\).*/\1 \2 \3 \4 \5/p' | tail -1)
+    if [ -z "${nl:-}" ] || [ "$(blog | grep -o 'Keyboard: numpad [a-z]*' | tail -1)" != 'Keyboard: numpad on' ]; then
+        echo 'step revolve-angle: FAILED — the visible Angle field did not open the calculator'
+        return 1
+    fi
+    kh=$(((nh - nl - 4) / 4))
+    adb shell input tap "$(dp $((nx + nw / 2)))" "$(dp $((ny + nl / 2)))" || return 2
+    sleep 1
+    if ! bhas 'Numpad: caret to 2'; then
+        echo 'step revolve-angle: setup failed — caret did not reach the end of initial 90'
+        return 2
+    fi
+    for _ in 1 2; do
+        adb shell input tap "$(dp $((nx + nw * 13 / 14)))" "$(dp $((ny + nl + 4 + kh / 2)))" || return 2
+    done
+    adb shell input tap "$(dp $((nx + nw / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 2
+    adb shell input tap "$(dp $((nx + nw * 3 / 14)))" "$(dp $((ny + nl + 4 + kh + kh / 2)))" || return 2
+    adb shell input tap "$(dp $((nx + nw * 12 / 14)))" "$(dp $((ny + nl + 4 + kh * 3 + kh / 2)))" || return 2
+    shot 16-revolve-entered 2
+    submitted=$(blog | grep -o 'Numpad: enter "[^"]*"' | tail -1)
+    if [ -z "$submitted" ]; then
+        echo 'step revolve-angle: setup failed — no confirmation from the calculator'
+        return 2
+    fi
+    if [ "$submitted" != 'Numpad: enter "45"' ]; then
+        echo "step revolve-angle: FAILED — expected 45 rather than $submitted"
+        return 1
+    fi
+    echo 'step revolve-angle: Angle field visible and calculator submitted 45'
+}
+if [ "$w" -eq 640 ] && [ "$density" -eq 160 ] && [ "$h" -ge 320 ]; then
+    if ! revolve_angle; then broken=1; fi
+    check revolve-angle
+    blog > "$OUT/breezecad-revolve.log"
+else
+    echo 'step revolve-angle: skipped — requires the 640px, 160dpi emulator layout'
+fi
+
+
+
+# System keyboard: exercise a real Android IME through the tree menu and Save.
+ime_sample() {
+    local kind=$1 target=$2 expected=${3:-} row
+    for _ in $(seq 1 25); do
+        row=$(blog | sed -n "s/.*IME smoke: $kind //p" | tail -1)
+        if awk -v k="$kind" -v id="$target" '
+            k=="field" {ok=($1==id && $2=="true" && $5+0>0)}
+            k=="save-field" {ok=($1=="true" && $4+0>0)}
+            END {exit !ok}
+        ' <<< "$row" && [[ "$row" == *"$expected"* ]]; then
+            printf '%s\n' "$row"
+            return 0
+        fi
+        sleep 1
+    done
+    if [ -n "$expected" ]; then
+        echo "IME smoke $kind FAILED: focused field did not retain typed text; last sample: $row" >&2
+        return 1
+    fi
+    echo "IME smoke setup: no active $kind with a positive system IME inset: $row" >&2
+    return 2
+}
+
+ime_visible() {
+    local kind=$1 id=$2 sample display=${3:-400}
+    sample=$(ime_sample "$kind" "$id") || return 2
+    shot "17-ime-$kind" 0
+    echo "IME smoke $kind: $sample"
+    awk -v k="$kind" -v h="$display" '
+        k=="field" {top=$3; bottom=$4; ime=$5}
+        k=="save-field" {top=$2; bottom=$3; ime=$4}
+        END {
+            visible=h-ime;
+            printf "IME smoke %s: field %.1f..%.1f dp; keyboard starts at %.1f dp\n", k, top, bottom, visible;
+            exit !(top>=0 && bottom>top && bottom<=visible+1);
+        }
+    ' <<< "$sample" || { echo "IME smoke $kind FAILED: focused field intersects the visible keyboard"; return 1; }
+    local marker=ImeProof
+    if [[ "$sample" == *"$marker"* ]]; then
+        echo "IME smoke $kind setup: marker already present before input"
+        return 2
+    fi
+    adb shell input text "$marker" || return 2
+    # Poll for the text itself: the previous active row can still be the latest log entry.
+    sample=$(ime_sample "$kind" "$id" "$marker") || return $?
+    echo "IME smoke $kind: field stayed visible and received text: $sample"
+}
+
+ime_checks() (
+    local override show_ime target ox oy bw bh id x y seen menu action status=0
+    override=$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p') || return 2
+    show_ime=$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r') || return 2
+    trap 'adb shell wm size "${override:-reset}" >/dev/null
+        if [ "$show_ime" = null ]; then adb shell settings delete secure show_ime_with_hard_keyboard >/dev/null
+        else adb shell settings put secure show_ime_with_hard_keyboard "$show_ime"; fi' EXIT
+    if [ "${size%x*}" -lt "${size#*x}" ]; then target=400x960; else target=960x400; fi
+    adb shell wm size "$target" || return 2
+    adb shell settings put secure show_ime_with_hard_keyboard 1 || return 2
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile,extrude,ime-check 25
+    read -r ox oy < <(blog | sed -n 's/.*Touch: row1 cancel at [0-9-]*,[0-9-]* ok at \([0-9-]*\),\([0-9-]*\).*/\1 \2/p' | tail -1)
+    read -r bw bh < <(blog | sed -n 's/.*Touch: row2 ctrl at .* size \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+    [ -n "${oy:-}" ] && [ -n "${bh:-}" ] || { echo 'IME smoke rename setup: no operation buttons'; return 2; }
+    adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
+    shot 17-ime-tree 2
+    read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
+    if [ -z "${y:-}" ]; then
+        # After accepting the distance the keypad closes and the tool narrows.
+        # The first contour is deliberately selected through the ordinary panel.
+        adb shell input tap "$(dp 73)" "$(dp 105)" || return 2
+        sleep 1
+        read -r ox oy < <(blog | sed -n 's/.*Touch: row1 cancel at [0-9-]*,[0-9-]* ok at \([0-9-]*\),\([0-9-]*\).*/\1 \2/p' | tail -1)
+        read -r bw bh < <(blog | sed -n 's/.*Touch: row2 ctrl at .* size \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+        [ -n "${oy:-}" ] && [ -n "${bh:-}" ] || return 2
+        adb shell input tap "$(dp $((ox+bw/2)))" "$(dp $((oy+bh/2)))" || return 2
+        shot 17-ime-tree 2
+        read -r id x y < <(blog | sed -n 's/.*IME smoke: tree //p' | tail -1)
+    fi
+    if [ -z "${y:-}" ]; then
+        echo 'IME smoke rename setup: no visible extrusion row'
+        status=2
+    else
+        seen=$(blog | grep -c "IME smoke: rename $id ")
+        adb shell input swipe "$(dp "$x")" "$(dp "$y")" "$(dp "$x")" "$(dp "$y")" 750 || return 2
+        shot 17-ime-menu 2
+        menu=$(blog | grep -c "IME smoke: rename $id ")
+        if [ "$menu" -le "$seen" ]; then
+            echo 'IME smoke rename setup: long press did not open Rename'
+            status=2
+        else
+            read -r x y < <(blog | sed -n "s/.*IME smoke: rename $id //p" | tail -1)
+            adb shell input tap "$(dp "$x")" "$(dp "$y")" || return 2
+            ime_visible field "$id" || status=$?
+        fi
+    fi
+    blog > "$OUT/breezecad-ime-rename.log"
+
+    adb logcat -c || return 2
+    if [ "${size%x*}" -lt "${size#*x}" ]; then target=330x960; else target=960x330; fi
+    adb shell wm size "$target" || return 2
+    start touchkeys,phone,new,sketch,revolve-profile,ime-check 25
+    # Standard phone brow: save follows the logo.
+    adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
+    ime_visible save-field '' 330 || status=$?
+    local footer before
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    before=$(awk '{print $7}' <<< "$footer")
+    echo "IME smoke Save footer before scroll: $footer"
+    if ! awk 'NF==7 && $1>0 && $2-$1<=180 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: fixture did not create the short visible viewport'
+        status=1
+    fi
+    if ! awk '$3>=$5-1 && $4<=$2-$1+1 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: action row intersects the keyboard before scrolling'
+        status=1
+    fi
+    if ! awk '$6>0 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: the short IME viewport has no scroll range'
+        status=1
+    else
+        adb shell input swipe "$(dp 480)" "$(dp 110)" "$(dp 480)" "$(dp 55)" 600 || return 2
+        shot 18-ime-save-actions 2
+        footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+        echo "IME smoke Save footer after scroll: $footer"
+        if ! awk -v before="$before" '$7>before {ok=1} END {exit !ok}' <<< "$footer"; then
+            echo 'IME smoke Save FAILED: the swipe did not scroll the dialog body'
+            status=1
+        fi
+        if ! awk '$1>0 && $3>=$5-1 && $4<=$2-$1+1 {ok=1} END {exit !ok}' <<< "$footer"; then
+            echo 'IME smoke Save FAILED: scrolling did not expose the action row above the keyboard'
+            status=1
+        fi
+    fi
+    adb shell input keyevent KEYCODE_BACK || return 2
+    shot 18-ime-save-no-keyboard 2
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    echo "IME smoke Save footer without keyboard: $footer"
+    if ! awk 'NF==7 && $1==0 && $3>=$5-1 && $4<=$2 && $6==0 && $7==0 {ok=1} END {exit !ok}' <<< "$footer"; then
+        echo 'IME smoke Save FAILED: normal dialog geometry did not return'
+        status=1
+    fi
+    blog > "$OUT/breezecad-ime-save.log"
+
+    adb logcat -c || return 2
+    start touchkeys,phone,new,sketch,revolve-profile,ime-check 25
+    adb shell input tap "$(dp 64)" "$(dp 22)" || return 2
+    ime_sample save-field '' >/dev/null || return 2
+    if ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo 'IME smoke Save setup: Android did not report a shown keyboard before Cancel'
+        return 2
+    fi
+    footer=$(blog | sed -n 's/.*IME smoke: save-footer //p' | tail -1)
+    local cancel_y
+    cancel_y=$(awk '$1>0 && $4>$3 {print int(($3+$4)/2)}' <<< "$footer")
+    [ -n "$cancel_y" ] || return 2
+    adb shell input tap "$(dp 380)" "$(dp "$cancel_y")" || return 2
+    local dismissed=0
+    for _ in $(seq 1 10); do
+        if bhas 'IME smoke: save-closed' && adb shell dumpsys input_method | grep -F 'mInputShown=false' >/dev/null; then
+            dismissed=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$dismissed" -eq 0 ]; then
+        echo 'IME smoke Save FAILED: Cancel did not close the modal and dismiss the system keyboard'
+        status=1
+    else
+        echo 'IME smoke Save: Cancel closed the modal and dismissed the system keyboard'
+    fi
+    blog > "$OUT/breezecad-ime-save-dismiss.log"
+    for action in cancel ok; do
+        sheet_ime_check "$action" || status=1
+        blog > "$OUT/breezecad-ime-sheet-$action.log"
+    done
+    return "$status"
+)
+sheet_ime_check() {
+    local action=$1 marker=SheetImeProof pid pending footer x from to ok_x cancel_x y tap_x expected
+    adb logcat -c || return 2
+    start touchkeys,phone,sheet-ime 10
+    pid=$(alive)
+    if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+        echo "IME smoke sheet $action setup FAILED: no drawing process"
+        return 2
+    fi
+    # Previous launches can still appear in logcat even after clearing its buffer.
+    for _ in $(seq 1 15); do
+        pending=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        if [ -n "$pending" ] && adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then break; fi
+        sleep 1
+    done
+    if [ -z "$pending" ] || ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo "IME smoke sheet $action setup FAILED: no system keyboard"
+        return 2
+    fi
+    adb shell input text "$marker" || return 2
+    for _ in $(seq 1 15); do
+        pending=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        if [[ "$pending" == *" $marker" ]]; then break; fi
+        sleep 1
+    done
+    if [[ "$pending" != *" $marker" ]]; then
+        echo "IME smoke sheet $action FAILED: title field did not receive the full marker"
+        return 1
+    fi
+    read -r x from to _ <<< "$pending"
+    for _ in $(seq 1 8); do
+        footer=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-footer //p' | tail -1)
+        if [ -n "$footer" ]; then break; fi
+        adb shell input swipe "$(dp "$x")" "$(dp "$from")" "$(dp "$x")" "$(dp "$to")" 400 || return 2
+        sleep 0.5
+    done
+    if [ -z "$footer" ] || ! adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then
+        echo "IME smoke sheet $action FAILED: action row unavailable while keyboard is shown"
+        return 1
+    fi
+    read -r ok_x cancel_x y <<< "$footer"
+    case "$action" in
+        ok) tap_x=$ok_x; expected=$marker ;;
+        cancel) tap_x=$cancel_x; expected=empty ;;
+    esac
+    adb shell input tap "$(dp "$tap_x")" "$(dp "$y")" || return 2
+    for _ in $(seq 1 10); do
+        if blog "--pid=$pid" | grep -F "IME smoke: sheet-closed $action $expected" >/dev/null &&
+            adb shell dumpsys input_method | grep -F 'mInputShown=false' >/dev/null; then
+            echo "IME smoke sheet $action: modal closed with expected title and system keyboard dismissed"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "IME smoke sheet $action FAILED: modal, title or system keyboard state did not match"
+    return 1
+}
+
+if [ "$density" -eq 160 ]; then
+    if ! ime_checks; then broken=1; fi
+    check system-ime
+fi
+
+
 start "" 15
 if [ $failed -ne 0 ] || [ -z "$(alive)" ]; then
     echo "the app died:"; grep -E "FATAL|DEBUG|libbreezecad|backtrace|#[0-9]+ pc|AndroidRuntime" "$OUT/errors.log" | head -60
     exit 1
 fi
 if [ $broken -ne 0 ]; then
-    echo "a check failed (steps 13–15 above)"
+    echo "a check failed (steps 13–17 above)"
     exit 1
 fi
 echo "smoke test passed"

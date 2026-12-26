@@ -5,8 +5,10 @@
 #include "app/Session.h"
 #include "app/Workspace.h"
 #include "app/drawing/DrawingViews.h"
+#include "app/mobile/MobileLayout.h"
 #include "app/shell/Shell.h"
 #include "core/I18n.h"
+#include "core/Log.h"
 #include "core/PathText.h"
 #include "drawing/Dimension.h"
 #include "drawing/DrawingPdf.h"
@@ -14,6 +16,7 @@
 #include "drawing/SheetLayout.h"
 #include "drawing/ViewPlacement.h"
 #include "platform/FileDialogs.h"
+#include "platform/Mobile.h"
 #include "platform/Paths.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
@@ -44,6 +47,9 @@ constexpr std::array<dw::SheetSize, 5> kSizes{dw::SheetSize::A4, dw::SheetSize::
 struct SheetDialog {
     bool      open = false;
     bool      justOpened = false;
+#if defined(__ANDROID__)
+    float     imeHeight = 0;
+#endif
     ObjectId  sheet;
     dw::Sheet edit;
 };
@@ -1193,7 +1199,8 @@ void DrawDrawingTree(AppContext& app, Session& session, ImVec2 pos, ImVec2 size)
     ImDrawList* dl = BeginArea("##drawing-tree", pos, size, c.panel, true);
     dl->AddLine({pos.x + size.x - 1, pos.y}, {pos.x + size.x - 1, pos.y + size.y}, ui::ToU32(c.divider));
     const float x = pos.x + ui.S(8), width = size.x - ui.S(17);
-    float y = pos.y + ui.S(12);
+    // Absolute screen positions for the row renderer must advance with the child scroll.
+    float y = pos.y + ui.S(12) - ImGui::GetScrollY();
     dl->AddText(ui.fonts.strong, ui.S(13), {x + ui.S(6), y}, ui::ToU32(c.text), Tr("Дерево чертежа"));
     y += ui.S(28);
     dl->AddLine({pos.x, y}, {pos.x + size.x - 1, y}, ui::ToU32(c.dividerSoft));
@@ -1299,7 +1306,7 @@ void DrawDrawingTree(AppContext& app, Session& session, ImVec2 pos, ImVec2 size)
     y += ui.S(20);
     if (d.drawing.models.empty()) {
         ImGui::SetCursorScreenPos({x + ui.S(6), y});
-        ImGui::PushTextWrapPos(x + width);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - ui.S(6));
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
         ImGui::TextUnformatted(Tr("Нет. «Стандартные виды» на вкладке «Виды» предложат выбрать деталь."));
         ImGui::PopStyleColor();
@@ -1332,7 +1339,7 @@ void FitDrawingSheet(Session& session) {
     if (session.drawing) session.drawing->zoom = 0;
 }
 
-void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
+void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, float chromeTop) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
     DrawingState& d = *session.drawing;
@@ -1768,11 +1775,18 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     else if (newer > 0) note = Trf("На листе есть объекты из более новой версии BreezeCAD ({}): они сохранятся без изменений", newer);
     else if (onSheet.empty() && sheet.kind == dw::SheetKind::Drawing) note = Tr("«Стандартные виды» на вкладке «Виды» — главный вид, сверху и слева по детали. Двойной щелчок по надписи — заполнить её");
     else if (views.Busy()) note = Tr("Виды считаются…");
-    if (!note.empty()) {
-        const ImVec2 ns = ui.fonts.body->CalcTextSizeA(ui.S(12), FLT_MAX, 0, note.c_str());
-        const ImVec2 n0{pos.x + (size.x - ns.x) / 2 - ui.S(14), pos.y + ui.S(12)};
-        dl->AddRectFilled(n0, {n0.x + ns.x + ui.S(28), n0.y + ns.y + ui.S(14)}, ui::ToU32(c.floatingButton), ui.S(14));
-        dl->AddText(ui.fonts.body, ui.S(12), {n0.x + ui.S(14), n0.y + ui.S(7)}, ui::ToU32(c.textSecondary), note.c_str());
+    const float top = std::max(ui.S(12), chromeTop);
+    const float noteArea = size.x - ui.S(48);   // leave room for the fit button
+    const float wrapWidth = noteArea - ui.S(44);
+    if (!note.empty() && wrapWidth > 0) {
+        const float fontSize = ui.S(12);
+        const ImVec2 ns = ui.fonts.body->CalcTextSizeA(fontSize, FLT_MAX, wrapWidth, note.c_str());
+        if (top + ns.y + ui.S(22) <= size.y) {
+            const ImVec2 n0{pos.x + (noteArea - ns.x) / 2 - ui.S(14), pos.y + top};
+            dl->AddRectFilled(n0, {n0.x + ns.x + ui.S(28), n0.y + ns.y + ui.S(14)}, ui::ToU32(c.floatingButton), ui.S(14));
+            dl->AddText(ui.fonts.body, fontSize, {n0.x + ui.S(14), n0.y + ui.S(7)}, ui::ToU32(c.textSecondary),
+                        note.c_str(), nullptr, wrapWidth);
+        }
     }
 
     ViewMenu(d);
@@ -1792,11 +1806,30 @@ void DrawDrawingDialogs(AppContext& app) {
     DrawingState* d = ActiveDrawing(app);
     if (!d) {
         dlg.open = false;
+#if defined(__ANDROID__)
+        mobile::DismissDialogIme(app);
+#endif
         return;
     }
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    if (!BeginDialog(ui, "##drawing-sheet-dialog", dlg.open, ui.S(520))) return;
+    ImVec2 verticalInsets{};
+#if defined(__ANDROID__)
+    const auto& m = app.shell.mobile;
+    const float imeHeight = m.keyboardHeight;
+    const bool imeResized = dlg.justOpened || dlg.imeHeight != imeHeight;
+    dlg.imeHeight = imeHeight;
+    if (imeHeight > 0.0f) verticalInsets = {m.insets.top, std::max(m.insets.bottom, imeHeight)};
+#endif
+    if (!BeginDialog(ui, "##drawing-sheet-dialog", dlg.open, ui.S(520), verticalInsets)) {
+#if defined(__ANDROID__)
+        mobile::DismissDialogIme(app);
+#endif
+        return;
+    }
+#if defined(__ANDROID__)
+    static const bool imeCheck = platform::mobile::TestCommands().starts_with("touchkeys,phone,sheet-ime");
+#endif
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Trf("{} — лист и основная надпись", dlg.edit.name).c_str());
@@ -1858,6 +1891,19 @@ void DrawDrawingDialogs(AppContext& app) {
             if (value.empty()) dlg.edit.title.fields.erase(f.key);
             else dlg.edit.title.fields[f.key] = value;
         }
+#if defined(__ANDROID__)
+        if (ImGui::IsItemActive()) {
+            app.shell.mobile.fullKeyboard = true;
+            if (imeResized || ImGui::IsItemActivated())
+                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y, true);
+            if (imeCheck && m.keyboardHeight > 0.0f && std::string_view(f.key) == dw::field::kName) {
+                const ImDrawList* draw = ImGui::GetWindowDrawList();
+                const float centerX = (draw->GetClipRectMin().x + draw->GetClipRectMax().x) / 2.0f;
+                log::Info("IME smoke: sheet-scroll {:.0f} {:.0f} {:.0f} {}",
+                          centerX, draw->GetClipRectMax().y - ui.S(10), draw->GetClipRectMin().y + ui.S(10), value);
+            }
+        }
+#endif
         ImGui::PopID();
     }
     dlg.justOpened = false;
@@ -1866,8 +1912,21 @@ void DrawDrawingDialogs(AppContext& app) {
     const float bw = (full - ui.S(8)) / 2;
     const bool ok = ui::PrimaryButton(ui, "##ok", Tr("ОК"), "Enter", {bw, ui.S(36)}) ||
                     (ImGui::IsKeyPressed(ImGuiKey_Enter) && !ImGui::IsAnyItemActive());
+#if defined(__ANDROID__)
+    const float okX = (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) / 2.0f;
+#endif
     ImGui::SameLine(0, ui.S(8));
-    const bool cancel = ui::SecondaryButton(ui, "##cancel", Tr("Отмена"), "Esc", {bw, ui.S(36)});
+    const bool cancel = ui::SecondaryButton(ui, "##cancel", Tr("Отмена"), "Esc", {bw, ui.S(36)}) ||
+                        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive());
+#if defined(__ANDROID__)
+    if (imeCheck && m.keyboardHeight > 0.0f && ImGui::IsItemVisible()) {
+        const float cancelX = (ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) / 2.0f;
+        const float top = std::max(ImGui::GetItemRectMin().y, ImGui::GetWindowDrawList()->GetClipRectMin().y);
+        const float bottom = std::min(ImGui::GetItemRectMax().y, ImGui::GetWindowDrawList()->GetClipRectMax().y);
+        if (bottom - top >= ui.S(16))
+            log::Info("IME smoke: sheet-footer {:.0f} {:.0f} {:.0f}", okX, cancelX, (top + bottom) / 2.0f);
+    }
+#endif
     if (ok) {
         const ObjectId id = dlg.sheet;
         const dw::Sheet edited = dlg.edit;
@@ -1885,6 +1944,16 @@ void DrawDrawingDialogs(AppContext& app) {
         dlg.open = false;
         ImGui::CloseCurrentPopup();
     }
+#if defined(__ANDROID__)
+    if (!dlg.open) {
+        mobile::DismissDialogIme(app);
+        if (imeCheck) {
+            const auto& fields = d->Sheet().title.fields;
+            const auto name = fields.find(dw::field::kName);
+            log::Info("IME smoke: sheet-closed {} {}", ok ? "ok" : "cancel", name == fields.end() ? "empty" : name->second);
+        }
+    }
+#endif
     ImGui::EndPopup();
 }
 

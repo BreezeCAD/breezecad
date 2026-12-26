@@ -160,6 +160,9 @@ void SetLengthUnit(Document& doc, LengthUnit unit);
 /// "Болт М10×40 ГОСТ 7798-70"; empty for an unknown request.
 std::string Designation(const Request& request);
 
+/// Whether a cached standard part has the requested designation and an active new cut thread.
+bool MatchesMetricThreadCache(const Document& doc, std::string_view designation);
+
 // --- Fitting into a hole of an assembly (AutoDrop) ---------------------------
 
 /// Coarse thread pitch of a nominal diameter, mm.

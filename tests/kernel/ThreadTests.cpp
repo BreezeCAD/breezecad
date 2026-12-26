@@ -1,10 +1,17 @@
 #include "../Fixtures.h"
 #include "document/BzcFile.h"
+#include "document/StandardParts.h"
 #include "document/ThreadFeature.h"
 #include "kernel/Model.h"
+#include "kernel/occt/ModelImpl.h"
+
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include <doctest.h>
+#include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <filesystem>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
@@ -39,10 +46,13 @@ TEST_CASE("an external thread cuts a groove along the shaft") {
     model.Rebuild(d);
     REQUIRE(thread.status.state == FeatureState::Ok);
     const double shaft = kPi * 16 * 20;
-    // Groove: a 60° triangle 0.6134P deep, about 0.22 P² in section, 16 turns.
+    // Integrate r² over the pitch. A P/8 crest, a P/6 flat root, and two
+    // linear flanks give the first and second moments of the radial depth.
+    constexpr double h = 1.25 * 17 * 0.8660254037844386 / 24;
     const double cut = shaft - model.Volume();
-    CHECK(cut > 80);
-    CHECK(cut < 180);
+    const double expected = kPi * 20 * (8 * h * (7.0 / 8 + 1.0 / 6) / 2 -
+                                       h * h * (7.0 / 8 + 2.0 / 6) / 3);
+    CHECK(cut == doctest::Approx(expected).epsilon(0.005));
 
     thread.fullLength = false;
     thread.length.expression = "10";
@@ -50,6 +60,110 @@ TEST_CASE("an external thread cuts a groove along the shaft") {
     model.Rebuild(d);
     REQUIRE(thread.status.state == FeatureState::Ok);
     CHECK(shaft - model.Volume() == doctest::Approx(cut / 2).epsilon(0.15));
+}
+
+TEST_CASE("a legacy thread retains its sharp groove across save and open") {
+    doc::Document d;
+    auto& sk = AddSketch(d);
+    AddCircle(d, sk, {0, 0}, 4);
+    AddExtrude(d, sk.id, "20");
+    auto& thread = AddThread(d, 4, "1.25");
+    thread.legacyProfile = true;
+    nlohmann::json fields;
+    thread.SaveFields(fields);
+    REQUIRE_FALSE(fields.contains("profile"));
+    const auto file = std::filesystem::temp_directory_path() / "bz_thread_legacy_m8.bzc";
+    REQUIRE(doc::SaveBzc(d, file, "tests"));
+    auto opened = doc::LoadBzc(file);
+    std::filesystem::remove(file);
+    REQUIRE(opened);
+    const auto* old = opened->FindAs<doc::ThreadFeature>(thread.id);
+    REQUIRE(old);
+    CHECK(old->legacyProfile);
+    kernel::Model model;
+    model.Rebuild(*opened);
+    REQUIRE(old->status.state == FeatureState::Ok);
+    REQUIRE(old->site);
+    CHECK(old->site->external);
+    CHECK(old->site->length == doctest::Approx(20));
+    // Integrate the original triangular groove over 16 turns.
+    constexpr double h = 0.6134 * 1.25;
+    const double expected = kPi * 20 * 2 * h * h * (4 - h / 3) / (1.25 * std::sqrt(3.0));
+    CHECK(kPi * 16 * 20 - model.Volume() == doctest::Approx(expected).epsilon(0.005));
+}
+
+TEST_CASE("an unknown thread profile cannot silently change the cut") {
+    doc::ThreadFeature thread;
+    nlohmann::json fields;
+    thread.SaveFields(fields);
+    REQUIRE(fields.at("profile") == "metric60");
+    fields["profile"] = "future";
+    CHECK_FALSE(thread.LoadFields(fields));
+
+    doc::Document part;
+    auto& t = AddThread(part, 4, "1.25");
+    auto json = nlohmann::json::parse(doc::DocumentToJson(part));
+    json.at("features").at(0)["profile"] = "future";
+    doc::LoadReport report;
+    auto opened = doc::DocumentFromJson(json.dump(), &report);
+    REQUIRE(opened);
+    CHECK_FALSE(report.warnings.empty());
+    CHECK(opened->Find(t.id));
+    CHECK_FALSE(opened->FindAs<doc::ThreadFeature>(t.id));
+    const auto saved = nlohmann::json::parse(doc::DocumentToJson(*opened));
+    CHECK(saved.at("features").at(0).at("profile") == "future");
+}
+
+TEST_CASE("a standard part cache requires an active real thread with the new profile") {
+    const doc::parts::Request request{"iso4032", "M8", 0, true};
+    const std::string designation = doc::parts::Designation(request);
+    auto made = doc::parts::MakePart(request);
+    REQUIRE(made);
+    auto& d = made->doc;
+    auto* thread = dynamic_cast<doc::ThreadFeature*>(d.Features().back().get());
+    REQUIRE(thread);
+    CHECK(doc::parts::MatchesMetricThreadCache(d, designation));
+    auto current = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(current);
+    CHECK(doc::parts::MatchesMetricThreadCache(*current, designation));
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, "different designation"));
+    thread->legacyProfile = true;
+    auto legacy = doc::DocumentFromJson(doc::DocumentToJson(d));
+    REQUIRE(legacy);
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(*legacy, designation));
+    thread->legacyProfile = false;
+    thread->cosmetic = true;
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+    thread->cosmetic = false;
+    thread->suppressed = true;
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+    thread->suppressed = false;
+    d.SetEndMarker(d.FeatureCount() - 1);
+    CHECK_FALSE(doc::parts::MatchesMetricThreadCache(d, designation));
+}
+
+TEST_CASE("the ISO 4032 M8 cut matches the analytic nut volume") {
+    auto nut = doc::parts::MakePart({"iso4032", "M8", 0, true});
+    REQUIRE(nut);
+    kernel::Model model;
+    model.Rebuild(nut->doc);
+    const auto& bodies = model.GetImpl().bodies;
+    REQUIRE(bodies.size() == 1);
+    const auto properties = model.Properties();  // also reported by part.properties
+    REQUIRE(properties);
+    const Vec3 size = properties->bounds.max - properties->bounds.min;
+    // The 13 mm across flats can be right even on a stretched hexagon.
+    CHECK(std::abs(size.x - 26 / std::sqrt(3.0)) < 1e-5);
+    CHECK(std::abs(size.y - 13) < 1e-5);
+    GProp_GProps volume;
+    const double estimatedError = BRepGProp::VolumeProperties(bodies.front().shape, volume, 1e-7, true);
+    // A 13 AF by 6.8 mm hexagon minus the mean bore area integrated over
+    // one pitch, from the 3.325 mm crest radius to the 4.0008 mm root.
+    constexpr double expected = 713.8391748544291;
+    MESSAGE("ISO 4032 M8 nut volume: ordinary=", properties->volume, ", adaptive=", volume.Mass(),
+            ", estimate=", estimatedError, ", analytic=", expected);
+    CHECK(std::abs(properties->volume - expected) < 0.05);
+    CHECK(std::abs(volume.Mass() - expected) < 0.05);
 }
 
 TEST_CASE("an internal thread cuts into the hole wall") {
@@ -96,10 +210,24 @@ TEST_CASE("a thread survives saving and loading") {
     thread.fromOtherEnd = true;
     thread.leftHanded = true;
     thread.length.expression = "7";
-    const auto loaded = doc::DocumentFromJson(doc::DocumentToJson(d));
+    kernel::Model before;
+    before.Rebuild(d);
+    REQUIRE(thread.status.state == FeatureState::Ok);
+    const auto file = std::filesystem::temp_directory_path() / "bz_thread_metric_m8.bzc";
+    REQUIRE(doc::SaveBzc(d, file, "tests"));
+    auto loaded = doc::LoadBzc(file);
+    std::filesystem::remove(file);
     REQUIRE(loaded);
-    const auto* t = dynamic_cast<const doc::ThreadFeature*>(loaded->Features()[2].get());
+    kernel::Model after;
+    after.Rebuild(*loaded);
+    const auto* t = loaded->FindAs<doc::ThreadFeature>(thread.id);
     REQUIRE(t);
+    REQUIRE(t->status.state == FeatureState::Ok);
+    CHECK_FALSE(t->legacyProfile);
+    REQUIRE(t->site);
+    CHECK(t->site->external);
+    CHECK(t->site->length == doctest::Approx(20));
+    CHECK(after.Volume() == doctest::Approx(before.Volume()).epsilon(1e-6));
     REQUIRE(t->face);
     CHECK(t->face->radius == 4);
     CHECK_FALSE(t->fullLength);
@@ -162,6 +290,7 @@ TEST_CASE("a chosen standard size wins over the shaft, a cosmetic thread cuts no
     const auto* t = dynamic_cast<const doc::ThreadFeature*>(loaded->Features()[2].get());
     REQUIRE(t);
     CHECK(t->size == 8);
+    CHECK_FALSE(t->legacyProfile);
     CHECK(t->cosmetic);
     CHECK(doc::StandardSizes().size() == 22);
 }
@@ -179,6 +308,7 @@ TEST_CASE("an internal thread in a hole under a counterbore builds (made on an i
     for (const auto& f : d->Features())
         if (const auto* t = dynamic_cast<const doc::ThreadFeature*>(f.get())) thread = t;
     REQUIRE(thread);
+    CHECK(thread->legacyProfile);
     REQUIRE_MESSAGE(thread->status.state == FeatureState::Ok, thread->status.message);
     REQUIRE(thread->site);
     CHECK(thread->site->nominal == doctest::Approx(8));

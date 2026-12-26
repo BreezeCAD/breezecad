@@ -26,8 +26,10 @@ std::optional<std::filesystem::path> ShowOpenDialog(const std::string& title, co
 std::optional<std::filesystem::path> ShowFolderDialog(const std::string& title, const std::filesystem::path& folder);
 
 /// Native "Save as" dialog. Adds `extension` when the user did not type it.
+/// On desktop, `selected` also receives the exact path confirmed in the picker.
 std::optional<std::filesystem::path> ShowSaveDialog(const std::string& title, const std::filesystem::path& suggested,
-                                                    const std::vector<FileFilter>& filters, const std::string& extension);
+                                                    const std::vector<FileFilter>& filters, const std::string& extension,
+                                                    std::filesystem::path* selected = nullptr);
 
 /// Must be called after the program wrote `file` (a saved document, an
 /// export) to a path ShowSaveDialog or an import gave. On Android such a
@@ -61,7 +63,7 @@ bool PartsInSubfolders();
 std::string BesideProblem(const std::filesystem::path& document);
 
 /// Before reading `file`: on Android a projects-folder document is fetched
-/// again (it may have been changed there: synced from a computer). Nothing on the desktop.
-void RefreshDocument(const std::filesystem::path& file);
+/// again. False if the projects folder could not supply a fresh copy.
+bool RefreshDocument(const std::filesystem::path& file);
 
 } // namespace bz::platform

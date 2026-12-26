@@ -39,11 +39,13 @@ std::optional<std::filesystem::path> ShowFolderDialog(const std::string& title, 
 }
 
 std::optional<std::filesystem::path> ShowSaveDialog(const std::string& title, const std::filesystem::path& suggested,
-                                                    const std::vector<FileFilter>& filters, const std::string& extension) {
+                                                    const std::vector<FileFilter>& filters, const std::string& extension,
+                                                    std::filesystem::path* selected) {
     const mon::Waiting waiting;
     const std::string result = pfd::save_file(title, ToUtf8(suggested), Flatten(filters)).result();
     if (result.empty()) return std::nullopt;
     std::filesystem::path path = PathFromUtf8(result);
+    if (selected) *selected = path;
     // "Деталь.BZC" is a .bzc already (it became "Деталь.BZC.bzc").
     std::string typed = ToUtf8(path.extension()), wanted = extension;
     for (std::string* t : {&typed, &wanted})
@@ -70,6 +72,6 @@ bool PartsInSubfolders() { return true; }
 
 std::string BesideProblem(const std::filesystem::path&) { return {}; }
 
-void RefreshDocument(const std::filesystem::path&) {}
+bool RefreshDocument(const std::filesystem::path&) { return true; }
 
 } // namespace bz::platform

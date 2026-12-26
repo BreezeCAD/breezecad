@@ -314,7 +314,7 @@ void DrawHeader(AppContext& app, ImVec2 pos, float width) {
     if (statsWidth > 0) {
         ui::FontScope font(ui.fonts.mono);
         Session* s = app.Doc();
-        const int objects = s ? static_cast<int>(s->doc.FeatureCount()) : 0;
+        const std::size_t objects = s ? s->HeaderObjectCount() : 0;
         // Frames are drawn only when something changes, so counting them would
         // count mouse events. Shown instead: how many frames a second the work
         // per frame allows, up to the monitor's rate ("144+": room to spare).
@@ -341,13 +341,17 @@ void DrawHeader(AppContext& app, ImVec2 pos, float width) {
         // Where a frame's time goes, for performance reports.
         if (ImGui::IsMouseHoveringRect({statsLeft, pos.y}, {right, pos.y + h})) {
             const FrameStats& st = app.stats;
-            const std::string tip = Trf("Работа над кадром: {:.1f} мс интерфейс (из них {:.2f} мс — поиск под курсором),\n"
+            std::string tip = Trf("Работа над кадром: {:.1f} мс интерфейс (из них {:.2f} мс — поиск под курсором),\n"
                                         "{:.1f} мс модель; вывод на экран {:.1f} мс (включает ожидание монитора)\n"
                                         "Кадров за секунду: {:.0f}, перерисовок модели: {}\n"
                                         "Кадр рисуется только когда что-то меняется.\n"
                                         "Память — занятая программой (как «Память» в диспетчере задач),\n"
                                         "обновляется раз в секунду.",
                                         st.uiMs, st.hoverMs, st.sceneMs, st.presentMs, st.fps, st.sceneFrames);
+            if (st.softwareRendering) {
+                tip += '\n';
+                tip += Tr("Программная отрисовка на процессоре");
+            }
             ImGui::SetTooltip("%s", tip.c_str());
         }
     }

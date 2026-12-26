@@ -1,6 +1,7 @@
 #include "app/sketch/SketchPick.h"
 
 #include "app/sketch/SketchText.h"
+#include "sketch/Solver.h"
 #include "sketch/SplineGeometry.h"
 
 #include "app/sketch/DimensionLayout.h"
@@ -112,7 +113,7 @@ Vec2 ClosestOnCurve(const sketch::Sketch& sk, ObjectId curve, Vec2 p) {
     return center + dir * r;
 }
 
-SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore) {
+SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse, const UnitSystem& units, ObjectId ignore, bool axes) {
     SketchHit best;
     float bestDistance = PointRadius();
     for (const auto& p : sk.points) {
@@ -152,7 +153,122 @@ SketchHit HitTest(const sketch::Sketch& sk, const SketchView& view, ImVec2 mouse
     for (const auto& s : sk.splines) tryCurve(s.id, sketch::EntityKind::Spline);
     for (const auto& t : sk.texts) tryCurve(t.id, sketch::EntityKind::Text);
     for (const auto& e : sk.ellipses) tryCurve(e.id, sketch::EntityKind::Ellipse);
+    if (!best && axes && view.FromScreen(mouse)) {
+        const ImVec2 origin = view.ToScreen({0, 0});
+        const auto tryAxis = [&](SketchAxis axis, ImVec2 end) {
+            const float dx = end.x - origin.x, dy = end.y - origin.y;
+            const float length = std::hypot(dx, dy);
+            if (length == 0) return;
+            const float d = std::abs((mouse.x - origin.x) * dy - (mouse.y - origin.y) * dx) / length;
+            if (d < bestDistance) {
+                bestDistance = d;
+                best.axis = axis;
+            }
+        };
+        tryAxis(SketchAxis::X, view.ToScreen({100, 0}));
+        tryAxis(SketchAxis::Y, view.ToScreen({0, 100}));
+    }
     return best;
+}
+
+bool ConstrainToGrid(sketch::Sketch& sk, IdGenerator& ids, const std::vector<ObjectId>& picks, SketchHit target,
+                     bool* redundant) {
+    if (redundant) *redundant = false;
+    using sketch::ConstraintType;
+    const bool center = target.axis == SketchAxis::None;
+    if (center && (!sk.Origin() || target.id != sk.Origin()->id)) return false;
+    sketch::Sketch trial = sk;
+    IdGenerator next = ids;
+    const ObjectId origin = trial.EnsureOrigin(next);
+    const bool x = target.axis == SketchAxis::X;
+    bool changed = false;
+    std::vector<sketch::Constraint> implied;
+    const auto apply = [&](ConstraintType type, ObjectId a, ObjectId b) {
+        sketch::Constraint c;
+        c.type = type;
+        c.refs = {a, b, {}};
+        if (sketch::IsRedundant(trial, c)) {
+            implied.push_back(c);
+        } else {
+            trial.AddConstraint(next, c);
+            changed = true;
+        }
+    };
+    const auto onTarget = [&](ObjectId p) {
+        if (p == origin) return;
+        if (center) apply(ConstraintType::Coincident, p, origin);
+        else apply(x ? ConstraintType::Horizontal : ConstraintType::Vertical, p, origin);
+    };
+    const auto pair = [&](ObjectId a, ObjectId b) {
+        if (a == b) {
+            onTarget(a);
+            return true;
+        }
+        if (a == origin || b == origin) return false;
+        // The perpendicular bisector of the segment must be the chosen
+        // coordinate axis. No arbitrary fixed point on the grid is needed.
+        if (!center) apply(x ? ConstraintType::Vertical : ConstraintType::Horizontal, a, b);
+        ObjectId line;
+        for (const auto& l : trial.lines)
+            if ((l.start == a && l.end == b) || (l.start == b && l.end == a)) {
+                line = l.id;
+                break;
+            }
+        if (!line) line = trial.AddLine(next, a, b, true);
+        for (const auto& c : trial.constraints)
+            if (c.type == ConstraintType::Midpoint && c.refs[1] == line) {
+                onTarget(c.refs[0]);
+                return true;
+            }
+        if (center) {
+            apply(ConstraintType::Midpoint, origin, line);
+        } else {
+            sketch::Constraint mid;
+            mid.type = ConstraintType::Midpoint;
+            mid.refs[0] = trial.AddPoint(next, (trial.PositionOf(a) + trial.PositionOf(b)) * 0.5);
+            mid.refs[1] = line;
+            trial.AddConstraint(next, mid);
+            onTarget(mid.refs[0]);
+        }
+        return true;
+    };
+    if (picks.size() == 1 && !center && sk.FindPoint(picks[0])) {
+        onTarget(picks[0]);
+    } else if (picks.size() == 2 && picks[0] != picks[1]) {
+        if (sk.FindPoint(picks[0]) && sk.FindPoint(picks[1])) {
+            if (!pair(picks[0], picks[1])) return false;
+        } else {
+            const auto* a = sk.FindLine(picks[0]);
+            const auto* b = sk.FindLine(picks[1]);
+            if (!a || !b) return false;
+            Vec2 image = sk.PositionOf(a->start);
+            if (center || !x) image.x = -image.x;
+            if (center || x) image.y = -image.y;
+            const bool straight = a->start == b->start || a->end == b->end ||
+                                  (a->start != b->end && a->end != b->start &&
+                                   (sk.PositionOf(b->start) - image).Length() <= (sk.PositionOf(b->end) - image).Length());
+            if (!pair(a->start, straight ? b->start : b->end) || !pair(a->end, straight ? b->end : b->start)) return false;
+        }
+    } else {
+        return false;
+    }
+    if (!sketch::Solve(trial).converged) return false;
+    // An implied midpoint may only reach the axis after the first pair
+    // moves. Check all skipped equations on the solved geometry, including
+    // conflicts such as a fixed vertex off the axis. Keep them out of sk.
+    if (!implied.empty()) {
+        auto check = trial;
+        auto scratch = next;
+        for (const auto& c : implied) check.AddConstraint(scratch, c);
+        if (!sketch::Analyze(check).converged) return false;
+    }
+    if (!changed) {
+        if (redundant) *redundant = true;
+        return false;
+    }
+    sk = std::move(trial);
+    ids = next;
+    return true;
 }
 
 namespace {

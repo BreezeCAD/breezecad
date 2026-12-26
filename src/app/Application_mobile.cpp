@@ -16,6 +16,7 @@
 #include "core/PathText.h"
 #include "document/BzcFile.h"
 #include "document/Origin.h"
+#include "document/SketchFeature.h"
 #include "platform/Mobile.h"
 #include "platform/Paths.h"
 
@@ -91,7 +92,10 @@ bool Application::MobileBetweenFrames(double now) {
             mySettings.mobile.projectsFolderName = picked->name;
             myNotes.Success(Trf("Папка проектов: {}", picked->name));
         } else if (picked->kind == droid::PickResult::Kind::Open && !picked->uri.empty()) {
-            if (const auto local = droid::Import(picked->uri, picked->name); !local.empty()) OpenDropped(*myContext, local);
+            if (picked->uri == "breeze-rejected-assembly:")
+                myNotes.Error(Tr("Сборку можно открыть только из выбранной папки проектов"));
+            else if (const auto local = droid::Import(picked->uri, picked->name); !local.empty())
+                OpenDropped(*myContext, local);
         }
         myFramesToDraw = std::max(myFramesToDraw, 3);
     }
@@ -238,7 +242,10 @@ void Application::TestSaveBack() {
     const bool refused = s->IsModified();
     log::Info("Saveback: an unwritable document left the work unsaved {}", refused);
 
-    const bool ok = saved && written > 0 && opens && kept && healed && refused;
+    const bool assemblyRefused = droid::Import(uri, "saveback.bza").empty() && bytes(remote) == written;
+    log::Info("Saveback: assembly outside the projects folder refused {}", assemblyRefused);
+
+    const bool ok = saved && written > 0 && opens && kept && healed && refused && assemblyRefused;
     if (ok) log::Info("Saveback: ok");
     else log::Error("Saveback: FAILED");
     s->path = local;
@@ -257,6 +264,9 @@ void Application::RunTestCommands() {
             OpenDocument(*myContext, platform::AssetsDir() / "examples" / "bracket.bzc");
         } else if (c == "new") {
             NewDocument(*myContext);
+        } else if (c == "sheet-ime") {
+            myActions.Run("file.newDrawing");
+            myActions.Run("drawing.sheet");
         } else if (c == "sketch") {
             if (myWorkspace.Active() == nullptr) NewDocument(*myContext);
             if (Session* s = myWorkspace.Active()) {
@@ -291,6 +301,25 @@ void Application::RunTestCommands() {
             }
         } else if (c == "extrude") {
             myActions.Run("feature.extrude");   // its distance field: the emulator taps it (smoke-apk.sh)
+        } else if (c == "revolve-profile") {
+            // The offset rectangle has a 120π mm³ full-turn volume.
+            if (Session* s = myWorkspace.Active(); s && s->mode == EditMode::Sketch) {
+                const ObjectId sketchId = s->activeSketch;
+                if (auto* feature = s->doc.FindAs<doc::SketchFeature>(sketchId)) {
+                    sketch::Sketch& sk = feature->sketch;
+                    IdGenerator& ids = s->doc.Ids();
+                    const ObjectId p[] = {sk.AddPoint(ids, {2, 0}), sk.AddPoint(ids, {4, 0}),
+                                          sk.AddPoint(ids, {4, 10}), sk.AddPoint(ids, {2, 10})};
+                    for (int i = 0; i < 4; ++i) sk.AddLine(ids, p[i], p[(i + 1) % 4]);
+                    const ObjectId axisStart = sk.AddPoint(ids, {0, 0});
+                    const ObjectId axisEnd = sk.AddPoint(ids, {0, 10});
+                    sk.AddLine(ids, axisStart, axisEnd, true);
+                    s->doc.MarkChanged(static_cast<std::size_t>(s->doc.IndexOf(sketchId)));
+                    myActions.Run("sketch.finish");
+                    s->selectedFeature = sketchId;
+                    myActions.Run("view.fit");
+                }
+            }
         } else if (c == "numpad") {
             myShell.mobile.block1Tab = 1;
         } else if (c == "strip") {

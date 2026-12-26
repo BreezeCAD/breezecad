@@ -283,7 +283,10 @@ void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
             if (session.assembly && t.tab == LeftTab::Variables) continue;   // an assembly has no variables yet
             ImGui::SetCursorScreenPos({pos.x + (railW - ui.S(36)) / 2, y});
             const bool active = app.shell.leftTab == t.tab && !app.ops.Active();
-            if (ui::IconButton(ui, t.id, t.icon, 36, 20, t.tip, true, active)) {
+            const bool clicked = ui::IconButton(ui, t.id, t.icon, 36, 20, t.tip, true, active);
+            if (ui::probeName && session.assembly && t.tab == LeftTab::Properties)
+                ui::probeName("assembly-bom", "properties");
+            if (clicked) {
                 if (app.ops.Active()) app.Later([&app, &session] { app.ops.Commit(app, session); });
                 app.shell.measuring = false;   // its panel gives way to the one asked for
                 app.shell.leftTab = t.tab;

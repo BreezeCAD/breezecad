@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -294,7 +295,14 @@ std::vector<FolderEntry> ListProjects() {
     return out;
 }
 
-fs::path Import(const std::string& uri, const std::string& name) {
+static fs::path ImportDocument(const std::string& uri, const std::string& name, bool recoverEmpty) {
+    std::string extension = fs::u8path(name).extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool assembly = extension == ".bza";
+    if (assembly && !InProjectsTree(uri, ProjectsFolder())) {
+        log::Warn("Android: assembly must be opened from the selected projects folder");
+        return {};
+    }
     const fs::path local = LocalFor(uri, name.empty() ? std::string("document.bzc") : name);
     // Into a file beside the copy first: the copy may be the only good one.
     // Up to 0.2.3.1 a save never reached the projects folder (it kept an
@@ -321,7 +329,12 @@ fs::path Import(const std::string& uri, const std::string& name) {
         return ec ? std::uintmax_t{0} : n;
     };
     const std::uintmax_t had = size(local);
-    if (size(incoming) == 0 && had > 0) {
+    const bool empty = size(incoming) == 0;
+    if (empty && (!recoverEmpty || assembly)) {
+        fs::remove(incoming, ec);
+        return {};
+    }
+    if (empty && had > 0) {
         // The document is empty, its copy here is not: the copy is the work
         // (a save of an older version that never got there). Kept, and given
         // back to the document so the folder has it too.
@@ -341,6 +354,10 @@ fs::path Import(const std::string& uri, const std::string& name) {
     Links()[local.string()] = uri;
     SaveLinks();
     return local;
+}
+
+fs::path Import(const std::string& uri, const std::string& name) {
+    return ImportDocument(uri, name, true);
 }
 
 fs::path CreateInProjects(const std::string& name) {
@@ -397,14 +414,17 @@ fs::path Settle(const fs::path& local) {
     return settled;
 }
 
-void FetchAgain(const fs::path& local) {
-    if (!InProjects(local)) return;
+bool FetchAgain(const fs::path& local) {
+    const std::string tree = ProjectsFolder();
+    if (tree.empty() || local.parent_path() != ProjectsMirror(tree)) return true;
     const std::string name = local.filename().string();
-    for (const FolderEntry& e : ListProjects())
-        if (e.name == name) {
-            Import(e.uri, e.name);
-            return;
-        }
+    std::string uri;
+    for (const FolderEntry& entry : ListProjects()) {
+        if (entry.name != name) continue;
+        if (!uri.empty()) return false;
+        uri = entry.uri;
+    }
+    return !uri.empty() && InProjectsTree(uri, tree) && ImportDocument(uri, name, false) == local;
 }
 
 void Link(const fs::path& local, const std::string& uri) {
@@ -554,6 +574,15 @@ using mobile::Env;
 
 void SetApp(android_app* app) { mobile::gApp = app; }
 android_app* App() { return mobile::gApp; }
+
+std::string ProjectsFolderName() {
+    return mobile::WithMethod("projectsFolderName", "()Ljava/lang/String;", [](JNIEnv* env, jmethodID method) {
+        auto name = static_cast<jstring>(env->CallObjectMethod(Activity(), method));
+        std::string label = mobile::Text(env, name);
+        if (name) env->DeleteLocalRef(name);
+        return label;
+    });
+}
 
 int UnicodeChar(int deviceId, int keyCode, int metaState) {
     JNIEnv* env = Env();

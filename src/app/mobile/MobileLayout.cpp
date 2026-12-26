@@ -286,12 +286,25 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
     // taken by the touch input before ImGui, so nothing reaches the panel below.
     const bool room = contentH >= ui.S(40);
     {
-        const ImVec2 cp{pos.x + pad, y};
-        BeginArea("##block1-content", cp, {size.x - pad - 1, room ? contentH : row2Top - y}, c.panel, true);
+        ImVec2 cp{pos.x + pad, y};
+        float available = room ? contentH : row2Top - y;
+#if defined(__ANDROID__)
+        if (m.keyboardHeight > 0 && !m.numpad) {
+            const float imeTop = pos.y + size.y - std::max(m.insets.bottom, m.keyboardHeight);
+            const float bottom = std::min(cp.y + available, imeTop);
+            // A short landscape IME can leave only enough room for the editor.
+            cp.y = std::min(cp.y, std::max(pos.y + m.insets.top, bottom - ui.S(64)));
+            available = std::max(1.0f, bottom - cp.y);
+        }
+#endif
         const float width = size.x - pad - 1;
+        // The drawing tree owns a scrollable child of its own.
+        const bool drawingTree = m.block1Tab == 0 && session.drawing;
+        if (!drawingTree) BeginArea("##block1-content", cp, {width, available}, c.panel, true);
         switch (m.block1Tab) {
             case 0:
-                if (session.assembly) DrawAssemblyTree(app, session, width);
+                if (session.drawing) DrawDrawingTree(app, session, cp, {width, available});
+                else if (session.assembly) DrawAssemblyTree(app, session, width);
                 else DrawTreePanel(app, session, width);
                 break;
             case 1:
@@ -312,7 +325,7 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
                 else DrawVariablesPanel(app, session, width);
                 break;
         }
-        EndArea();
+        if (!drawingTree) EndArea();
     }
     if (m.numpad) DrawNumpad(app, {pos.x + ui.S(4) + pad, row2Top - padH + ui.S(2)}, {size.x - ui.S(8) - pad, padH - ui.S(4)});
     else m.numpadKeys.clear();
@@ -457,11 +470,12 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
 struct StatusText {
     const char* icon = nullptr;
     std::string main;   ///< the open tool, or the document
-    std::string mode;   ///< "3D-модель", "Эскиз", "Вид", "Сборка"
+    std::string mode;   ///< the document or editing mode
     bool mono = false;  ///< coordinates
 };
 
 StatusText Status(AppContext& app, Session& session) {
+    if (session.drawing) return {"doc-drawing", session.Title(), Tr("Чертёж")};
     MobileState& m = app.shell.mobile;
     StatusText st;
     st.mode = session.assembly ? Tr("Сборка")
@@ -999,6 +1013,30 @@ bool WantsPhoneLayout(const Settings& settings, const platform::Window& window) 
 #endif
 }
 
+#if defined(__ANDROID__)
+void DismissDialogIme(const AppContext& app) {
+    if (app.shell.mobile.keyboardHeight > 0.0f) platform::mobile::ShowKeyboard(false);
+}
+
+void RevealImeField(AppContext& app, float top, float bottom, bool includeTablet) {
+    const MobileState& m = app.shell.mobile;
+    if ((!m.phone && !includeTablet) || m.numpad || m.keyboardHeight <= 0) return;
+
+    const ImDrawList* draw = ImGui::GetWindowDrawList();
+    const float clipTop = draw->GetClipRectMin().y;
+    const float clipBottom = draw->GetClipRectMax().y;
+    if (clipBottom - clipTop < bottom - top) return;
+
+    const float scroll = ImGui::GetScrollY();
+    const bool concealedBelow = bottom > clipBottom && scroll < ImGui::GetScrollMaxY();
+    const bool concealedAbove = top < clipTop && scroll > 0;
+    if (concealedBelow || concealedAbove) {
+        ImGui::SetScrollFromPosY((top + bottom) * 0.5f - ImGui::GetWindowPos().y, 0.5f);
+        app.shell.animateUi = true;
+    }
+}
+#endif
+
 void DrawPhoneRoot(AppContext& app) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
@@ -1106,9 +1144,14 @@ void DrawPhoneRoot(AppContext& app) {
     const ImVec2 viewPos{vx0, m.insets.top};
     const ImVec2 viewSize{vx1 - vx0, stripBottom - stripH - m.insets.top};
     m.choices.clear();   // the tool panel (block 1) fills them again this frame
-    // A drawing on a phone: its sheet to look at (editing it — on a computer or a tablet for now).
-    if (session->drawing) DrawDrawingSheet(app, *session, viewPos, viewSize);
-    else DrawViewport(app, *session, viewPos, viewSize);
+    if (session->drawing) {
+        // The sheet's guidance goes below the top islands, including enlarged ones.
+        const auto topIsland = [&](const IslandPlace& island, float height) {
+            return island.bottom ? 0.0f : ui.S((height + 8.0f) * static_cast<float>(island.scale) + 4.0f);
+        };
+        DrawDrawingSheet(app, *session, viewPos, viewSize,
+                         std::max({topIsland(ms.undoIsland, kIsland), topIsland(ms.tabsIsland, kIsland), topIsland(ms.cubeIsland, 44)}));
+    } else DrawViewport(app, *session, viewPos, viewSize);
     DrawStrip(app, {vx0, stripBottom - stripH}, {vx1 - vx0, stripH});
     DrawBlock1(app, *session, {b1x, 0}, {w1, H}, !lefty, logoInBrow);
     DrawBlock2(app, *session, {b2x, 0}, {w2, H}, !lefty, ms.iconsOnly);
@@ -1283,6 +1326,17 @@ void DrawSaveAsk(AppContext& app) {
     ImGui::SetNextWindowSize({w, 0});
     ui::FontScope font(ui.fonts.body);
     if (!ImGui::BeginPopupModal("##save-ask", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const auto& style = ImGui::GetStyle();
+    const float actionHeight = ui.S(40);
+    if (m.keyboardHeight > 0.0f) {
+        const float safeBottom = io.DisplaySize.y - std::max(m.insets.bottom, m.keyboardHeight);
+        const float footerHeight = actionHeight + style.WindowPadding.y + style.ItemSpacing.y;
+        const float bodyHeight = std::max(1.0f, safeBottom - ImGui::GetCursorScreenPos().y - footerHeight);
+        ImGui::SetNextWindowSizeConstraints({0.0f, 0.0f}, {io.DisplaySize.x, bodyHeight});
+    }
+    // Use the same input window when the keyboard opens, so the name field keeps focus.
+    ImGui::BeginChild("##save-body", {0.0f, 0.0f},
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize);
     const char* ext = session->drawing ? ".bzd" : session->assembly ? ".bza" : ".bzc";
     ImGui::PushFont(ui.fonts.strong);
     ImGui::TextUnformatted(session->drawing ? Tr("Сохранить чертёж") : session->assembly ? Tr("Сохранить сборку") : Tr("Сохранить деталь"));
@@ -1292,12 +1346,19 @@ void DrawSaveAsk(AppContext& app) {
     // No characters a file name cannot have.
     std::erase_if(a.name, [](char ch) { return std::strchr("/\\:*?\"<>|", ch) != nullptr; });
     const float extW = ImGui::CalcTextSize(ext).x + ui.S(10);
-    ImGui::SetNextItemWidth(w - ui.S(24) - extW);
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - extW));
     if (a.focus) {
         ImGui::SetKeyboardFocusHere();
         a.focus = false;
     }
     const bool entered = ImGui::InputText("##save-name", &a.name, ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+#if defined(__ANDROID__)
+    static const bool imeCheck = platform::mobile::TestCommands().find(",ime-check") != std::string::npos;
+    if (imeCheck) {
+        log::Info("IME smoke: save-field {} {:.1f} {:.1f} {:.1f} {}",
+                  ImGui::IsItemActive(), ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y, m.keyboardHeight, a.name);
+    }
+#endif
     ImGui::SameLine();
     ImGui::TextDisabled("%s", ext);
     ImGui::Spacing();
@@ -1324,7 +1385,7 @@ void DrawSaveAsk(AppContext& app) {
     // The folder's row: a tap opens the system's folder picker.
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float rh = ui.S(40), rw = w - ui.S(24);
+        const float rh = ui.S(40), rw = ImGui::GetContentRegionAvail().x;
         const bool tapped = ImGui::InvisibleButton("##save-folder", {rw, rh});
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(p, {p.x + rw, p.y + rh}, ui::ToU32(ImGui::IsItemActive() ? c.pressed : c.field), ui.S(10));
@@ -1346,15 +1407,27 @@ void DrawSaveAsk(AppContext& app) {
         ImGui::TextWrapped("%s", Trf("«{}» уже есть в папке — сохранение заменит его", file).c_str());
         ImGui::PopStyleColor();
     }
-    ImGui::Spacing();
-    const float bw = (w - ui.S(24) - ui.S(8)) / 2;
-    bool cancel = ui::SecondaryButton(ui, "##save-cancel", Tr("Отмена"), nullptr, {bw, ui.S(40)});
+#if defined(__ANDROID__)
+    const float bodyScrollMax = imeCheck ? ImGui::GetScrollMaxY() : 0.0f;
+    const float bodyScroll = imeCheck ? ImGui::GetScrollY() : 0.0f;
+#endif
+    ImGui::EndChild();
+    const float bw = (ImGui::GetContentRegionAvail().x - ui.S(8)) / 2;
+    bool cancel = ui::SecondaryButton(ui, "##save-cancel", Tr("Отмена"), nullptr, {bw, actionHeight});
     ImGui::SameLine(0, ui.S(8));
     const bool canSave = haveFolder && !a.name.empty();
     ImGui::BeginDisabled(!canSave);
-    const bool save = ui::PrimaryButton(ui, "##save-ok", exists ? Tr("Заменить") : Tr("Сохранить"), nullptr, {bw, ui.S(40)}) ||
+    const bool save = ui::PrimaryButton(ui, "##save-ok", exists ? Tr("Заменить") : Tr("Сохранить"), nullptr, {bw, actionHeight}) ||
                       (entered && canSave);
     ImGui::EndDisabled();
+#if defined(__ANDROID__)
+    if (imeCheck) {
+        const auto* draw = ImGui::GetWindowDrawList();
+        log::Info("IME smoke: save-footer {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}",
+                  m.keyboardHeight, ImGui::GetIO().DisplaySize.y, ImGui::GetItemRectMin().y,
+                  ImGui::GetItemRectMax().y, draw->GetClipRectMin().y, bodyScrollMax, bodyScroll);
+    }
+#endif
     if (save) {
 #if defined(BZ_MOBILE)
         const std::filesystem::path local = platform::mobile::CreateInProjects(file);
@@ -1372,6 +1445,11 @@ void DrawSaveAsk(AppContext& app) {
     if (cancel) {
         a.open = false;
         ImGui::CloseCurrentPopup();
+#if defined(__ANDROID__)
+        // This dialog owns the system IME. Dismiss it on the same frame as the modal.
+        DismissDialogIme(app);
+        if (imeCheck) log::Info("IME smoke: save-closed");
+#endif
     }
     ImGui::EndPopup();
 }

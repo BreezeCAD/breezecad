@@ -1,8 +1,10 @@
 // STEP, STL and 3MF export of Model bodies.
 
 #include "core/PathText.h"
+#include "kernel/occt/Import.h"
 #include "kernel/occt/ModelImpl.h"
 
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -51,10 +53,15 @@ TopoDS_Compound Compound(const std::vector<Body>& bodies) {
 std::vector<Triangle> Triangulate(const std::vector<Body>& bodies, MeshQuality quality) {
     std::vector<Triangle> triangles;
     for (const Body& body : bodies) {
-        // Not in parallel: a fault in OCCT's worker threads is not caught (see SetUpOcct).
-        // A mesh body already is triangles.
-        if (!body.mesh) BRepMesh_IncrementalMesh mesher(body.shape, quality.chordal, false, quality.angular, false);
-        for (TopExp_Explorer it(body.shape, TopAbs_FACE); it.More(); it.Next()) {
+        // Meshing shared faces changes the bounds read from the live assembly.
+        // Copy just the topology. A placed mesh can be wrapped in a compound.
+        TopoDS_Shape shape = body.shape;
+        if (!body.mesh && !occt::IsMesh(shape)) {
+            shape = BRepBuilderAPI_Copy(body.shape, false, false).Shape();
+            // Not in parallel: a fault in OCCT's worker threads is not caught (see SetUpOcct).
+            BRepMesh_IncrementalMesh mesher(shape, quality.chordal, false, quality.angular, false);
+        }
+        for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
             const TopoDS_Face face = TopoDS::Face(it.Current());
             TopLoc_Location location;
             const Handle(Poly_Triangulation) mesh = BRep_Tool::Triangulation(face, location);

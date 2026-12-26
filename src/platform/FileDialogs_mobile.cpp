@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -83,23 +84,32 @@ std::string MimeOf(const std::string& extension) {
 
 } // namespace
 
-std::string FileDialogProblem() { return {}; }
+namespace {
+std::string openProblem;
+}
+
+std::string FileDialogProblem() { return std::exchange(openProblem, {}); }
 
 std::optional<fs::path> ShowOpenDialog(const std::string&, const std::vector<FileFilter>& filters, const fs::path&) {
     // Images get the gallery's types; anything else any file (a .bzc has no MIME type of its own).
     std::vector<std::string> mimes;
     for (const FileFilter& f : filters)
         if (f.pattern.find("*.png") != std::string::npos) mimes = {"image/*"};
+    openProblem.clear();
     mobile::PickToOpen(mimes);
     const auto picked = Wait(mobile::PickResult::Kind::Open);
     if (!picked || picked->uri.empty()) return std::nullopt;
+    if (picked->uri == "breeze-rejected-assembly:") {
+        openProblem = "Сборку можно открыть только из выбранной папки проектов";
+        return std::nullopt;
+    }
     fs::path local = mobile::Import(picked->uri, picked->name);
     if (local.empty()) return std::nullopt;
     return local;
 }
 
 std::optional<fs::path> ShowSaveDialog(const std::string&, const fs::path& suggested, const std::vector<FileFilter>&,
-                                       const std::string& extension) {
+                                       const std::string& extension, fs::path*) {
     std::string name = suggested.filename().string();
     if (!extension.empty() && !Lower(name).ends_with(Lower(extension))) name += extension;
     // Documents and exports go to the projects folder without asking, once
@@ -136,7 +146,7 @@ std::string BesideProblem(const fs::path& document) {
            "(меню → «Папка проектов…») и сохраните сборку в неё";
 }
 
-void RefreshDocument(const fs::path& file) { mobile::FetchAgain(file); }
+bool RefreshDocument(const fs::path& file) { return mobile::FetchAgain(file); }
 
 bool FileWritten(const fs::path& file) {
     // A file of the app's own (the cache, a share) has no document elsewhere.

@@ -39,6 +39,14 @@ bool WantsPhoneLayout(const Settings& settings, const platform::Window& window);
 /// The whole window in the phone layout (instead of Application::DrawRoot).
 void DrawPhoneRoot(AppContext& app);
 
+#if defined(__ANDROID__)
+/// Reveal an active field in the system-keyboard-limited scroll area.
+/// Tablet callers opt in only after constraining their own dialog to the IME insets.
+void RevealImeField(AppContext& app, float top, float bottom, bool includeTablet = false);
+/// Dismiss the system IME when the modal that owns its input closes.
+void DismissDialogIme(const AppContext& app);
+#endif
+
 /// The error screen after a crash or a hang last time (Android, layer 3).
 void DrawLastCrash(AppContext& app);
 

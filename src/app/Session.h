@@ -54,6 +54,8 @@ public:
     AssemblyState& MakeAssembly();
     /// The kind of document (doc::DocumentTypes): "part", "assembly" or "drawing".
     std::string_view DocumentType() const;
+    /// Counts the component instances or part features displayed in the header.
+    std::size_t HeaderObjectCount() const { return assembly ? assembly->assembly.components.size() : doc.FeatureCount(); }
 
     /// Counts every change of the content (autosave).
     std::uint64_t ContentRevision() const;
@@ -81,6 +83,14 @@ public:
     /// Faces chosen in the view (part, Model mode): what the context menu
     /// acts on. Kept by reference, so they follow the part when it changes.
     std::vector<render::SelectedFace> selectedFaces;
+
+    /// Show cached bodies before this step, or the final model when there is no cutoff.
+    std::optional<std::size_t> ViewBefore(ObjectId ghost = {}) const {
+        const ObjectId feature = mode == EditMode::Sketch ? activeSketch : ghost;
+        if (!feature) return std::nullopt;
+        if (const int index = doc.IndexOf(feature); index >= 0) return static_cast<std::size_t>(index);
+        return std::nullopt;
+    }
 
     // --- autosave bookkeeping ---
     double        unsavedSince      = -1.0;   ///< time of the first unsaved change, -1 = clean

@@ -124,7 +124,7 @@ void DrawSketchArc(ui::Ui& ui, ImDrawList* dl, const SketchView& view, Vec2 cent
     InkedPolyline(ui, dl, ArcPoints(view, center, radius, a0, a1), color, width, dashed ? LinePattern::Dashed : LinePattern::Solid);
 }
 
-void DrawSketchGrid(ui::Ui& ui, ImDrawList* dl, const SketchView& view, double step) {
+void DrawSketchGrid(ui::Ui& ui, ImDrawList* dl, const SketchView& view, double step, SketchAxis hover) {
     // Visible part of the plane: unproject the viewport corners.
     double minX = 1e300, minY = 1e300, maxX = -1e300, maxY = -1e300;
     for (const ImVec2 corner : {view.vf.min, ImVec2{view.vf.max.x, view.vf.min.y}, view.vf.max, ImVec2{view.vf.min.x, view.vf.max.y}}) {
@@ -140,21 +140,26 @@ void DrawSketchGrid(ui::Ui& ui, ImDrawList* dl, const SketchView& view, double s
     maxX = std::min(maxX, limit);
     minY = std::max(minY, -limit);
     maxY = std::min(maxY, limit);
-    if ((maxX - minX) / step > 400 || (maxY - minY) / step > 400) return;
+    const bool dense = (maxX - minX) / step > 400 || (maxY - minY) / step > 400;
 
     const ImU32 minor = ui::ToU32(ui.C().sketchGrid), major = ui::ToU32(ui.C().sketchGridMajor);
     const float w = ui.S(1.0f);
-    for (double x = std::floor(minX / step) * step; x <= maxX; x += step) {
+    for (double x = std::floor(minX / step) * step; !dense && x <= maxX; x += step) {
         const bool isMajor = std::abs(std::fmod(std::round(x / step), 5.0)) < 0.5;
         dl->AddLine(view.ToScreen({x, minY}), view.ToScreen({x, maxY}), isMajor ? major : minor, w);
     }
-    for (double y = std::floor(minY / step) * step; y <= maxY; y += step) {
+    for (double y = std::floor(minY / step) * step; !dense && y <= maxY; y += step) {
         const bool isMajor = std::abs(std::fmod(std::round(y / step), 5.0)) < 0.5;
         dl->AddLine(view.ToScreen({minX, y}), view.ToScreen({maxX, y}), isMajor ? major : minor, w);
     }
     // Sketch axes through the origin.
-    dl->AddLine(view.ToScreen({minX, 0}), view.ToScreen({maxX, 0}), ui::ToU32(ui.C().axisX.WithAlpha(0.35f)), ui.S(1.2f));
-    dl->AddLine(view.ToScreen({0, minY}), view.ToScreen({0, maxY}), ui::ToU32(ui.C().axisY.WithAlpha(0.35f)), ui.S(1.2f));
+    const auto axis = [&](SketchAxis id, Vec2 a, Vec2 b, Color color) {
+        const bool hot = hover == id;
+        dl->AddLine(view.ToScreen(a), view.ToScreen(b), ui::ToU32(hot ? ui.C().sketchHover : color.WithAlpha(0.35f)),
+                    ui.S(hot ? 2.4f : 1.2f));
+    };
+    axis(SketchAxis::X, {minX, 0}, {maxX, 0}, ui.C().axisX);
+    axis(SketchAxis::Y, {0, minY}, {0, maxY}, ui.C().axisY);
 }
 
 void DrawDimension(ui::Ui& ui, ImDrawList* dl, const SketchView& view, const DimensionLayout& layout, Color color,
@@ -445,12 +450,13 @@ void DrawSketch(ui::Ui& ui, ImDrawList* dl, const doc::SketchFeature& feature, c
     // Points: curve ends, centres and lone points.
     for (const auto& p : sk.points) {
         const ImVec2 at = view.ToScreen(p.pos);
+        const bool hot = style.hover == p.id || Contains(style.selection, p.id) || Contains(style.picked, p.id);
         if (p.isOrigin) {
-            dl->AddCircleFilled(at, ui.S(3.5f), ui::ToU32(c.axisZ));
-            dl->AddCircle(at, ui.S(6), ui::ToU32(c.axisZ.WithAlpha(0.6f)), 16, ui.S(1.2f));
+            const Color ink = hot ? curveColor(p.id, false, false) : c.axisZ;
+            dl->AddCircleFilled(at, ui.S(3.5f), ui::ToU32(ink));
+            dl->AddCircle(at, ui.S(6), ui::ToU32(hot ? ink : ink.WithAlpha(0.6f)), 16, ui.S(hot ? 2.0f : 1.2f));
             continue;
         }
-        const bool hot = style.hover == p.id || Contains(style.selection, p.id) || Contains(style.picked, p.id);
         const Color ring = curveColor(p.id, false, p.projected);
         const float r = ui.S(hot ? 4.5f : 3.0f);
         dl->AddCircleFilled(at, r, ui::ToU32(defined(p.id) && !hot ? ring : c.panel));

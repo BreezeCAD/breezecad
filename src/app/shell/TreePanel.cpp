@@ -39,6 +39,13 @@
 #include "ui/Menus.h"
 #include "ui/Widgets.h"
 
+#if defined(__ANDROID__)
+#include "app/mobile/MobileLayout.h"
+#include "core/Log.h"
+#include "platform/Mobile.h"
+#include <cstring>
+#endif
+
 #include <optional>
 #include <unordered_map>
 
@@ -145,7 +152,7 @@ RowResult Row(AppContext& app, const char* id, const std::string& name, const Ro
     const ui::ThemeColors& c = ui.C();
     RowResult r;
     // Compact rows on a desktop; a finger needs the taller ones.
-    const float h = app.shell.mobile.phone ? ui.S(30) : ui.S(22);
+    const float h = app.shell.mobile.phone ? ui.S(28) : ui.S(22);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::PushID(id);
     r.clicked = ImGui::InvisibleButton("##row", {width, h}, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
@@ -293,6 +300,21 @@ void ToggleHidden(Session& session, ObjectId id) {
     session.Execute(doc::SetHidden(id, !f->hidden, f->hidden ? Trf("Показать {}", f->name) : Trf("Скрыть {}", f->name)));
 }
 
+#if defined(__ANDROID__)
+void ObserveImeItem(const AppContext& app, const doc::Feature& feature, const char* item) {
+    static const bool enabled = platform::mobile::TestCommands().find(",ime-check") != std::string::npos;
+    if (!enabled || feature.Type() != doc::ExtrudeFeature::kType) return;
+    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    if (std::strcmp(item, "field") == 0) {
+        log::Info("IME smoke: field {} {} {:.1f} {:.1f} {:.1f} {}",
+                  feature.id.value, ImGui::IsItemActive(), lo.y, hi.y,
+                  app.shell.mobile.keyboardHeight, app.shell.renameText);
+    } else if (ImGui::IsItemVisible()) {
+        log::Info("IME smoke: {} {} {:.0f} {:.0f}", item, feature.id.value, (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+    }
+}
+#endif
+
 void ContextMenu(AppContext& app, Session& session, const doc::Feature& f, std::size_t index) {
     ui::Ui& ui = app.ui;
     ui::MenuStyle style(ui);   // before Begin: must outlive the End call
@@ -304,7 +326,11 @@ void ContextMenu(AppContext& app, Session& session, const doc::Feature& f, std::
         if (ui::MenuItem(ui, Tr("Редактировать эскиз"), nullptr, "tree-sketch"))
             app.Later([&app, &session, sk] { EditFeature(app, session, sk); });
     }
-    if (ui::MenuItem(ui, Tr("Переименовать"), "F2", "ui-rename")) {
+    const bool renameClicked = ui::MenuItem(ui, Tr("Переименовать"), "F2", "ui-rename");
+#if defined(__ANDROID__)
+    ObserveImeItem(app, f, "rename");
+#endif
+    if (renameClicked) {
         app.shell.renaming = id;
         app.shell.renameText = f.name;
         app.shell.renameFocus = true;
@@ -414,7 +440,7 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
     ImGui::SetCursorPosX(ui.S(6));
     ImGui::BeginGroup();
     // Rows packed close: the tree of a long part fits without scrolling.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, app.shell.mobile.phone ? ui.S(4) : ui.S(1)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, ui.S(1)});
     ImGui::Dummy({0, ui.S(4)});
     app.shell.hoveredTreeItem = {};
 
@@ -503,6 +529,12 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
             // Inline rename: Enter or clicking away applies, Esc cancels.
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ui.S(36) + ui.S(14) * static_cast<float>(std::max(0, depth - 1)));
             ui::TextField(ui, "##rename", app.shell.renameText, rowW - ui.S(48), nullptr, app.shell.renameFocus);
+#if defined(__ANDROID__)
+            if (ImGui::IsItemActive()) {
+                mobile::RevealImeField(app, ImGui::GetItemRectMin().y, ImGui::GetItemRectMax().y);
+            }
+            ObserveImeItem(app, f, "field");
+#endif
             app.shell.renameFocus = false;
             const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape);
             if (escape) {
@@ -524,6 +556,9 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
             return true;
         }
         const RowResult r = Row(app, "##feature", f.name, style, rowW);
+#if defined(__ANDROID__)
+        ObserveImeItem(app, f, "tree");
+#endif
         ContextMenu(app, session, f, index);
         // Rows accept the dragged end-of-part marker.
         if (ImGui::BeginDragDropTarget()) {
@@ -693,7 +728,7 @@ void DrawAssemblyTree(AppContext& app, Session& session, float width) {
     ImGui::SetCursorPosX(ui.S(6));
     ImGui::BeginGroup();
     // Rows packed close: the tree of a long part fits without scrolling.
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, app.shell.mobile.phone ? ui.S(4) : ui.S(1)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, ui.S(1)});
     ImGui::Dummy({0, ui.S(4)});
     app.shell.hoveredTreeItem = {};
     {

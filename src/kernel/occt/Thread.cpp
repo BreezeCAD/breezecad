@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numbers>
 
 namespace bz::kernel::occt {
 namespace {
@@ -35,6 +36,7 @@ namespace {
 // ISO 68-1: fundamental triangle height H = 0.866P; an external thread is
 // 17/24 H deep (0.6134P), an internal one 5/8 H (0.5413P, from the minor
 // diameter a tap drill leaves to the nominal one).
+// Preserve the rounded factors for unversioned documents and size lookup.
 constexpr double kExternalDepth = 0.6134;
 constexpr double kInternalDepth = 0.5413;
 constexpr double kOvershoot = 0.1;   // of the pitch: the groove starts this far outside the surface
@@ -115,6 +117,7 @@ namespace {
 struct Layout {
     Site   site;
     double pitch = 0, depth = 0;
+    double half = 0, root = 0; ///< half-widths at the overshoot and at the groove floor
     double crest = 0;          ///< radius the thread is made at: the major (shaft) or minor (hole) radius
     double begin = 0, end = 0; ///< along `axis` from the face's axis point
     Vec3   axis, across;
@@ -153,7 +156,9 @@ Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     if (!found) return found.GetError();
     l.site = *found;
     const Site& s = l.site;
-    l.depth = (s.external ? kExternalDepth : kInternalDepth) * l.pitch;
+    const double height = std::numbers::sqrt3 * l.pitch / 2;
+    l.depth = f.legacyProfile ? (s.external ? kExternalDepth : kInternalDepth) * l.pitch
+                              : (s.external ? 17.0 / 24 : 5.0 / 8) * height;
     l.side = s.external ? -1.0 : 1.0;
     // A chosen standard size wins over the face: a shaft is cut down to
     // it, a hole bored out to its minor diameter.
@@ -177,16 +182,36 @@ Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     l.end = l.begin + length;
     const Vec3& axis = l.axis;
     l.across = std::abs(axis.z) < 0.9 ? axis.Cross({0, 0, 1}).Normalized() : axis.Cross({1, 0, 0}).Normalized();
+    const double slope = std::tan(kPi / 6);
+    const double over = kOvershoot * l.pitch;
+    if (f.legacyProfile) {
+        l.half = (l.depth + over) * slope;
+    } else {
+        // At the basic pitch plane the tooth and gap are each P/2 wide.
+        // Shaft crest P/8, bore crest P/4. Start a bore opposite the shaft.
+        const double mouth = (s.external ? 7.0 / 16 : 3.0 / 8) * l.pitch;
+        l.root = mouth - l.depth * slope;
+        l.half = mouth + over * slope;
+        if (!s.external) {
+            l.across = -l.across;
+            // Coincident swept flanks give unstable booleans. Relieve the
+            // bore tool radially, keeping the minor diameter and flank angle.
+            // Half the radial relief acts normal to a flank: allow twice the
+            // combined 0.0001 mm sweep tolerances, capped for tiny pitches.
+            const double relief = std::min(0.0008, 0.01 * l.pitch);
+            l.depth += relief;
+            l.half += relief * slope;
+        }
+    }
     // An open end (the tip of a shaft, the mouth of a hole): the groove
     // runs out past it. A closed one (a shoulder, the bottom of a blind
     // hole): the groove stops short of it rather than cutting into it.
-    const double half = (l.depth + kOvershoot * l.pitch) * std::tan(kPi / 6);
     const auto open = [&](double along, double outward) {
         const Vec3 p = s.axisPoint + axis * (along + outward * std::min(0.2 * l.pitch, 0.5)) + l.across * (s.radius + l.side * l.depth / 2);
         return !Inside(body, p, axis, l.across);
     };
-    l.begin += open(l.begin, -1) ? -l.pitch : half;
-    if (length >= faceLength - 1e-9) l.end += open(l.end, 1) ? l.pitch : -half;
+    l.begin += open(l.begin, -1) ? -l.pitch : l.half;
+    if (length >= faceLength - 1e-9) l.end += open(l.end, 1) ? l.pitch : -l.half;
     if (l.end - l.begin < l.pitch) return Error{"Грань слишком короткая для резьбы с таким шагом"};
     if ((l.end - l.begin) / l.pitch > 1000) return Error{"Слишком много витков (больше 1000)"};
     return l;
@@ -230,21 +255,24 @@ Expected<TopoDS_Shape> ThreadTool(const TopoDS_Shape& body, const doc::ThreadFea
         const Expected<TopoDS_Wire> helix = Helix(l, l.crest, f.leftHanded);
         if (!helix) return helix.GetError();
 
-        // The 60° groove in the plane through the axis at the helix start:
-        // its base a little outside the surface, its tip `depth` into the material.
+        // Section in the axial plane. Continue the flanks outside the stock.
         const double over = kOvershoot * l.pitch;
-        const double half = (l.depth + over) * std::tan(kPi / 6);
         const Vec3 origin = l.site.axisPoint + l.axis * l.begin;
         const auto at = [&](double radial, double along) {
             const Vec3 p = origin + l.across * (l.crest + radial) + l.axis * along;
             return gp_Pnt(p.x, p.y, p.z);
         };
-        BRepBuilderAPI_MakePolygon triangle(at(-l.side * over, -half), at(-l.side * over, half), at(l.side * l.depth, 0), true);
-        if (!triangle.IsDone()) return Error{"Резьба: не удалось построить профиль"};
+        BRepBuilderAPI_MakePolygon profile;
+        profile.Add(at(-l.side * over, -l.half));
+        profile.Add(at(-l.side * over, l.half));
+        profile.Add(at(l.side * l.depth, l.root));
+        if (!f.legacyProfile) profile.Add(at(l.side * l.depth, -l.root));
+        profile.Close();
+        if (!profile.IsDone()) return Error{"Резьба: не удалось построить профиль"};
 
         BRepOffsetAPI_MakePipeShell sweep(*helix);
         sweep.SetMode(gp_Dir(l.axis.x, l.axis.y, l.axis.z));
-        sweep.Add(triangle.Wire(), false, false);
+        sweep.Add(profile.Wire(), false, false);
         sweep.Build();
         if (!sweep.IsDone() || !sweep.MakeSolid()) return Error{"Резьба не строится с такими размерами"};
         TopoDS_Shape tool = sweep.Shape();

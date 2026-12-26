@@ -1,0 +1,5 @@
+#!/bin/sh
+# Scripted response for portable-file-dialogs, enabled only by asm_save_picker.
+set -eu
+printf '%s\n' "$@" > "$BZ_PICKER/args"
+cat "$BZ_PICKER/response"

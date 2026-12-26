@@ -14,6 +14,7 @@
 #include <gp_Ax2.hxx>
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace bz::kernel::occt {
@@ -25,9 +26,7 @@ gp_Pnt ToPnt(Vec3 v) { return {v.x, v.y, v.z}; }
 gp_Dir ToDir(Vec3 v) { return {v.x, v.y, v.z}; }
 
 /// Longer than any straight line through the body.
-double Diagonal(const TopoDS_Shape& body) {
-    Bnd_Box box;
-    BRepBndLib::Add(body, box);
+double Diagonal(const Bnd_Box& box) {
     return box.IsVoid() ? 1000.0 : std::sqrt(box.SquareExtent()) * 2 + 10;
 }
 
@@ -61,8 +60,14 @@ Status CheckSizes(const doc::HoleFeature& f) {
     // the bottom and the bottom came out wrong (#26).
     if (!f.throughAll && f.type == doc::HoleType::Counterbore && f.headDepth.value >= f.depth.value)
         return Error{"Цековка глубже отверстия: увеличьте глубину отверстия или уменьшите цековку"};
-    if (!f.throughAll && f.type == doc::HoleType::Countersink && (f.sinkDiameter.value - f.diameter.value) / 2 >= f.depth.value)
-        return Error{"Зенковка глубже отверстия: увеличьте глубину отверстия или уменьшите зенковку"};
+    if (!f.throughAll && f.type == doc::HoleType::Countersink) {
+        const double coneDepth = (f.sinkDiameter.value - f.diameter.value) / 2;
+        // Decimal inputs can round in opposite directions. Bound the subtraction
+        // error at the scale of the diameters, even for a shallow countersink.
+        const double roundoff = std::numeric_limits<double>::epsilon() * f.sinkDiameter.value;
+        if (f.depth.value - coneDepth <= roundoff)
+            return Error{"Зенковка глубже отверстия: увеличьте глубину отверстия или уменьшите зенковку"};
+    }
     return Status::Ok();
 }
 
@@ -75,11 +80,21 @@ Expected<TopoDS_Shape> HoleTools(const TopoDS_Shape& body, const doc::HoleFeatur
     if (!plane) return Error{"Грань отверстия не найдена: модель изменилась слишком сильно"};
     const Frame& frame = *plane;
     const Vec3 down = -frame.normal;
-    const double depth = f.throughAll ? Diagonal(body) : f.depth.value;
     try {
+        const bool manualGroup = !f.sketch && f.concentric.empty() && f.centres.size() > 1;
+        Bnd_Box stock;
+        if (f.throughAll || manualGroup) BRepBndLib::Add(body, stock);
+        const double depth = f.throughAll ? Diagonal(stock) : f.depth.value;
         TopoDS_Shape tools;
         for (Vec2 c : f.centres) {
             const TopoDS_Shape tool = HoleTool(f, frame.ToWorld(c), down, depth);
+            // Once fused, a drill clear of the stock can hide behind a successful
+            // cut at another centre. Check the whole tool, including its head.
+            if (manualGroup && !stock.IsVoid()) {
+                Bnd_Box reach;
+                BRepBndLib::Add(tool, reach);
+                if (!reach.IsVoid() && stock.IsOut(reach)) return Error{"Под отверстием нет материала"};
+            }
             tools = tools.IsNull() ? tool : BRepAlgoAPI_Fuse(tools, tool).Shape();
         }
         return tools;

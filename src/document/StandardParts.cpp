@@ -446,7 +446,8 @@ X N(double v) { return {Num(v), v}; }
 X operator+(const X& a, const X& b) { return {a.text + " + " + b.text, a.v + b.v}; }
 X operator-(const X& a, const X& b) { return {a.text + " - (" + b.text + ")", a.v - b.v}; }
 X operator*(const X& a, double k) { return {"(" + a.text + ") * " + Num(k), a.v * k}; }
-X operator/(const X& a, double k) { return {"(" + a.text + ") / " + Num(k), a.v / k}; }
+// Divisors go into the saved formula. Rounding sqrt(3) to 1.73 stretches hexagons on rebuild.
+X operator/(const X& a, double k) { return {std::format("({}) / {}", a.text, k), a.v / k}; }
 X Half(const X& a) { return a.text.find_first_of("+-*/ ") == std::string::npos ? X{a.text + "/2", a.v / 2} : a / 2; }
 
 /// Signed sketch coordinates: a magnitude with a direction, so the
@@ -1187,6 +1188,16 @@ std::vector<InputInfo> Inputs(const StandardInfo& s) {
 std::string_view SizeTitle(const StandardInfo& s) {
     const PackKind* k = PackKindOf(s.kind);
     return k ? std::string_view(k->sizeTitle) : std::string_view{};
+}
+
+bool MatchesMetricThreadCache(const Document& doc, std::string_view designation) {
+    if (designation.empty() || doc.info.designation != designation) return false;
+    const auto& features = doc.Features();
+    for (std::size_t i = 0; i < features.size() && doc.IsActive(i); ++i) {
+        const auto* thread = dynamic_cast<const ThreadFeature*>(features[i].get());
+        if (thread && !thread->suppressed && thread->face && !thread->cosmetic && !thread->legacyProfile) return true;
+    }
+    return false;
 }
 
 namespace {

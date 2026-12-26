@@ -213,8 +213,13 @@ bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Se
     // Its parts as they are now in their folder (Android: fetched again from
     // the projects folder — they may come from a computer).
     if ((*loaded)->assembly)
-        for (const assembly::Component& c : (*loaded)->assembly->assembly.components)
-            platform::RefreshDocument(assembly::ResolvePartPath(file, c.path));
+        for (const assembly::Component& c : (*loaded)->assembly->assembly.components) {
+            const auto part = assembly::ResolvePartPath(file, c.path);
+            if (platform::RefreshDocument(part)) continue;
+            lastOpenError = Trf("Не удалось обновить деталь «{}» из папки проектов", ToUtf8(part.filename()));
+            notes.Error(lastOpenError);
+            return false;
+        }
     sessions.push_back(std::move(*loaded));
     Activate(static_cast<int>(sessions.size()) - 1);
     settings.AddRecent(file);
@@ -236,6 +241,7 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
     // A part edited in an assembly is saved with it (into its copy beside it).
     if (session.host) return Save(*session.host, saveAs, notes, settings);
     std::filesystem::path target = session.path;
+    std::filesystem::path selected;
     if (target.empty() || saveAs) {
         if (const std::string problem = platform::FileDialogProblem(); !problem.empty()) {
             notes.Error(problem);
@@ -245,65 +251,97 @@ bool Workspace::Save(Session& session, bool saveAs, Notifications& notes, Settin
         const std::string ext = type ? type->extension : std::string(".bzc");
         const std::string name = session.assembly ? Tr("Сборка BreezeCAD") : Tr("Деталь BreezeCAD");
         const auto chosen = platform::ShowSaveDialog(Tr("Сохранить документ"), SaveFolder(session, settings) / PathFromUtf8(session.Title() + ext),
-                                                     {{name, "*" + ext}}, ext);
+                                                     {{name, "*" + ext}}, ext, &selected);
         if (!chosen) return false;
         target = *chosen;
     }
     const bool asked = target != session.path;
-    const bool saved = SaveTo(session, target, notes, settings);
+    const bool saved = SaveTo(session, target, notes, settings, nullptr, selected);
     if (saved && asked) settings.lastSaveFolder = target.parent_path();
     return saved;
 }
 
 bool Workspace::GatherParts(Session& session, const std::filesystem::path& from, const std::filesystem::path& to,
                             Notifications& notes) {
-    if (!session.assembly) return true;
-    assembly::PartFolder folder;
-    folder.newFile = [&to](const std::string& name) { return platform::NewFileBeside(to, name); };
-    folder.written = [](const std::filesystem::path& file) { return platform::FileWritten(file); };
-    folder.subfolders = platform::PartsInSubfolders();
-    const assembly::GatherResult gathered = assembly::GatherParts(session.assembly->assembly, from, to, folder);
-    for (const std::string& p : gathered.problems) notes.Error(Tr(p));
-    if (!gathered.copied.empty()) {
-        std::string names;
-        for (const std::string& n : gathered.copied) names += (names.empty() ? "" : ", ") + n;
-        notes.Info(Trf("Детали скопированы в папку сборки: {}", names));
-        log::Info("Assembly {}: parts copied beside it: {}", ToUtf8(to.filename()), names);
-    }
-    if (!gathered.ok)
-        if (const std::string why = platform::BesideProblem(to); !why.empty()) notes.Error(Tr(why));
-    return gathered.ok;
+    return !session.assembly || GatherAssemblyParts(session.assembly->assembly, from, to, notes);
 }
 
 bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested, Notifications& notes, Settings& settings,
-                       std::string* error) {
+                       std::string* error, const std::filesystem::path& selected) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
-    // One tab owns its open file, including when the target is an alias.
-    const auto isOpenElsewhere = [&](const std::filesystem::path& file) {
+    // Check without releasing any in-memory parts: a failed save must preserve undo.
+    const auto isProtectedTarget = [&](const std::filesystem::path& file) {
+        const auto namesPart = [&](const std::filesystem::path& part) {
+            // Before its first save the part has a name but no file identity.
+            const bool sameEntry = part.filename() == file.filename() && SameFile(part.parent_path(), file.parent_path());
+            return part == file || sameEntry || SameFile(part, file);
+        };
+        const auto refuse = [&](const std::string& message) {
+            if (error) *error = message;
+            notes.Error(message);
+            return true;
+        };
         for (const auto& other : sessions) {
-            if (other.get() == &session || other->path.empty()) continue;
-            if (other->path == file || SameFile(other->path, file)) {
-                const std::string message = Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
-                                                ToUtf8(file.filename()));
-                if (error) *error = message;
-                notes.Error(message);
-                return true;
+            if (other.get() == &session) continue;
+            if (!other->path.empty() && (other->path == file || SameFile(other->path, file)))
+                return refuse(Trf("«{}» открыт в другой вкладке: закройте её или сохраните под другим именем",
+                                  ToUtf8(file.filename())));
+            if (!other->assembly) continue;
+            for (const auto& edit : other->assembly->parts) {
+                if (!namesPart(edit.file)) continue;
+                if (const auto reason = BusyPartReason(*other, edit, file)) return refuse(*reason);
+            }
+        }
+        // A placed part need not have an open tab or an in-place editing session.
+        if (session.assembly) {
+            for (const assembly::Component& c : session.assembly->assembly.components) {
+                if (namesPart(assembly::ResolvePartPath(session.path, c.path)))
+                    return refuse(Trf("Файл «{}» используется как деталь этой сборки. Выберите другое имя файла.",
+                                      ToUtf8(file.filename())));
             }
         }
         return false;
     };
-    if (isOpenElsewhere(requested)) return false;
+    // Selecting a component like plate.bzc must fail before plate.bzc.bza can
+    // trigger a context rename and rewrite the assembly's linked parts.
+    if (!selected.empty() && selected != requested && isProtectedTarget(selected)) return false;
+    if (isProtectedTarget(requested)) return false;
     // Android: a projects-folder document whose copy lies apart from the
     // others (made by 0.2.3.x) is saved beside them from now on.
     const std::filesystem::path target = platform::SettledDocument(requested);
-    if (target != requested && isOpenElsewhere(target)) return false;
+    if (target != requested && isProtectedTarget(target)) return false;
 #if defined(BZ_MOBILE)
     // The local copy of a document lives in the app's cache, which the system
     // may clear while the app is away: its folder made again.
     if (platform::mobile::IsImported(target)) {
         std::error_code ec;
         std::filesystem::create_directories(target.parent_path(), ec);
+    }
+#endif
+    const auto finishSave = [&] {
+        session.MarkSaved();
+        session.unsavedSince = -1.0;
+        settings.AddRecent(target);
+        notes.Success(Trf("Сохранено: {}", ToUtf8(target.filename())));
+        log::Info("Saved {}", ToUtf8(target));
+        return true;
+    };
+#if !defined(BZ_MOBILE)
+    // A Save As to another directory can prepare its copies without changing this session.
+    if (session.assembly && !session.path.empty() &&
+        session.path.parent_path().lexically_normal() != target.parent_path().lexically_normal() &&
+        !SameFile(session.path.parent_path(), target.parent_path())) {
+        std::vector<std::uint8_t> preview;
+        if (previewMaker && ActiveTab() == &session) preview = previewMaker();
+        const Status status = SaveAssemblyCopy(session, target, kGenerator, preview, notes);
+        if (!status) {
+            if (error) *error = status.GetError().message;
+            notes.Error(Trf("Не удалось сохранить: {}", Tr(status.GetError().message)));
+            return false;
+        }
+        session.path = target;
+        return finishSave();
     }
 #endif
     // An assembly takes its parts along: each one lies in its folder (a part
@@ -382,12 +420,7 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         log::Error("Saved {} locally, but could not write it to its document", ToUtf8(target));
         return false;
     }
-    session.MarkSaved();
-    session.unsavedSince = -1.0;
-    settings.AddRecent(target);
-    notes.Success(Trf("Сохранено: {}", ToUtf8(target.filename())));
-    log::Info("Saved {}", ToUtf8(target));
-    return true;
+    return finishSave();
 }
 
 bool Workspace::Export(Session& session, ExportFormat format, Notifications& notes) {

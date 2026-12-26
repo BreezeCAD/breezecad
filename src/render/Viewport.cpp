@@ -1,4 +1,5 @@
 #include "render/Viewport.h"
+#include "render/ViewportBodies.h"
 
 #include "core/FaultGuard.h"
 #include "core/Log.h"
@@ -714,7 +715,7 @@ struct Viewport::Impl {
     std::uint64_t                  ghostRevision = 0;
     ObjectId                       ghostFeature;
     Color                          ghostAdd, ghostCut;   ///< the colours they were drawn in
-    std::optional<std::size_t>     bodiesBefore;   ///< ShowBodiesBefore
+    ViewportBodies                 bodyView;   ///< ShowBodiesBefore
     std::uint64_t      syncedRevision = static_cast<std::uint64_t>(-1);
     const kernel::Model* syncedModel = nullptr;
     std::optional<Vec2>  hoverPixel;
@@ -1406,15 +1407,7 @@ void Viewport::Sync(const kernel::Model& model) {
     // sketch, a later operation) leave most bodies as they were.
     std::vector<Impl::Shown> previous = std::move(m.shown);
     m.shown.clear();
-    // While an operation's ghost shows over the body as it was (the panel's
-    // «Предпросмотр результата» off): the bodies before it, from the cache.
-    static const std::vector<kernel::Body> none;
-    const auto& after = model.GetImpl().bodiesAfter;
-    const std::vector<kernel::Body>& source = !m.bodiesBefore                          ? model.GetImpl().bodies
-                                              : *m.bodiesBefore == 0                   ? none
-                                              : *m.bodiesBefore <= after.size()        ? after[*m.bodiesBefore - 1]
-                                                                                       : model.GetImpl().bodies;
-    for (const kernel::Body& body : source) {
+    for (const kernel::Body& body : m.bodyView.Source(model)) {
         if (std::find(m.hiddenBodies.begin(), m.hiddenBodies.end(), body.id) != m.hiddenBodies.end()) continue;
         const auto same = std::find_if(previous.begin(), previous.end(), [&](const Impl::Shown& s) {
             return !s.shape.IsNull() && s.body == body.id && s.shape->Shape().IsEqual(body.shape);
@@ -1459,6 +1452,7 @@ void Viewport::Sync(const kernel::Model& model) {
     std::vector<Handle(AIS_Shape)> oldDecorations = std::move(m.decorations);
     m.decorations.clear();
     for (const auto& [id, shape] : model.GetImpl().decorations) {
+        if (!m.bodyView.IncludesDecoration(model, id)) continue;
         const auto kept = std::find_if(oldDecorations.begin(), oldDecorations.end(),
                                        [&](const Handle(AIS_Shape)& d) { return !d.IsNull() && d->Shape().IsEqual(shape); });
         if (kept != oldDecorations.end()) {
@@ -2053,7 +2047,7 @@ std::optional<Image> Viewport::Photo(const PhotoOptions& o) {
 
 std::optional<Image> Viewport::Preview(Vec3 direction, Vec3 up, int size) {
     Impl& m = *myImpl;
-    if (m.shown.empty() || size < 16) return std::nullopt;
+    if (!m.bodyView.CanPreview() || m.shown.empty() || size < 16) return std::nullopt;
     // Only the model: no planes, sketch marks, section or background picture.
     std::vector<Handle(AIS_InteractiveObject)> hidden;
     for (const auto& list : {std::cref(m.planeShapes), std::cref(m.decorations), std::cref(m.overlapShapes)})
@@ -2553,8 +2547,8 @@ void Viewport::ShowCopyPreview(const kernel::Model* model, ObjectId feature) {
 
 void Viewport::ShowBodiesBefore(std::optional<std::size_t> featureIndex) {
     Impl& m = *myImpl;
-    if (featureIndex == m.bodiesBefore) return;
-    m.bodiesBefore = featureIndex;
+    if (featureIndex == m.bodyView.before) return;
+    m.bodyView.before = featureIndex;
     m.syncedRevision = static_cast<std::uint64_t>(-1);   // the next Sync shows the other bodies
 }
 

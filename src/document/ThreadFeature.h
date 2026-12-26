@@ -27,6 +27,9 @@ public:
     /// Drawn on the face, not cut: the model stays light. The real thread
     /// is cut in exported files.
     bool      cosmetic = false;
+    /// Files without a profile marker used a sharp V groove and in-phase starts.
+    /// Keep their geometry until the user replaces the operation.
+    bool      legacyProfile = false;
 
     /// Runtime (set by the rebuild, not saved): what the face turned out to be.
     struct Site {

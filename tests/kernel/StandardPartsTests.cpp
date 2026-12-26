@@ -1,16 +1,28 @@
+#include "../Fixtures.h"
 #include "document/BzcFile.h"
 #include "document/Recompute.h"
 #include "document/StandardPacks.h"
 #include "document/StandardParts.h"
+#include "document/ThreadFeature.h"
+#include "kernel/AssemblyModel.h"
 #include "kernel/Model.h"
+#include "kernel/Topology.h"
+#include "kernel/occt/ModelImpl.h"
+
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 #include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 
 // The fast set: every pull request runs it (bz_tests -ts=fast, STAB-0 step 4).
 TEST_SUITE_BEGIN("fast");
@@ -142,6 +154,97 @@ TEST_CASE("standard part catalogue: groups, analogues, matching sizes, look, rea
     kernel::Model plainModel;
     plainModel.Rebuild(plain->doc);
     CHECK(model.Volume() < plainModel.Volume() - 10);
+}
+
+TEST_CASE("a real ISO 4032 M8 nut follows a nominal M8 thread without a clash (#25)") {
+    auto nut = MakePart({"iso4032", "M8", 0, true});
+    REQUIRE(nut);
+    kernel::Model nutModel;
+    nutModel.Rebuild(nut->doc);
+    REQUIRE_FALSE(nut->doc.Features().empty());
+    const auto* bore = dynamic_cast<const doc::ThreadFeature*>(nut->doc.Features().back().get());
+    REQUIRE(bore);
+    REQUIRE(bore->status.state == FeatureState::Ok);
+    REQUIRE(bore->site);
+    REQUIRE_FALSE(bore->site->external);
+    REQUIRE_FALSE(bore->cosmetic);
+    REQUIRE(bore->size == 8);
+    REQUIRE(bore->pitch.value == doctest::Approx(1.25));
+
+    // A plain shaft keeps both thread starts at z=0, with no bolt head or runout.
+    doc::Document shaft;
+    auto& sketch = test::AddSketch(shaft);
+    test::AddCircle(shaft, sketch, {0, 0}, 4);
+    test::AddExtrude(shaft, sketch.id, "5");
+    auto t = std::make_unique<doc::ThreadFeature>();
+    t->id = shaft.Ids().Next();
+    t->name = "M8";
+    t->face = doc::CylinderTouch{{0, 0, 0}, {0, 0, 1}, 4, {1, 0, 0}};
+    t->size = 8;
+    t->pitch.expression = "1.25";
+    auto& thread = *t;
+    shaft.Insert(std::move(t), shaft.FeatureCount());
+    kernel::Model shaftModel;
+    shaftModel.Rebuild(shaft);
+    REQUIRE(thread.status.state == FeatureState::Ok);
+    REQUIRE(thread.site);
+    REQUIRE(thread.site->external);
+    REQUIRE_FALSE(thread.cosmetic);
+
+    assembly::Assembly a;
+    const auto shaftId = a.AddComponent("shaft.bzc", "M8").id;
+    const auto nutId = a.AddComponent("nut.bzc", "ISO 4032").id;
+    kernel::AssemblyModel m;
+    m.UsePartInMemory("shaft.bzc", &shaft, &shaftModel);
+    m.UsePartInMemory("nut.bzc", &nut->doc, &nutModel);
+    const auto check = [&](double angle, double feed, bool inPhase) {
+        CAPTURE(angle);
+        CAPTURE(feed);
+        auto& pose = a.FindComponent(nutId)->placement;
+        pose.rotation = assembly::Rotation::AxisAngle({0, 0, 1}, angle);
+        pose.translation = {0, 0, feed};
+        a.Touch();
+        m.Update(a, {});
+        const auto& placed = a.FindComponent(nutId)->placement;
+        REQUIRE(placed.translation.z == doctest::Approx(feed));
+        REQUIRE(placed.rotation.col[0].y == doctest::Approx(std::sin(angle)));
+        const auto& bodies = m.Shown().GetImpl().bodies;
+        REQUIRE(bodies.size() == 2);
+        REQUIRE(bodies[0].id == shaftId);
+        REQUIRE(bodies[1].id == nutId);
+        for (const auto& body : bodies) CHECK(BRepCheck_Analyzer(body.shape).IsValid());
+
+        // The 13 mm flats and 6.8 mm height locate a side on the placed nut.
+        const Vec3 flat = angle == 0 ? Vec3{0, 6.5, feed + 3.4} : Vec3{-6.5, 0, feed + 3.4};
+        const auto topology = kernel::DescribeTopology(m.Shown());
+        REQUIRE(std::ranges::any_of(topology.faces, [&](const auto& face) {
+            return face.body == nutId && face.kind == doc::SurfaceKind::Plane &&
+                   ((face.boxMin + face.boxMax) * 0.5 - flat).Length() < 1e-6;
+        }));
+
+        // An empty clash list alone can also mean the boolean failed.
+        BRepAlgoAPI_Common common(bodies[0].shape, bodies[1].shape);
+        REQUIRE(common.IsDone());
+        REQUIRE_FALSE(common.Shape().IsNull());
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(common.Shape(), props);
+        const double volume = props.Mass();
+        CAPTURE(volume);
+        const auto clashes = m.Clashes();
+        if (inPhase) {
+            CHECK(std::abs(volume) < 1e-6);
+            CHECK(clashes.empty());
+        } else {
+            CHECK(volume > 1);
+            REQUIRE(clashes.size() == 1);
+            CHECK(clashes.front().first == shaftId);
+            CHECK(clashes.front().second == nutId);
+            CHECK(clashes.front().volume == doctest::Approx(volume).epsilon(1e-6));
+        }
+    };
+    check(0, 0, true);
+    check(kPi / 2, 1.25 / 4, true);
+    check(kPi / 2, 0, false);
 }
 
 TEST_CASE("unknown standard part requests are errors") {

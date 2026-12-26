@@ -33,7 +33,7 @@ void FillDrawingRibbon(AppContext& app, RibbonSink& sink);
 /// Left: the drawing's tree (sheets, then what is on the sheet shown).
 void DrawDrawingTree(AppContext& app, Session& session, ImVec2 pos, ImVec2 size);
 /// The sheet: wheel — zoom, drag — move, double click on the title block — fill it in.
-void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size);
+void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, float chromeTop = 0);
 /// «Лист 2 из 3, А3» — for the status bar.
 std::string DrawingSheetCaption(const DrawingState& drawing);
 /// The whole sheet in view (on the next frame).

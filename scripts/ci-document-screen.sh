@@ -285,4 +285,5 @@ if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     run_assembly_scenario asm_save_picker save-picker 120
     run_assembly_scenario asm_save_as_retry save-retry 120
     run_assembly_scenario asm_m8_iso4032 m8 240
+    run_assembly_scenario asm_project_migration migration 420
 fi

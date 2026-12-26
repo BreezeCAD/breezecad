@@ -6,6 +6,7 @@ add_library(bz_kernel STATIC
     AutoDrop.cpp
     ComponentPattern.cpp
     Model.cpp
+    ThreadMigration.cpp
     ProjectionSources.cpp
     drawing/HiddenLines.cpp
     occt/Coil.cpp

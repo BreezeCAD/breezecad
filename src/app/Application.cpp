@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "app/migration/MigrationDialog.h"
 #include "app/DesktopScale.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
@@ -605,6 +606,9 @@ void Application::ReportRedraws(double now) {
 }
 
 bool Application::WaitsForBackground() const {
+#if !defined(BZ_MOBILE)
+    if (MigrationBusy(myShell)) return true;
+#endif
     // Only the document on screen: another one takes its result when shown.
     const Session* s = myWorkspace.Active();
     if (s && s->RebuildingInBackground()) return true;
@@ -615,6 +619,10 @@ bool Application::WaitsForBackground() const {
 
 void Application::HandleCloseRequests() {
     if (!myShell.quitRequested || myShell.closeRequest) return;
+#if !defined(BZ_MOBILE)
+    // Let the modal stop its worker and close before a save prompt can take its place.
+    if (myShell.migration) return;
+#endif
     // An operation still open is settled as Ctrl+S settles it: a good one is
     // applied, a half-done one (with an error) dropped. Else «Сохранить» in
     // the question below wrote the half-done one into the file.

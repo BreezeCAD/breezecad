@@ -240,7 +240,8 @@ void Name(std::string_view kind, std::string_view text) {
     State& s = S();
     if (!s.on) return;
 #if !defined(IMGUI_ENABLE_TEST_ENGINE)
-    if (kind != "assembly-bom" || (text != "quantity" && text != "properties")) return;
+    if (kind != "migration" && kind != "menu" &&
+        (kind != "assembly-bom" || (text != "quantity" && text != "properties"))) return;
     const ImGuiContext& context = *ImGui::GetCurrentContext();
     Item observed;
     observed.id = context.LastItemData.ID;

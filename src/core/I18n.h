@@ -19,6 +19,7 @@
 
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,10 @@ std::vector<Language> Available(const std::filesystem::path& builtInDir, const s
 
 /// Switches to `language` (Russian when its file is empty).
 Status Use(const Language& language);
+/// Capture on the interface thread. The returned job translates using a
+/// private catalog and caches, even if the user later changes the language.
+std::function<void()> WithWorkerLanguage(std::function<void()> task);
+
 /// The code of the language in use ("ru" at start).
 const std::string& Current();
 /// Every translation of the language in use, one after another: the fonts

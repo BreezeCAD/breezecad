@@ -351,8 +351,10 @@ def headed(new, root):
     altered = recipe(bolt)
     next(v for v in altered["variables"] if v["name"] == "L")["expression"] = "21"
     rewrite(bolt, altered)
+    changed = [f.read_bytes() for f in original]
     check("ISO 4017" in invoke("--project-migrate", pair, dest, ok=False)["error"] and not dest.exists(),
           "unverified bolt recipe accepted")
+    check([f.read_bytes() for f in original] == changed, "rejected bolt migration modified sources")
     bolt.write_bytes(saved)
     plan = invoke("--project-analyze", pair)
     op = next(o for o in plan["operations"] if o["external"])
@@ -366,8 +368,10 @@ def headed(new, root):
     for f in original:
         f.rename(f.with_suffix(".offline"))
     repeat = dest / "repeat"
+    current = [f.read_bytes() for f in copied]
     check(invoke("--project-migrate", copied[2], repeat)["changes"] == 0 and not repeat.exists(),
           "headed bolt migrated twice")
+    check([f.read_bytes() for f in copied] == current, "repeat rewrote the headed pair")
     b = new(file=str(copied[2]))
     b.settle()
     check(not b.run("assembly.clashes")["clashes"], "migrated bolt at 0 degrees")
@@ -393,6 +397,7 @@ def headed(new, root):
     box = props["bounds_mm"]
     control.verify(props["volume_mm3"], box["min"] + box["max"], expected + control.NUT, bounds, .005)
     b.run("doc.close", discard_changes=True)
+    check([f.read_bytes() for f in copied] == current, "export or opening rewrote the headed pair")
     print("ISO 4017 M8x20 + ISO 4032: both poses, interference, STEP/STL/3MF passed", flush=True)
 
 

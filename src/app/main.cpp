@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <exception>
 #include <format>
 #include <string>
@@ -237,22 +238,40 @@ int main(int argc, char** argv) {
         bz::app::beta::EndSession(1);
         return 1;
     }
-    if (const char* shot = std::getenv("BZ_SCREENSHOT")) {
-        std::string spec = shot;
-        int frame = 20;
-        if (const auto colon = spec.rfind(':'); colon != std::string::npos && colon > 1) {
-            frame = std::atoi(spec.c_str() + colon + 1);
-            spec.resize(colon);
-        }
-        app.ScreenshotAndQuit(spec, frame);
-    }
-    if (const char* dir = std::getenv("BZ_SHOT_DIR")) app.EnableShotRequests(dir);
 #if defined(_WIN32)
-    // Keep the probe directory in Windows' native path encoding.
+    // Keep the diagnostic paths in Windows' native encoding.
+    const wchar_t* shot = _wgetenv(L"BZ_SCREENSHOT");
+    const wchar_t* shotDir = _wgetenv(L"BZ_SHOT_DIR");
     const wchar_t* probeDir = _wgetenv(L"BZ_PROBE_DIR");
 #else
+    const char* shot = std::getenv("BZ_SCREENSHOT");
+    const char* shotDir = std::getenv("BZ_SHOT_DIR");
     const char* probeDir = std::getenv("BZ_PROBE_DIR");
 #endif
+    if (shot && *shot) {
+        try {
+            std::basic_string spec(shot);
+            int frame = 20;
+            if (const auto colon = spec.rfind(':'); colon != spec.npos && colon > 1) {
+#if defined(_WIN32)
+                frame = static_cast<int>(std::wcstol(spec.c_str() + colon + 1, nullptr, 10));
+#else
+                frame = std::atoi(spec.c_str() + colon + 1);
+#endif
+                spec.resize(colon);
+            }
+            app.ScreenshotAndQuit(spec, frame);
+        } catch (const std::filesystem::filesystem_error& e) {
+            bz::log::Warn("BZ_SCREENSHOT ignored: {}", e.what());
+        }
+    }
+    if (shotDir && *shotDir) {
+        try {
+            app.EnableShotRequests(shotDir);
+        } catch (const std::filesystem::filesystem_error& e) {
+            bz::log::Warn("BZ_SHOT_DIR ignored: {}", e.what());
+        }
+    }
     if (probeDir && *probeDir) bz::app::probe::Enable(probeDir);   // tools/bench
     const int code = app.Run();
     bz::mon::Stop(code);

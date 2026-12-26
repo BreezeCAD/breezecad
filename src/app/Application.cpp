@@ -1087,7 +1087,12 @@ void Application::PollShotRequest() {
     std::string name;
     std::getline(std::ifstream(request), name);
     std::filesystem::remove(request, ec);
-    myPendingShot = myShotDir / ((name.empty() ? std::string("shot") : name) + ".ppm");
+    try {
+        myPendingShot = myShotDir / PathFromUtf8((name.empty() ? std::string("shot") : name) + ".ppm");
+    } catch (const std::filesystem::filesystem_error& e) {
+        log::Warn("Screenshot request ignored: {}", e.what());
+        return;
+    }
     myFramesToDraw = std::max(myFramesToDraw, 2);
 }
 

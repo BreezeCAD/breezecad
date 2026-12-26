@@ -200,10 +200,10 @@ def migrate(new, shaft, nut, pair):
     check(report["published"] and report["changes"] == 2 and hashes() == before, "source changed during migration")
     copied = [output / p.name for p in originals]
     for src, dst in zip(originals, copied):
-        with ZipFile(src) as old, ZipFile(dst) as new:
+        with ZipFile(src) as old, ZipFile(dst) as copied_archive:
             for name in old.namelist():
                 if name not in ("manifest.json", "document.json"):
-                    check(old.read(name) == new.read(name), f"payload changed: {name}")
+                    check(old.read(name) == copied_archive.read(name), f"payload changed: {name}")
     check([recipe(p) for p in copied] == reference, "changed more than the two profiles")
     check((output / recipe(copied[3])["models"][0]["path"]).resolve() == copied[2], "broken BOM link")
     current = [p.read_bytes() for p in copied]

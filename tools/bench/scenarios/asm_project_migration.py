@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import time
@@ -137,6 +138,49 @@ def shared(pair):
     check("группировк" in invoke("--project-analyze", project, ok=False)["error"], "merged BOM positions")
 
 
+def dialog(new, pair, originals, reference):
+    root = pair.parent
+    dest = root / "выбор"
+    dest.mkdir()
+    target = dest / "pair — обновлённый"
+    helper = Path(__file__).resolve().parents[1] / "fixtures" / "save-picker"
+    (root / "response").write_text(str(dest), encoding="utf-8")
+    b = new(file=str(pair), env={"PATH": str(helper) + os.pathsep + os.environ["PATH"],
+                                "BZ_PICKER": str(root), "XDG_SESSION_DESKTOP": "gnome"})
+    b.settle()
+
+    def menu():
+        b.click("brand")
+        b.click("Обновить проект до актуальной версии")
+
+    menu()
+    b.click("migrate-folder", timeout=60)
+    check("--directory" in (root / "args").read_text(), "expected a folder picker")
+    b.click("migrate-back")
+    b.click("migrate-cancel")
+    check(not list(dest.iterdir()), "cancelled dialog created a copy")
+    menu()
+    b.click("migrate-folder", timeout=60)
+    saved = pair.read_bytes()
+    with ZipFile(pair, "a") as archive:
+        archive.comment = b"changed after analysis"
+    b.click("migrate-create")
+    b.wait_for("migrate-retry", timeout=90)
+    check(not list(dest.iterdir()), "stale report accepted")
+    pair.write_bytes(saved)
+    b.click("migrate-retry")
+    b.click("migrate-folder", timeout=60)
+    b.click("migrate-create")
+    b.click("migrate-open", timeout=90)
+    b.settle()
+    check([recipe(target / p.name) for p in originals] == reference, "dialog copy diverged")
+    check({d["path"] for d in b.run("app.documents")} == {str(pair), str(target / pair.name)},
+          "source or copy tab missing")
+    menu()
+    b.click("migrate-current", timeout=60)
+    print("M8 menu: cancel, stale report, retry, independent copy and no-op passed", flush=True)
+
+
 def migrate(new, shaft, nut, pair):
     drawing = pair.with_suffix(".bzd")
     sheet = {"id": 2, "model": 1, "name": "Спецификация", "size": "A4",
@@ -210,6 +254,8 @@ def migrate(new, shaft, nut, pair):
     again = output / "repeat"
     check(invoke("--project-migrate", copied[2], again)["changes"] == 0, "rule ran twice")
     check(current == [p.read_bytes() for p in copied] and hashes() == before and not again.exists(), "unexpected rewrite")
+    dialog(new, pair, originals, reference)
+    check(hashes() == before, "dialog changed originals")
     for p in originals:
         p.rename(p.with_name(p.name + ".offline"))
     # Change the driving extrusion dimension by one full pitch with the

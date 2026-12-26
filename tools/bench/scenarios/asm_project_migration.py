@@ -147,7 +147,7 @@ def shared(pair):
     check("группировк" in invoke("--project-analyze", project, ok=False)["error"], "merged BOM positions")
 
 
-def dialog(new, pair, originals, reference):
+def dialog(new, pair, originals, reference, *, exercise_failures=True):
     root = pair.parent
     dest = root / "выбор"
     dest.mkdir()
@@ -165,27 +165,28 @@ def dialog(new, pair, originals, reference):
     menu()
     b.click("migrate-folder", timeout=60)
     check("--directory" in (root / "args").read_text(), "expected a folder picker")
-    b.click("migrate-back")
-    b.click("migrate-cancel")
-    check(not list(dest.iterdir()), "cancelled dialog created a copy")
-    menu()
-    b.click("migrate-folder", timeout=60)
-    b.click("migrate-create")
-    b.click("migrate-stop")
-    b.wait_for("migrate-cancelled", timeout=90)
-    check(not list(dest.iterdir()), "cancelled operation left a copy")
-    b.click("migrate-retry")
-    b.click("migrate-folder", timeout=60)
-    saved = pair.read_bytes()
-    with ZipFile(pair, "a") as archive:
-        archive.comment = b"changed after analysis"
-    changed = pair.read_bytes()
-    b.click("migrate-create")
-    b.wait_for("migrate-source-changed", timeout=90)
-    check(pair.read_bytes() == changed and not list(dest.iterdir()), "stale report accepted")
-    pair.write_bytes(saved)
-    b.click("migrate-retry")
-    b.click("migrate-folder", timeout=60)
+    if exercise_failures:
+        b.click("migrate-back")
+        b.click("migrate-cancel")
+        check(not list(dest.iterdir()), "cancelled dialog created a copy")
+        menu()
+        b.click("migrate-folder", timeout=60)
+        b.click("migrate-create")
+        b.click("migrate-stop")
+        b.wait_for("migrate-cancelled", timeout=90)
+        check(not list(dest.iterdir()), "cancelled operation left a copy")
+        b.click("migrate-retry")
+        b.click("migrate-folder", timeout=60)
+        saved = pair.read_bytes()
+        with ZipFile(pair, "a") as archive:
+            archive.comment = b"changed after analysis"
+        changed = pair.read_bytes()
+        b.click("migrate-create")
+        b.wait_for("migrate-source-changed", timeout=90)
+        check(pair.read_bytes() == changed and not list(dest.iterdir()), "stale report accepted")
+        pair.write_bytes(saved)
+        b.click("migrate-retry")
+        b.click("migrate-folder", timeout=60)
     b.click("migrate-create")
     b.click("migrate-open", timeout=90)
     b.settle()
@@ -194,7 +195,7 @@ def dialog(new, pair, originals, reference):
           "source or copy tab missing")
     menu()
     b.click("migrate-current", timeout=60)
-    print("M8 menu: cancel, stale report, retry, independent copy and no-op passed", flush=True)
+    print("M8 menu", pair.name, "independent copy and no-op passed, failure checks", exercise_failures, flush=True)
 
 
 def migrate(new, shaft, nut, pair):
@@ -364,6 +365,7 @@ def headed(new, root):
     check(result["published"] and result["changes"] == 2, "bolt not migrated")
     copied = [dest / f.name for f in original]
     check([recipe(f) for f in copied] == reference, "headed pair lost history or placement")
+    dialog(new, pair, original, reference, exercise_failures=False)
     check([hashlib.sha256(f.read_bytes()).digest() for f in original] == hashes, "modified ISO files")
     for f in original:
         f.rename(f.with_suffix(".offline"))

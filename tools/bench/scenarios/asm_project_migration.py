@@ -446,6 +446,7 @@ def headed(new, root):
     # The first cached X is the 0.2.6.1 full-precision control value.
     # Only the marker may change in the output, even at sub-picometre scale.
     x = 7.505553499465673
+    check(reference[0]["features"][2]["points"][1]["pos"][0] != x, "expected a distinct cached X")
     reference[0]["features"][2]["points"][1]["pos"][0] = x
     control_bolt = recipe(bolt)
     control_bolt["features"][2]["points"][1]["pos"][0] = x

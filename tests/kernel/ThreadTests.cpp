@@ -67,6 +67,7 @@ TEST_CASE("ISO 4017 migration accepts only roundoff of the driven hexagon X coor
     // The remaining vertices are synthetic, including negative coordinates.
     const double x = 7.505553499465673;
     REQUIRE(std::abs(x - r) < 1e-12);
+    REQUIRE(points.at(1).at("pos").at(0).get<double>() != x);
     const double xs[] = {x, x / 2, -x / 2, -x, -x / 2, x / 2};
     for (std::size_t i = 1; i <= 6; ++i) points.at(i).at("pos").at(0) = xs[i - 1];
     const auto accepted = kernel::MeasureM8(recipe.dump());

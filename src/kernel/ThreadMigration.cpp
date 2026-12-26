@@ -19,8 +19,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
+#include <string_view>
 
 namespace bz::kernel {
 
@@ -86,6 +88,32 @@ doc::CylinderTouch Reference(const doc::Document& part, const sketch::Sketch& sk
     return ref;
 }
 
+// Paths are relative to the feature array. Only the six driven X coordinates
+// of Builder::Hexagon can carry roundoff from re-solving the 13 mm head.
+// Keep the saved values. Check every other difference, including constraints,
+// references, cached dimension values and the rest of the sketch, exactly.
+bool HeadRoundoff(const nlohmann::json& features, const nlohmann::json& change) {
+    if (change.at("op") != "replace" || !change.at("value").is_number_float()) return false;
+    const auto& path = change.at("path").get_ref<const std::string&>();
+    constexpr std::array<std::string_view, 6> paths{
+        "/2/points/1/pos/0", "/2/points/2/pos/0", "/2/points/3/pos/0",
+        "/2/points/4/pos/0", "/2/points/5/pos/0", "/2/points/6/pos/0"};
+    const auto it = std::ranges::find(paths, std::string_view(path));
+    if (it == paths.end()) return false;
+    const auto i = static_cast<std::size_t>(it - paths.begin());
+    const auto& points = features.at(2).at("points");
+    if (points.size() != 7) return false;
+    constexpr std::array<double, 6> factors{1., .5, -.5, -1., -.5, .5};
+    const double analytic = factors[i] * (13. / std::sqrt(3.));
+    const double expected = points.at(i + 1).at("pos").at(0).get<double>();
+    const double actual = change.at("value").get<double>();
+    // < 2e-12 mm throughout this head, below 0.2% of the sketch solver's
+    // 1e-9 mm threshold. Scale by the known geometry, never by the input.
+    const double limit = 1e-12 + 1e-13 * std::abs(analytic);
+    return std::abs(expected - analytic) <= limit && std::abs(actual - analytic) <= limit &&
+           std::abs(actual - expected) <= limit;
+}
+
 // Only the built-in five-operation ISO 4017 M8x20 recipe qualifies. Do not
 // select by name, by feature count alone, or by the presence of a hexagon.
 // MakePart constructs a fresh document in memory without touching the cache.
@@ -99,11 +127,14 @@ Status CheckBolt(const nlohmann::json& source, bool legacy) {
             return Error{Tr("Не удалось перестроить эталонный болт ISO 4017")};
     auto recipe = nlohmann::json::parse(doc::DocumentToJson(made->doc));
     if (legacy) recipe.at("features").back().erase("profile");
-    for (const char* key : {"units", "variables", "features", "nextId"})
-        if (source.at(key) != recipe.at(key)) {
-            const auto delta = nlohmann::json::diff(recipe.at(key), source.at(key));
-            return Error{Trf("Отличие от эталона ISO 4017 M8×20 — {}{}", key, delta.front().at("path").get<std::string>())};
+    for (const char* key : {"units", "variables", "features", "nextId"}) {
+        const auto& expected = recipe.at(key);
+        if (source.at(key) == expected) continue;
+        for (const auto& change : nlohmann::json::diff(expected, source.at(key))) {
+            if (std::string_view(key) == "features" && HeadRoundoff(expected, change)) continue;
+            return Error{Trf("Отличие от эталона ISO 4017 M8×20 — {}{}", key, change.at("path").get<std::string>())};
         }
+    }
     return Status::Ok();
 }
 

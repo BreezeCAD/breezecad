@@ -139,7 +139,7 @@ check layout-editor
 # The app logs where the first fold opener and the operation's fields are, in dp.
 broken=0
 adb logcat -d -s BreezeCAD:* > "$OUT/breezecad-1.log"   # steps 1–12: the log is cleared below
-blog() { adb logcat -d -s BreezeCAD:* | tr -d '\r'; }
+blog() { adb logcat -d "$@" -s BreezeCAD:* | tr -d '\r'; }
 # A line in the log. grep -q would stop reading early and, with pipefail, the adb on the
 # left of the pipe dies of SIGPIPE: the check failed with the line right there (20.10).
 bhas() { blog | grep -c "$@" >/dev/null; }
@@ -616,11 +616,17 @@ ime_checks() (
     return "$status"
 )
 sheet_ime_check() {
-    local action=$1 marker=SheetImeProof pending footer x from to ok_x cancel_x y tap_x expected
+    local action=$1 marker=SheetImeProof pid pending footer x from to ok_x cancel_x y tap_x expected
     adb logcat -c || return 2
     start touchkeys,phone,sheet-ime 10
+    pid=$(alive)
+    if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+        echo "IME smoke sheet $action setup FAILED: no drawing process"
+        return 2
+    fi
+    # Previous launches can still appear in logcat even after clearing its buffer.
     for _ in $(seq 1 15); do
-        pending=$(blog | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        pending=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
         if [ -n "$pending" ] && adb shell dumpsys input_method | grep -F 'mInputShown=true' >/dev/null; then break; fi
         sleep 1
     done
@@ -630,7 +636,7 @@ sheet_ime_check() {
     fi
     adb shell input text "$marker" || return 2
     for _ in $(seq 1 15); do
-        pending=$(blog | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
+        pending=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-scroll //p' | tail -1)
         if [[ "$pending" == *" $marker" ]]; then break; fi
         sleep 1
     done
@@ -640,7 +646,7 @@ sheet_ime_check() {
     fi
     read -r x from to _ <<< "$pending"
     for _ in $(seq 1 8); do
-        footer=$(blog | sed -n 's/.*IME smoke: sheet-footer //p' | tail -1)
+        footer=$(blog "--pid=$pid" | sed -n 's/.*IME smoke: sheet-footer //p' | tail -1)
         if [ -n "$footer" ]; then break; fi
         adb shell input swipe "$(dp "$x")" "$(dp "$from")" "$(dp "$x")" "$(dp "$to")" 400 || return 2
         sleep 0.5
@@ -656,7 +662,7 @@ sheet_ime_check() {
     esac
     adb shell input tap "$(dp "$tap_x")" "$(dp "$y")" || return 2
     for _ in $(seq 1 10); do
-        if bhas "IME smoke: sheet-closed $action $expected" &&
+        if blog "--pid=$pid" | grep -F "IME smoke: sheet-closed $action $expected" >/dev/null &&
             adb shell dumpsys input_method | grep -F 'mInputShown=false' >/dev/null; then
             echo "IME smoke sheet $action: modal closed with expected title and system keyboard dismissed"
             return 0

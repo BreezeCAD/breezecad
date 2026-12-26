@@ -1199,7 +1199,8 @@ void DrawDrawingTree(AppContext& app, Session& session, ImVec2 pos, ImVec2 size)
     ImDrawList* dl = BeginArea("##drawing-tree", pos, size, c.panel, true);
     dl->AddLine({pos.x + size.x - 1, pos.y}, {pos.x + size.x - 1, pos.y + size.y}, ui::ToU32(c.divider));
     const float x = pos.x + ui.S(8), width = size.x - ui.S(17);
-    float y = pos.y + ui.S(12);
+    // Absolute screen positions for the row renderer must advance with the child scroll.
+    float y = pos.y + ui.S(12) - ImGui::GetScrollY();
     dl->AddText(ui.fonts.strong, ui.S(13), {x + ui.S(6), y}, ui::ToU32(c.text), Tr("Дерево чертежа"));
     y += ui.S(28);
     dl->AddLine({pos.x, y}, {pos.x + size.x - 1, y}, ui::ToU32(c.dividerSoft));
@@ -1305,7 +1306,7 @@ void DrawDrawingTree(AppContext& app, Session& session, ImVec2 pos, ImVec2 size)
     y += ui.S(20);
     if (d.drawing.models.empty()) {
         ImGui::SetCursorScreenPos({x + ui.S(6), y});
-        ImGui::PushTextWrapPos(x + width);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - ui.S(6));
         ImGui::PushStyleColor(ImGuiCol_Text, ui::ToVec4(c.textMuted));
         ImGui::TextUnformatted(Tr("Нет. «Стандартные виды» на вкладке «Виды» предложат выбрать деталь."));
         ImGui::PopStyleColor();
@@ -1338,7 +1339,7 @@ void FitDrawingSheet(Session& session) {
     if (session.drawing) session.drawing->zoom = 0;
 }
 
-void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
+void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, float chromeTop) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
     DrawingState& d = *session.drawing;
@@ -1774,11 +1775,18 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     else if (newer > 0) note = Trf("На листе есть объекты из более новой версии BreezeCAD ({}): они сохранятся без изменений", newer);
     else if (onSheet.empty() && sheet.kind == dw::SheetKind::Drawing) note = Tr("«Стандартные виды» на вкладке «Виды» — главный вид, сверху и слева по детали. Двойной щелчок по надписи — заполнить её");
     else if (views.Busy()) note = Tr("Виды считаются…");
-    if (!note.empty()) {
-        const ImVec2 ns = ui.fonts.body->CalcTextSizeA(ui.S(12), FLT_MAX, 0, note.c_str());
-        const ImVec2 n0{pos.x + (size.x - ns.x) / 2 - ui.S(14), pos.y + ui.S(12)};
-        dl->AddRectFilled(n0, {n0.x + ns.x + ui.S(28), n0.y + ns.y + ui.S(14)}, ui::ToU32(c.floatingButton), ui.S(14));
-        dl->AddText(ui.fonts.body, ui.S(12), {n0.x + ui.S(14), n0.y + ui.S(7)}, ui::ToU32(c.textSecondary), note.c_str());
+    const float top = std::max(ui.S(12), chromeTop);
+    const float noteArea = size.x - ui.S(48);   // leave room for the fit button
+    const float wrapWidth = noteArea - ui.S(44);
+    if (!note.empty() && wrapWidth > 0) {
+        const float fontSize = ui.S(12);
+        const ImVec2 ns = ui.fonts.body->CalcTextSizeA(fontSize, FLT_MAX, wrapWidth, note.c_str());
+        if (top + ns.y + ui.S(22) <= size.y) {
+            const ImVec2 n0{pos.x + (noteArea - ns.x) / 2 - ui.S(14), pos.y + top};
+            dl->AddRectFilled(n0, {n0.x + ns.x + ui.S(28), n0.y + ns.y + ui.S(14)}, ui::ToU32(c.floatingButton), ui.S(14));
+            dl->AddText(ui.fonts.body, fontSize, {n0.x + ui.S(14), n0.y + ui.S(7)}, ui::ToU32(c.textSecondary),
+                        note.c_str(), nullptr, wrapWidth);
+        }
     }
 
     ViewMenu(d);

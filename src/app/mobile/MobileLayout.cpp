@@ -297,11 +297,14 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
             available = std::max(1.0f, bottom - cp.y);
         }
 #endif
-        BeginArea("##block1-content", cp, {size.x - pad - 1, available}, c.panel, true);
         const float width = size.x - pad - 1;
+        // The drawing tree owns a scrollable child of its own.
+        const bool drawingTree = m.block1Tab == 0 && session.drawing;
+        if (!drawingTree) BeginArea("##block1-content", cp, {width, available}, c.panel, true);
         switch (m.block1Tab) {
             case 0:
-                if (session.assembly) DrawAssemblyTree(app, session, width);
+                if (session.drawing) DrawDrawingTree(app, session, cp, {width, available});
+                else if (session.assembly) DrawAssemblyTree(app, session, width);
                 else DrawTreePanel(app, session, width);
                 break;
             case 1:
@@ -322,7 +325,7 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
                 else DrawVariablesPanel(app, session, width);
                 break;
         }
-        EndArea();
+        if (!drawingTree) EndArea();
     }
     if (m.numpad) DrawNumpad(app, {pos.x + ui.S(4) + pad, row2Top - padH + ui.S(2)}, {size.x - ui.S(8) - pad, padH - ui.S(4)});
     else m.numpadKeys.clear();
@@ -467,11 +470,12 @@ void DrawBlock1(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, bool
 struct StatusText {
     const char* icon = nullptr;
     std::string main;   ///< the open tool, or the document
-    std::string mode;   ///< "3D-модель", "Эскиз", "Вид", "Сборка"
+    std::string mode;   ///< the document or editing mode
     bool mono = false;  ///< coordinates
 };
 
 StatusText Status(AppContext& app, Session& session) {
+    if (session.drawing) return {"doc-drawing", session.Title(), Tr("Чертёж")};
     MobileState& m = app.shell.mobile;
     StatusText st;
     st.mode = session.assembly ? Tr("Сборка")
@@ -1140,9 +1144,14 @@ void DrawPhoneRoot(AppContext& app) {
     const ImVec2 viewPos{vx0, m.insets.top};
     const ImVec2 viewSize{vx1 - vx0, stripBottom - stripH - m.insets.top};
     m.choices.clear();   // the tool panel (block 1) fills them again this frame
-    // A drawing on a phone: its sheet to look at (editing it — on a computer or a tablet for now).
-    if (session->drawing) DrawDrawingSheet(app, *session, viewPos, viewSize);
-    else DrawViewport(app, *session, viewPos, viewSize);
+    if (session->drawing) {
+        // The sheet's guidance goes below the top islands, including enlarged ones.
+        const auto topIsland = [&](const IslandPlace& island, float height) {
+            return island.bottom ? 0.0f : ui.S((height + 8.0f) * static_cast<float>(island.scale) + 4.0f);
+        };
+        DrawDrawingSheet(app, *session, viewPos, viewSize,
+                         std::max({topIsland(ms.undoIsland, kIsland), topIsland(ms.tabsIsland, kIsland), topIsland(ms.cubeIsland, 44)}));
+    } else DrawViewport(app, *session, viewPos, viewSize);
     DrawStrip(app, {vx0, stripBottom - stripH}, {vx1 - vx0, stripH});
     DrawBlock1(app, *session, {b1x, 0}, {w1, H}, !lefty, logoInBrow);
     DrawBlock2(app, *session, {b2x, 0}, {w2, H}, !lefty, ms.iconsOnly);

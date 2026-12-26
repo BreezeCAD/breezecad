@@ -219,7 +219,17 @@ def migrate(new, shaft, nut, pair):
     def hashes():
         return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in originals}
 
+    def read_rows(path):
+        reader = new(file=str(path))
+        reader.settle()
+        bom = reader.probe("assembly_bom")
+        check(bom["specification_sheets"] == 1 and len(bom["rows"]) == 2 and
+              all(row[2] == "1" for row in bom["rows"]), f"missing M8 items: {bom}")
+        check(bom["models"] == [pair.name], "expected one local assembly link")
+        return bom["rows"]
+
     before = hashes()
+    source_rows = read_rows(drawing)
     b = new(file=str(shaft))
     b.settle()
     legacy_volume = b.run("part.properties")["volume_mm3"]
@@ -274,6 +284,8 @@ def migrate(new, shaft, nut, pair):
     check(hashes() == before, "dialog changed originals")
     for p in originals:
         p.rename(p.with_name(p.name + ".offline"))
+    check(read_rows(copied[3]) == source_rows, "drawing positions, names or quantities changed")
+    print("M8 BOM with originals offline", source_rows, flush=True)
     # Change the driving extrusion dimension by one full pitch with the
     # originals offline. Reopen a separately saved edit before the pair.
     edited = output / "edited.bzc"

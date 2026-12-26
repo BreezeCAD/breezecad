@@ -17,7 +17,9 @@
 #include <gp_Cylinder.hxx>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace bz::kernel {
 
@@ -40,6 +42,51 @@ Status UniqueThreadCylinder(const TopoDS_Shape& solid, const doc::CylinderTouch&
     return Status::Ok();
 }
 
+namespace {
+
+bool ValidSketchIds(const doc::Document& part, const sketch::Sketch& sk) {
+    std::set<ObjectId> ids;
+    const auto unique = [&](ObjectId id) {
+        return id.value >= doc::origin::kFirstUserId && id.value < IdGenerator::kLargest && ids.insert(id).second;
+    };
+    for (const auto& feature : part.Features())
+        if (!unique(feature->id)) return false;
+    for (const auto& p : sk.points)
+        if (!unique(p.id) || p.projected) return false;
+    for (const auto& line : sk.lines)
+        if (!unique(line.id) || line.projected ||
+            sk.KindOf(line.start) != sketch::EntityKind::Point || sk.KindOf(line.end) != sketch::EntityKind::Point) return false;
+    for (const auto& c : sk.circles)
+        if (!unique(c.id) || c.projected || sk.KindOf(c.center) != sketch::EntityKind::Point) return false;
+    for (const auto& c : sk.constraints) {
+        if (!unique(c.id)) return false;
+        for (auto ref : c.refs)
+            if (ref && (sk.KindOf(ref) == sketch::EntityKind::None || sk.KindOf(ref) == sketch::EntityKind::Constraint))
+                return false;
+    }
+    return sk.circles.size() == 1 && (sk.lines.empty() || sk.lines.size() == 6) &&
+           sk.splines.empty() && sk.texts.empty() && sk.arcs.empty() && sk.ellipses.empty();
+}
+
+// StandardParts::Builder::Thread retains the unrounded catalogue radius,
+// while Builder::Var("D1", ...) writes the diameter with two decimals.
+// Only the exact catalogue formula and its driving dimension qualify.
+doc::CylinderTouch Reference(const doc::Document& part, const sketch::Sketch& sk, const doc::ThreadFeature& thread) {
+    auto ref = *thread.face;
+    constexpr double catalogue = (8 - 1.0825 * 1.25) / 2;
+    if (std::abs(ref.radius - catalogue) < 1e-12 && thread.pitch.expression == "P" && sk.lines.size() == 6 &&
+        std::ranges::count_if(part.variables, [](const auto& v) {
+            return v.name == "D1" && v.expression == "6.65" && std::abs(v.value - 6.65) < 1e-9 && !v.HasError();
+        }) == 1 && std::ranges::any_of(sk.constraints, [&](const auto& c) {
+            return c.type == sketch::ConstraintType::Diameter && !c.reference &&
+                   c.refs[0] == sk.circles.front().id && c.parameter.expression == "D1" && std::abs(c.parameter.value - 6.65) < 1e-9;
+        }))
+        ref.radius = 6.65 / 2;
+    return ref;
+}
+
+} // namespace
+
 Expected<ThreadMeasure> MeasureM8(std::string_view document) {
     doc::LoadReport report;
     auto part = doc::DocumentFromJson(document, &report);
@@ -58,6 +105,7 @@ Expected<ThreadMeasure> MeasureM8(std::string_view document) {
         thread->cosmetic || !thread->fullLength || thread->fromOtherEnd || thread->leftHanded || thread->size != 8 ||
         (thread->face->axisDir - Vec3{0, 0, 1}).Length() > 1e-7)
         return Error{Tr("Не подтверждён рецепт правой резьбы M8 на всю длину или нарушена ссылка на эскиз")};
+    if (!ValidSketchIds(*part, sketch->sketch)) return Error{Tr("Повреждены идентификаторы или связи эскиза M8")};
     // Reject malformed fields that a normal open can discard or default.
     if (nlohmann::json::parse(doc::DocumentToJson(*part)) != nlohmann::json::parse(document))
         return Error{Tr("Деталь не проходит обратную сериализацию без потерь")};
@@ -66,7 +114,8 @@ Expected<ThreadMeasure> MeasureM8(std::string_view document) {
     model.RebuildUpTo(*part, 1, Model::Stopped::ShowAtStop);
     const auto& bodies = model.GetImpl().bodies;
     if (bodies.size() != 1 || bodies.front().mesh) return Error{Tr("Ожидалось одно тело перед резьбой")};
-    if (auto match = UniqueThreadCylinder(bodies.front().shape, *thread->face); !match) return match.GetError();
+    const auto ref = Reference(*part, sketch->sketch, *thread);
+    if (auto match = UniqueThreadCylinder(bodies.front().shape, ref); !match) return match.GetError();
     model.Rebuild(*part);
     for (const auto& f : features)
         if (f->status.state != doc::FeatureState::Ok)

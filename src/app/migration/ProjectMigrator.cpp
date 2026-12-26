@@ -61,6 +61,7 @@ struct File {
     std::string sha;
     doc::BzcArchive archive;
     Json recipe;
+    std::vector<std::uint8_t> preview;
 };
 
 std::string Bytes(const fs::path& path) {
@@ -77,9 +78,20 @@ std::string Bytes(const fs::path& path) {
 
 std::string Hash(const fs::path& path) { return assembly::handoff::Sha256Hex(Bytes(path)); }
 
+Json Parse(std::string_view text) {
+    std::vector<std::set<std::string>> keys;
+    return Json::parse(text, [&](int, Json::parse_event_t event, Json& value) {
+        if (event == Json::parse_event_t::object_start) keys.emplace_back();
+        if (event == Json::parse_event_t::key)
+            Require(keys.back().insert(value.get<std::string>()).second, Tr("Повтор ключа в рецепте"));
+        if (event == Json::parse_event_t::object_end) keys.pop_back();
+        return true;
+    });
+}
+
 // ReadBzcArchive tolerates a broken picture and ignores unknown ZIP members.
 // A migration may never silently lose them or pick one of two recipes.
-void CheckMembers(const std::string& bytes, const doc::BzcArchive& archive) {
+bool CheckMembers(const std::string& bytes, const doc::BzcArchive& archive) {
     mz_zip_archive zip{};
     Require(mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0) != 0, Tr("Повреждён ZIP"));
     struct Close {
@@ -95,35 +107,62 @@ void CheckMembers(const std::string& bytes, const doc::BzcArchive& archive) {
         Require(name == "manifest.json" || name == "document.json" || name == "preview.png" ||
                 (name.starts_with("pictures/") && archive.pictures.contains(name.substr(9))),
                 Trf("Неизвестная или повреждённая запись {}", name));
+        if (name == "manifest.json") {
+            std::string raw(static_cast<std::size_t>(stat.m_uncomp_size), '\0');
+            Require(mz_zip_reader_extract_to_mem(&zip, i, raw.data(), raw.size(), 0) != 0, Tr("Ошибка manifest.json"));
+            const auto manifest = Parse(raw);
+            for (const auto& [key, value] : manifest.items()) {
+                const bool valid = (key == "format" && value == "bzc") ||
+                    (key == "formatVersion" && value.is_number_integer() && value == doc::kBzcFormatVersion) ||
+                    (key == "documentType" && value == archive.documentType) ||
+                    ((key == "generator" || key == "kernel" || key == "modified") && value.is_string()) ||
+                    (key == "internalUnits" && value == Json{{"length", "mm"}, {"angle", "rad"}}) ||
+                    (key == "content" && value == Json{{"document", "document.json"}});
+                Require(valid, Trf("Неподдерживаемое поле manifest.json — {}", key));
+            }
+        }
     }
+    Require(names.contains("manifest.json") && names.contains("document.json"), Tr("Неполный архив"));
+    return names.contains("preview.png");
 }
 
 File Read(const fs::path& source, const fs::path& relative, std::string_view type) {
     const auto bytes = Bytes(source);
-    File f{source, relative, assembly::handoff::Sha256Hex(bytes), Take(doc::ReadBzcArchive(source)), {}};
+    File f{source, relative, assembly::handoff::Sha256Hex(bytes), Take(doc::ReadBzcArchive(source)), {}, {}};
     Require(f.sha == Hash(source), Trf("Файл изменился при чтении {}", ToUtf8(source)));
-    CheckMembers(bytes, f.archive);
+    if (CheckMembers(bytes, f.archive)) f.preview = Take(doc::ReadBzcPreview(source));
     Require(f.archive.documentType == type && f.archive.formatVersion == doc::kBzcFormatVersion,
             Trf("Неподдерживаемый тип или версия архива {}", ToUtf8(source)));
-    std::vector<std::set<std::string>> keys;
-    f.recipe = Json::parse(f.archive.documentJson, [&](int, Json::parse_event_t event, Json& value) {
-        if (event == Json::parse_event_t::object_start) keys.emplace_back();
-        if (event == Json::parse_event_t::key)
-            Require(keys.back().insert(value.get<std::string>()).second, Tr("Повтор ключа в рецепте"));
-        if (event == Json::parse_event_t::object_end) keys.pop_back();
-        return true;
-    });
+    f.recipe = Parse(f.archive.documentJson);
     return f;
 }
 
 struct Rule {
     const char* id;
     int version;
+    std::string_view featureType;
+    const char* marker;
     const char* target;
     Expected<kernel::ThreadMeasure> (*measure)(std::string_view);
 };
 
-constexpr std::array rules{Rule{"thread.m8.metric60", 1, "metric60", kernel::MeasureM8}};
+constexpr std::array rules{Rule{"thread.m8.metric60", 1, doc::ThreadFeature::kType, "profile", "metric60", kernel::MeasureM8}};
+
+std::map<fs::path, std::string> DrawingIndex(const fs::path& root, const fs::path& skip = {}) {
+    std::map<fs::path, std::string> result;
+    for (auto it = fs::recursive_directory_iterator(root); it != fs::recursive_directory_iterator{}; ++it) {
+        if (it->path() == skip) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        auto ext = ToUtf8(it->path().extension());
+        std::ranges::transform(ext, ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (ext != ".bzd") continue;
+        Require(!it->is_symlink(), Tr("Ссылка на чертёж требует ручной проверки"));
+        result.emplace(it->path(), Hash(it->path()));
+    }
+    return result;
+}
 
 struct Plan {
     File main;
@@ -131,6 +170,7 @@ struct Plan {
     std::vector<File> parts, drawings;
     std::map<fs::path, fs::path> targets;
     bool changed = false;
+    std::map<fs::path, std::string> drawingIndex;
 
     void CheckSources() const {
         const auto check = [](const File& f) {
@@ -182,6 +222,28 @@ void InspectDrawing(Plan& plan, File f, Json& report) {
     plan.drawings.push_back(std::move(f));
 }
 
+// Analyse the proposed pair even for a dry run or a repeat migration.
+// Keep both documents and models alive for the lifetime of AssemblyModel.
+void VerifyProposed(const Plan& plan) {
+    auto copy = Take(assembly::AssemblyFromJson(plan.main.recipe.dump()));
+    std::array<doc::Document, 2> docs;
+    std::array<kernel::Model, 2> models;
+    kernel::AssemblyModel rebuilt;
+    for (std::size_t i = 0; i < plan.parts.size(); ++i) {
+        const auto& file = plan.parts[i];
+        docs[i] = Take(doc::DocumentFromJson(file.recipe.dump()));
+        models[i].Rebuild(docs[i]);
+        for (const auto& feature : docs[i].Features())
+            Require(feature->status.state == doc::FeatureState::Ok, Trf("Ошибка операции {}", feature->id.value));
+        rebuilt.UsePartInMemory(plan.main.source.parent_path() / file.relative, &docs[i], &models[i]);
+    }
+    std::vector<std::string> warnings;
+    rebuilt.Update(copy, plan.main.source, &warnings);
+    Require(warnings.empty(), warnings.empty() ? "" : warnings.front());
+    if (const auto valid = kernel::VerifyThreadAssembly(rebuilt.Shown(), copy.components.size()); !valid)
+        throw std::runtime_error(valid.GetError().message);
+}
+
 void Inspect(Plan& plan, Json& report) {
     Record(report, plan.main);
     const auto& path = plan.main.source;
@@ -192,10 +254,16 @@ void Inspect(Plan& plan, Json& report) {
     Require(Json::parse(assembly::AssemblyToJson(plan.model)) == plan.main.recipe, Tr("Сборка не читается без потерь"));
     Require(plan.model.constraints.empty() && plan.model.patterns.empty(), Tr("Требуется проверка сопряжений или массива"));
     std::set<fs::path> names{path.filename()};
+    std::map<fs::path, std::string> rawPaths;
     for (std::size_t i = 0; i < plan.model.components.size(); ++i) {
         const auto& component = plan.model.components[i];
         Require(component.visible && component.path.find('\0') == std::string::npos, Tr("Скрытый компонент или неверный путь"));
-        const auto source = fs::canonical(assembly::ResolvePartPath(path, component.path));
+        const auto original = assembly::ResolvePartPath(path, component.path);
+        Require(fs::is_regular_file(original), Trf("Отсутствует деталь {}", ToUtf8(original)));
+        const auto source = fs::canonical(original);
+        const auto [raw, inserted] = rawPaths.emplace(source, component.path);
+        Require(inserted || raw->second == component.path, Tr("Разные ссылки на одну деталь изменят группировку спецификации"));
+        Require(source != path, Tr("Сборка ссылается на себя"));
         if (!plan.targets.contains(source)) {
             const auto relative = assembly::SafeArchivePath(component.path) ? PathFromUtf8(component.path) : source.filename();
             Require(names.insert(relative).second, Trf("Конфликт имён {}", ToUtf8(relative)));
@@ -209,35 +277,49 @@ void Inspect(Plan& plan, Json& report) {
         plan.main.recipe["components"][i]["path"] = dest;
     }
     Require(plan.parts.size() == 2, Tr("Ожидались две разные детали пары M8"));
-    for (const auto& entry : fs::recursive_directory_iterator(path.parent_path())) {
-        std::string ext = ToUtf8(entry.path().extension());
-        std::ranges::transform(ext, ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        if (ext != ".bzd") continue;
-        Require(!entry.is_symlink(), Tr("Ссылка на чертёж требует ручной проверки"));
-        InspectDrawing(plan, Read(entry.path(), entry.path().lexically_relative(path.parent_path()), doc::kDrawingType), report);
+    plan.drawingIndex = DrawingIndex(path.parent_path());
+    for (const auto& [location, sha] : plan.drawingIndex) {
+        auto file = Read(location, location.lexically_relative(path.parent_path()), doc::kDrawingType);
+        Require(file.sha == sha, Tr("Чертёж изменился во время анализа"));
+        InspectDrawing(plan, std::move(file), report);
     }
 
-    const Rule& rule = rules.front();
+    const Rule* selected = nullptr;
+    for (const auto& candidate : rules) {
+        const auto accepts = [&](const File& f) {
+            const auto& features = f.recipe.at("features");
+            return features.is_array() && !features.empty() &&
+                   features.back().at("type").get<std::string>() == candidate.featureType;
+        };
+        if (!std::ranges::all_of(plan.parts, accepts)) continue;
+        Require(!selected, Tr("Подходит несколько правил миграции"));
+        selected = &candidate;
+    }
+    Require(selected != nullptr, Tr("Нет правила для этой пары операций"));
+    const Rule& rule = *selected;
     std::set<bool> sides, profiles;
     for (auto& f : plan.parts) {
         report["checking"] = ToUtf8(f.source);
         const auto before = Take(rule.measure(f.archive.documentJson));
         sides.insert(before.external);
         profiles.insert(before.legacy);
-        if (before.legacy) f.recipe.at("features").back()["profile"] = rule.target;
+        if (before.legacy) f.recipe.at("features").back()[rule.marker] = rule.target;
         const auto after = before.legacy ? Take(rule.measure(f.recipe.dump())) : before;
         Require(!after.legacy && before.external == after.external && before.feature == after.feature &&
                 std::abs(before.length - after.length) < 1e-7, Tr("После перестроения изменилась посадка резьбы"));
         report["operations"].push_back({{"rule", rule.id}, {"version", rule.version}, {"path", ToUtf8(f.source)},
+            {"from", before.legacy ? "legacy" : rule.target}, {"to", rule.target},
             {"feature", before.feature.value}, {"external", before.external}, {"leftHanded", false},
             {"size_mm", 8}, {"pitch_mm", 1.25}, {"length_mm", before.length}, {"change", before.legacy},
             {"before_mm3", before.volume}, {"after_mm3", after.volume}});
     }
     report.erase("checking");
     Require(sides.size() == 2 && profiles.size() == 1, Tr("Нужны наружная и внутренняя резьба с одинаковым профилем"));
+    VerifyProposed(plan);
     plan.changed = *profiles.begin();
     report["changes"] = plan.changed ? 2 : 0;
     plan.CheckSources();
+    report["verified"] = {"recipes", "unique_cylinders", "brep", "volumes", "assembly_common", "source_sha256"};
 }
 
 struct Stage {
@@ -274,13 +356,13 @@ struct Stage {
 void Write(const File& file, const fs::path& folder) {
     const auto path = folder / file.relative;
     fs::create_directories(path.parent_path());
-    const auto preview = doc::ReadBzcPreview(file.source);
     const auto result = doc::WriteBzcArchive(path, file.archive.documentType, std::string("BreezeCAD ") + Version(),
         kernel::GeometryKernelVersion(), file.recipe.dump(1, '\t'), file.archive.pictures,
-        preview ? std::span<const std::uint8_t>(*preview) : std::span<const std::uint8_t>{});
+        file.preview);
     if (!result) throw std::runtime_error(result.GetError().message);
     const auto reopened = Read(path, file.relative, file.archive.documentType);
-    Require(reopened.recipe == file.recipe && reopened.archive.pictures == file.archive.pictures,
+    Require(reopened.recipe == file.recipe && reopened.archive.pictures == file.archive.pictures &&
+            reopened.preview == file.preview,
             Trf("Не совпали данные после записи {}", ToUtf8(path)));
 }
 
@@ -340,6 +422,8 @@ void Copy(const Plan& plan, const fs::path& destination, const std::function<boo
     check();
     if (const auto valid = kernel::VerifyThreadAssembly(rebuilt.Shown(), reopened.components.size()); !valid)
         throw std::runtime_error(valid.GetError().message);
+    Require(DrawingIndex(plan.main.source.parent_path(), stage.dir) == plan.drawingIndex,
+            Tr("Состав чертежей изменился во время миграции"));
     plan.CheckSources();
     check();
     stage.Publish(target);
@@ -355,9 +439,11 @@ Json Run(const fs::path& project, const std::optional<fs::path>& destination, co
                 {"operations", Json::array()}, {"warnings", Json::array()}};
     try {
         Plan plan;
+        Require(!fs::is_symlink(project), Tr("Выберите исходную сборку напрямую"));
         const auto source = fs::canonical(project);
         plan.main = Read(source, source.filename(), doc::kAssemblyType);
         Inspect(plan, report);
+        Require(!cancelled || !cancelled(), Tr("Миграция прервана"));
         if (destination && plan.changed) {
             Copy(plan, *destination, cancelled);
             report["published"] = true;

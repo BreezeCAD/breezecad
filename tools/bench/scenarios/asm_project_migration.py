@@ -27,10 +27,10 @@ def recipe(path):
         return json.loads(archive.read("document.json"))
 
 
-def rewrite(path, document):
+def rewrite(path, document, member="document.json"):
     with ZipFile(path) as archive:
         entries = {name: archive.read(name) for name in archive.namelist()}
-    entries["document.json"] = json.dumps(document).encode()
+    entries[member] = json.dumps(document).encode()
     with ZipFile(path, "w") as archive:
         for name, data in entries.items():
             archive.writestr(name, data)
@@ -39,12 +39,22 @@ def rewrite(path, document):
 def rejections(shaft, pair):
     root = pair.parent
     output = root / "failed"
+    saved = shaft.read_bytes()
+    with ZipFile(shaft) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    manifest["internalUnits"]["length"] = "inch"
+    rewrite(shaft, manifest, "manifest.json")
+    failure = invoke("--project-migrate", pair, output, ok=False)
+    check("manifest.json" in failure["error"] and not output.exists(), "unsupported units")
+    shaft.write_bytes(saved)
     for src, edit in (
         (pair, lambda d: d["components"][0].update(path="missing.bzc")),
         (pair, lambda d: d["components"][0].update(id=d["components"][1]["id"])),
         (shaft, lambda d: d["features"][-1].update(profile="future")),
         (shaft, lambda d: d["features"][-1].update(profile="metric60")),
         (shaft, lambda d: d["features"][1].update(sketch=99999)),
+        (shaft, lambda d: d["features"][-1].update(id=d["features"][0]["id"])),
+        (shaft, lambda d: d["features"][0]["curves"][0].update(center=99999)),
         (shaft, lambda d: d["features"][-1]["face"].update(radius=3.99)),
         (shaft, lambda d: d["features"][-1]["pitch"].update(expression="1.5")),
     ):
@@ -56,14 +66,28 @@ def rejections(shaft, pair):
         check(not output.exists() and src.read_bytes() == broken, "unsafe failure")
         src.write_bytes(saved)
 
+    # Same nut orientation with the quarter-pitch feed removed is the
+    # positive interference control. Dry run and publication must both fail.
+    saved, data = pair.read_bytes(), recipe(pair)
+    data["components"][1]["placement"]["origin"] = [0, 0, 0]
+    rewrite(pair, data)
+    broken = pair.read_bytes()
+    for args in (("--project-analyze", pair), ("--project-migrate", pair, output)):
+        refusal = invoke(*args, ok=False)
+        check("Пересечение" in refusal["error"] and pair.read_bytes() == broken and not output.exists(),
+              "wrong phase not diagnosed")
+    pair.write_bytes(saved)
+
     output.mkdir()
-    invoke("--project-migrate", pair, output, ok=False)
+    failure = invoke("--project-migrate", pair, output, ok=False)
+    check("уже существует" in failure["error"], "expected destination conflict")
     check(output.is_dir() and not list(output.iterdir()), "replaced existing directory")
     output.rmdir()
     locked = root / "locked"
     locked.mkdir(mode=0o500)
     try:
-        invoke("--project-migrate", pair, locked / "new", ok=False)
+        error = invoke("--project-migrate", pair, locked / "new", ok=False)["error"]
+        check("locked" in error, "expected write denial")
         check(not list(locked.iterdir()), "leaked files on write denial")
     finally:
         locked.chmod(0o700)
@@ -95,12 +119,22 @@ def shared(pair):
     instance["placement"]["origin"] = [50, 0, 0]
     data["nextId"] += 1
     data["components"].append(instance)
+    # Second component supplied via an absolute path, shared shaft via
+    # one relative reference. Neither physical file may be rewritten.
+    expected = deepcopy(data)
+    external = pair.parent / data["components"][1]["path"]
+    original = external.read_bytes()
+    data["components"][1]["path"] = str(external)
     project.write_bytes(pair.read_bytes())
     rewrite(project, data)
     output = pair.parent / "shared"
     check(invoke("--project-migrate", project, output)["changes"] == 2, "duplicate definition")
-    check(recipe(output / project.name) == data and len(list(output.glob("*.bzc"))) == 2,
+    check(external.read_bytes() == original, "external file modified")
+    check(recipe(output / project.name) == expected and len(list(output.glob("*.bzc"))) == 2,
           "shared part copied twice or placement lost")
+    instance["path"] = "./" + instance["path"]
+    rewrite(project, data)
+    check("группировк" in invoke("--project-analyze", project, ok=False)["error"], "merged BOM positions")
 
 
 def migrate(shaft, nut, pair):
@@ -152,6 +186,11 @@ def migrate(shaft, nut, pair):
     verify(report)
     check(report["published"] and report["changes"] == 2 and hashes() == before, "source changed during migration")
     copied = [output / p.name for p in originals]
+    for src, dst in zip(originals, copied):
+        with ZipFile(src) as old, ZipFile(dst) as new:
+            for name in old.namelist():
+                if name not in ("manifest.json", "document.json"):
+                    check(old.read(name) == new.read(name), f"payload changed: {name}")
     check([recipe(p) for p in copied] == reference, "changed more than the two profiles")
     check((output / recipe(copied[3])["models"][0]["path"]).resolve() == copied[2], "broken BOM link")
     current = [p.read_bytes() for p in copied]

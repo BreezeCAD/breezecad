@@ -1,4 +1,5 @@
 """Packaged CLI, then the same GUI readback and exports as the #235 control."""
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -77,7 +78,10 @@ def rejections(shaft, pair):
         edit(data)
         rewrite(src, data)
         broken = src.read_bytes()
-        invoke("--project-migrate", pair, output, ok=False)
+        refusal = invoke("--project-migrate", pair, output, ok=False)
+        if src == shaft and "thread" in data["features"][-1]:
+            check("обратную сериализацию без потерь" in refusal["error"] and not refusal["published"],
+                  "experimental thread data silently lost or rejected for an unrelated reason")
         check(not output.exists() and src.read_bytes() == broken, "unsafe failure")
         src.write_bytes(saved)
 
@@ -109,15 +113,24 @@ def rejections(shaft, pair):
         locked.rmdir()
 
 
+@contextmanager
+def child_cli(args, env=None):
+    with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
+
+
 def interrupt(pair):
     root = pair.parent
     before = set(root.iterdir())
-    with subprocess.Popen([os.environ["BZ_BIN"], "--project-migrate", pair, root / "cancelled"],
-                          stdout=subprocess.PIPE, text=True) as proc:
+    with child_cli([os.environ["BZ_BIN"], "--project-migrate", pair, root / "cancelled"]) as proc:
         deadline = time.monotonic() + 90
         while not list(root.glob(".bz-migrate-*")):
             if proc.poll() is not None or time.monotonic() > deadline:
-                proc.kill()
                 raise AssertionError("did not observe staging")
             time.sleep(.01)
         proc.send_signal(signal.SIGINT)
@@ -143,12 +156,11 @@ def publication(pair, originals, reference, hashes):
                         check(not target.exists(), "published before validation")
                         return stage
                 time.sleep(.01)
-            proc.kill()
             raise AssertionError("missed pre-publication window")
 
         # Another writer claims the still-free final name. An empty directory
         # distinguishes no-replace publication from a plain POSIX rename.
-        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True) as proc:
+        with child_cli(args, env) as proc:
             stage = wait_for_stage(proc)
             target.mkdir()
             identity = target.stat()
@@ -160,7 +172,7 @@ def publication(pair, originals, reference, hashes):
                   not stage.exists() and hashes() == before, "replaced another writer's directory")
             target.rmdir()  # Only the empty directory created by this test.
 
-        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True) as proc:
+        with child_cli(args, env) as proc:
             orphan = wait_for_stage(proc)
             proc.kill()
             out, _ = proc.communicate(timeout=90)

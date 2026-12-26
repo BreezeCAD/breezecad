@@ -62,7 +62,7 @@ def read_mesh(path):
     mesh(groups[1], NUT, [-6.5, -R, FEED, 6.5, R, 6.8 + FEED])
 
 
-def run(new):
+def run(new, migrate=None):
     with TemporaryDirectory(prefix="asm-iso4032-") as folder:
         root = Path(folder)
         shaft, nut, pair = (root / f"{name}.bzc" for name in ("shaft", "nut", "pair"))
@@ -97,6 +97,8 @@ def run(new):
         flat = fid(b, nid, "plane", [-6.5, 0, 3.4 + FEED], [-1, 0, 0])
         b.run("doc.save", path=str(pair))
         b.run("doc.close", discard_changes=True)
+        if migrate:
+            shaft, nut, pair = migrate(shaft, nut, pair)
         saved = [p.read_bytes() for p in (shaft, nut, pair)]
         b = new(file=str(pair))
         b.settle()

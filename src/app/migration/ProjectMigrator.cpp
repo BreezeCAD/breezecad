@@ -252,6 +252,7 @@ void Inspect(Plan& plan, Json& report) {
     plan.model = Take(assembly::AssemblyFromJson(plan.main.archive.documentJson, &warnings));
     Require(warnings.empty(), warnings.empty() ? "" : warnings.front());
     Require(Json::parse(assembly::AssemblyToJson(plan.model)) == plan.main.recipe, Tr("Сборка не читается без потерь"));
+    Require(plan.model.look.faces.empty(), Tr("Не подтверждена привязка оформления грани сборки"));
     Require(plan.model.constraints.empty() && plan.model.patterns.empty(), Tr("Требуется проверка сопряжений или массива"));
     std::set<fs::path> names{path.filename()};
     std::map<fs::path, std::string> rawPaths;
@@ -324,16 +325,18 @@ void Inspect(Plan& plan, Json& report) {
 
 struct Stage {
     fs::path dir;
-    explicit Stage(const fs::path& parent) {
-        const auto candidate = parent / (".bz-migrate-" + std::to_string(std::random_device{}()));
+    fs::path& leftover;
+
+    explicit Stage(const fs::path& parent, fs::path& cleanup) : leftover(cleanup) {
+        auto candidate = parent / (".bz-migrate-" + std::to_string(std::random_device{}()));
         Require(fs::create_directory(candidate), Tr("Не создана временная папка"));
-        dir = candidate;
-        std::error_code ec;
-        fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        dir = std::move(candidate);
     }
     ~Stage() {
         std::error_code ec;
-        if (!dir.empty()) fs::remove_all(dir, ec);
+        if (dir.empty()) return;
+        fs::remove_all(dir, ec);
+        if (ec) leftover = std::move(dir);
     }
 
     // Checking for existence then calling filesystem::rename would replace
@@ -366,14 +369,16 @@ void Write(const File& file, const fs::path& folder) {
             Trf("Не совпали данные после записи {}", ToUtf8(path)));
 }
 
-void Copy(const Plan& plan, const fs::path& destination, const std::function<bool()>& cancelled) {
+void Copy(const Plan& plan, const fs::path& destination, const std::function<bool()>& cancelled,
+          fs::path& leftover) {
     const auto check = [&] { Require(!cancelled || !cancelled(), Tr("Миграция прервана")); };
     check();
     Require(!destination.filename().empty() && destination.filename() != "." && destination.filename() != "..",
             Tr("Укажите имя новой папки"));
     const auto target = fs::canonical(fs::absolute(destination).parent_path()) / destination.filename();
     Require(fs::symlink_status(target).type() == fs::file_type::not_found, Tr("Папка назначения уже существует"));
-    Stage stage(target.parent_path());
+    Stage stage(target.parent_path(), leftover);
+    fs::permissions(stage.dir, fs::perms::owner_all, fs::perm_options::replace);
     const auto main = stage.dir / plan.main.relative;
     auto assemblyCopy = plan.model;
     std::size_t next = 0;
@@ -437,6 +442,7 @@ void Interrupt(int) { interrupted = 1; }
 Json Run(const fs::path& project, const std::optional<fs::path>& destination, const std::function<bool()>& cancelled) {
     Json report{{"ok", false}, {"published", false}, {"changes", 0}, {"files", Json::array()},
                 {"operations", Json::array()}, {"warnings", Json::array()}};
+    fs::path leftover;
     try {
         Plan plan;
         Require(!fs::is_symlink(project), Tr("Выберите исходную сборку напрямую"));
@@ -445,7 +451,7 @@ Json Run(const fs::path& project, const std::optional<fs::path>& destination, co
         Inspect(plan, report);
         Require(!cancelled || !cancelled(), Tr("Миграция прервана"));
         if (destination && plan.changed) {
-            Copy(plan, *destination, cancelled);
+            Copy(plan, *destination, cancelled, leftover);
             report["published"] = true;
         }
         report["ok"] = true;
@@ -453,6 +459,10 @@ Json Run(const fs::path& project, const std::optional<fs::path>& destination, co
         report["error"] = Trf("Ошибка геометрического ядра — {}", failure.GetMessageString());
     } catch (const std::exception& failure) {
         report["error"] = failure.what();
+    }
+    if (!leftover.empty()) {
+        report["warnings"].push_back(Trf("Не удалось удалить временную папку {}", ToUtf8(leftover)));
+        report["cleanupPath"] = ToUtf8(leftover);
     }
     return report;
 }

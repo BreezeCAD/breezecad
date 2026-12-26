@@ -137,7 +137,7 @@ def shared(pair):
     check("группировк" in invoke("--project-analyze", project, ok=False)["error"], "merged BOM positions")
 
 
-def migrate(shaft, nut, pair):
+def migrate(new, shaft, nut, pair):
     drawing = pair.with_suffix(".bzd")
     sheet = {"id": 2, "model": 1, "name": "Спецификация", "size": "A4",
              "orientation": "portrait", "titleBlock": {"fields": {"name": "M8"}},
@@ -160,6 +160,19 @@ def migrate(shaft, nut, pair):
         return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in originals}
 
     before = hashes()
+    b = new(file=str(shaft))
+    b.settle()
+    legacy_volume = b.run("part.properties")["volume_mm3"]
+    b.run("doc.close", discard_changes=True)
+    check(abs(legacy_volume - 219.384756) < .05 and hashes() == before,
+          "ordinary open lost the original V profile")
+    nut_bytes, styled = nut.read_bytes(), recipe(nut)
+    body = styled["look"]["bodies"][0]
+    styled["look"]["faces"].append({**body, "face": {"point": [3.325, 0, 3.4],
+                                                      "normal": [-1, 0, 0], "curved": True}})
+    rewrite(nut, styled)
+    check("оформлен" in invoke("--project-analyze", pair, ok=False)["error"], "unsafe face style")
+    nut.write_bytes(nut_bytes)
     root = pair.parent
     output = root / "Новая копия"
     rejections(shaft, pair)
@@ -199,6 +212,24 @@ def migrate(shaft, nut, pair):
     check(current == [p.read_bytes() for p in copied] and hashes() == before and not again.exists(), "unexpected rewrite")
     for p in originals:
         p.rename(p.with_name(p.name + ".offline"))
+    # Change the driving extrusion dimension by one full pitch with the
+    # originals offline. Reopen a separately saved edit before the pair.
+    edited = output / "edited.bzc"
+    b = new(file=str(copied[0]))
+    b.settle()
+    height = reference[0]["features"][1]["distance"]["name"]
+    b.run("part.set_parameter", name=height, value=6.25)
+    b.settle()
+    b.run("doc.save", path=str(edited))
+    b.run("doc.close", discard_changes=True)
+    b = new(file=str(edited))
+    b.settle()
+    volume = b.run("part.properties")["volume_mm3"]
+    check(abs(volume - control.SHAFT * 1.25) < .05, "edited M8 did not rebuild")
+    check(recipe(edited)["features"][-1] == reference[0]["features"][-1], "thread changed during edit")
+    b.run("doc.close", discard_changes=True)
+    check(current == [p.read_bytes() for p in copied], "separate edit altered the migrated files")
+    print("M8 legacy and edited volumes", legacy_volume, volume, flush=True)
     return copied[:3]
 
 

@@ -98,7 +98,7 @@ def run(new, migrate=None):
         b.run("doc.save", path=str(pair))
         b.run("doc.close", discard_changes=True)
         if migrate:
-            shaft, nut, pair = migrate(shaft, nut, pair)
+            shaft, nut, pair = migrate(new, shaft, nut, pair)
         saved = [p.read_bytes() for p in (shaft, nut, pair)]
         b = new(file=str(pair))
         b.settle()

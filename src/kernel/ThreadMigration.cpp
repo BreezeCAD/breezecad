@@ -105,6 +105,7 @@ Expected<ThreadMeasure> MeasureM8(std::string_view document) {
         thread->cosmetic || !thread->fullLength || thread->fromOtherEnd || thread->leftHanded || thread->size != 8 ||
         (thread->face->axisDir - Vec3{0, 0, 1}).Length() > 1e-7)
         return Error{Tr("Не подтверждён рецепт правой резьбы M8 на всю длину или нарушена ссылка на эскиз")};
+    if (!part->look.faces.empty()) return Error{Tr("Не подтверждена привязка оформления грани детали")};
     if (!ValidSketchIds(*part, sketch->sketch)) return Error{Tr("Повреждены идентификаторы или связи эскиза M8")};
     // Reject malformed fields that a normal open can discard or default.
     if (nlohmann::json::parse(doc::DocumentToJson(*part)) != nlohmann::json::parse(document))

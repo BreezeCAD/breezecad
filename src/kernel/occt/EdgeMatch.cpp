@@ -194,6 +194,11 @@ bool IsEdgeInPlane(const EdgeReference& edge, const Frame& plane) {
 
 std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::EdgeReference>& refs, const TopoDS_Shape& body,
                                                      std::vector<bool>* ambiguous, const Frame* contextPlane, bool preferExact) {
+    return ResolveEdges(refs, body, ambiguous, contextPlane, preferExact, false);
+}
+
+std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::EdgeReference>& refs, const TopoDS_Shape& body,
+                                                     std::vector<bool>* ambiguous, const Frame* contextPlane, bool preferExact, bool exactOnly) {
     TopTools_IndexedDataMapOfShapeListOfShape edgeFaces;
     TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edgeFaces);
 
@@ -226,10 +231,11 @@ std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::Edge
         std::optional<TopoDS_Edge> exact;
         int exactCount = 0;
         for (const auto& [edge, sig] : candidates) {
-            if (preferExact && sig == ref) {
+            if ((preferExact || exactOnly) && sig == ref) {
                 exact = edge;
                 ++exactCount;
             }
+            if (exactOnly) continue;
             if (wanted > 0 && MatchedFaces(ref, sig) < wanted) continue;
             const double s = Score(ref, sig, size);
             if (s < 0) continue;
@@ -242,7 +248,10 @@ std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::Edge
                 second = s;
             }
         }
-        if (exactCount == 1) {
+        if (exactOnly) {
+            match = exactCount == 1 ? exact : std::nullopt;
+            if (ambiguous && exactCount > 1) (*ambiguous)[r] = true;
+        } else if (exactCount == 1) {
             match = exact;
         } else if (match && second > best - kMinSeparation) {
             // Совпадение не единственно: молчаливый перескок запрещён —

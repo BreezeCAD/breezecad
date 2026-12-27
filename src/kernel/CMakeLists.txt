@@ -27,6 +27,7 @@ add_library(bz_kernel STATIC
     occt/Revolve.cpp
     occt/SheetMetal.cpp
     occt/Shell.cpp
+    occt/Surfaces.cpp
     occt/SketchGeometry.cpp
     occt/Sweep.cpp
     occt/Text.cpp

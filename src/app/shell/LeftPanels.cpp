@@ -260,15 +260,34 @@ void DrawVariablesPanel(AppContext& app, Session& session, float width) {
     if (edited) session.Execute(doc::ReplaceFeature(std::move(edited), label));
 }
 
-void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
+void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, PanelDock dock) {
     ui::Ui& ui = app.ui;
     const ui::ThemeColors& c = ui.C();
-    const float railW = ui.S(ui.theme.metrics.railWidth);
+    const bool horizontal = HorizontalDock(dock);
+    const float railW = std::min(ui.S(ui.theme.metrics.railWidth), std::max(1.0f, (horizontal ? size.y : size.x) - 1));
+    ImVec2 railPos = pos;
+    if (dock == PanelDock::Right) railPos.x += size.x - railW;
+    if (dock == PanelDock::Bottom) railPos.y += size.y - railW;
+    const ImVec2 railSize = horizontal ? ImVec2{size.x, railW} : ImVec2{railW, size.y};
 
-    // Rail with the three panel tabs.
+    // The rail faces the nearest window edge; top and bottom have horizontal tabs.
     {
-        ImDrawList* dl = BeginArea("##rail", pos, {railW, size.y}, c.appBackground);
-        dl->AddLine({pos.x + railW - 1, pos.y}, {pos.x + railW - 1, pos.y + size.y}, ui::ToU32(c.divider));
+        ImDrawList* dl = BeginArea("##rail", railPos, railSize, c.appBackground);
+        const float divider = PositiveDock(dock) ? railW - 1 : 0;
+        const ImVec2 a = horizontal ? ImVec2{railPos.x, railPos.y + divider} : ImVec2{railPos.x + divider, railPos.y};
+        const ImVec2 b = horizontal ? ImVec2{railPos.x + railSize.x, a.y} : ImVec2{a.x, railPos.y + railSize.y};
+        dl->AddLine(a, b, ui::ToU32(c.divider));
+        const auto place = [&](float along, float offset = 0.0f) {
+            const float cross = (railW - ui.S(36)) / 2;
+            return horizontal ? ImVec2{railPos.x + along + offset, railPos.y + cross}
+                              : ImVec2{railPos.x + cross, railPos.y + along + offset};
+        };
+        const auto separator = [&](float along) {
+            if (horizontal) dl->AddLine({railPos.x + along, railPos.y + ui.S(10)},
+                                        {railPos.x + along, railPos.y + railW - ui.S(10)}, ui::ToU32(c.dividerSoft));
+            else dl->AddLine({railPos.x + ui.S(10), railPos.y + along},
+                             {railPos.x + railW - ui.S(10), railPos.y + along}, ui::ToU32(c.dividerSoft));
+        };
         const struct {
             const char* id;
             const char* icon;
@@ -277,11 +296,11 @@ void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
         } tabs[] = {{"##rail-tree", "ui-tree", session.assembly ? Tr("Дерево сборки") : Tr("Дерево построения"), LeftTab::Tree},
                     {"##rail-props", "ui-sliders", session.assembly ? Tr("Свойства") : Tr("Свойства детали"), LeftTab::Properties},
                     {"##rail-vars", "ui-variables", Tr("Переменные"), LeftTab::Variables}};
-        float y = pos.y + ui.S(8);
+        float y = ui.S(8);
         if (session.assembly && app.shell.leftTab == LeftTab::Variables) app.shell.leftTab = LeftTab::Tree;
         for (const auto& t : tabs) {
             if (session.assembly && t.tab == LeftTab::Variables) continue;   // an assembly has no variables yet
-            ImGui::SetCursorScreenPos({pos.x + (railW - ui.S(36)) / 2, y});
+            ImGui::SetCursorScreenPos(place(y));
             const bool active = app.shell.leftTab == t.tab && !app.ops.Active();
             const bool clicked = ui::IconButton(ui, t.id, t.icon, 36, 20, t.tip, true, active);
             if (ui::probeName && session.assembly && t.tab == LeftTab::Properties)
@@ -296,8 +315,8 @@ void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
         // A constraint being placed: its own tab, on top of the others while it lasts.
         if (session.assembly && session.assembly->creating.active && !app.ops.Active()) {
             y += ui.S(4);
-            dl->AddLine({pos.x + ui.S(10), y - ui.S(2)}, {pos.x + railW - ui.S(10), y - ui.S(2)}, ui::ToU32(c.dividerSoft));
-            ImGui::SetCursorScreenPos({pos.x + (railW - ui.S(36)) / 2, y + ui.S(4)});
+            separator(y - ui.S(2));
+            ImGui::SetCursorScreenPos(place(y, ui.S(4)));
             const std::string tip = Tr(std::string(assembly::ConstraintTitle(session.assembly->creating.constraint.type)));
             if (ui::IconButton(ui, "##rail-mate", ConstraintIcon(session.assembly->creating.constraint.type), 36, 20, tip.c_str(), true,
                                app.shell.leftTab == LeftTab::Mate))
@@ -309,8 +328,8 @@ void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
         if (session.assembly && !app.ops.Active())
             if (const assembly::Component* picked = session.assembly->assembly.FindComponent(session.assembly->selected)) {
                 y += ui.S(4);
-                dl->AddLine({pos.x + ui.S(10), y - ui.S(2)}, {pos.x + railW - ui.S(10), y - ui.S(2)}, ui::ToU32(c.dividerSoft));
-                ImGui::SetCursorScreenPos({pos.x + (railW - ui.S(36)) / 2, y + ui.S(4)});
+                separator(y - ui.S(2));
+                ImGui::SetCursorScreenPos(place(y, ui.S(4)));
                 const bool active = app.shell.leftTab == LeftTab::Properties;
                 const std::string tip = Trf("Данные детали «{}»", picked->name);
                 if (ui::IconButton(ui, "##rail-part", "ui-info", 36, 20, tip.c_str(), true, active)) {
@@ -318,20 +337,48 @@ void DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
                     app.shell.leftTab = LeftTab::Properties;
                 }
                 if (!active) {   // a dot: something new to look at
-                    const ImVec2 dot{pos.x + (railW + ui.S(36)) / 2 - ui.S(5), y + ui.S(9)};
-                    dl->AddCircleFilled(dot, ui.S(3.5f), ui::ToU32(c.accent));
+                    const ImVec2 at = place(y, ui.S(4));
+                    dl->AddCircleFilled({at.x + ui.S(31), at.y + ui.S(5)}, ui.S(3.5f), ui::ToU32(c.accent));
                 }
+                y += ui.S(44);
             }
+#if !defined(BZ_MOBILE)
+        // Direct setting from the rail, in addition to the customization page.
+        // On a very short rail the context menu remains available.
+        if (y + ui.S(36) <= (horizontal ? railSize.x : railSize.y)) {
+            ImGui::SetCursorScreenPos(place(y));
+            if (ui::IconButton(ui, "##rail-dock", "ui-settings", 36, 20, Tr("Закрепить панель"))) ImGui::OpenPopup("##rail-dock-menu");
+            if (ui::probeName) ui::probeName("dock-panel", "placement");
+        }
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            ImGui::OpenPopup("##rail-dock-menu");
+        if (ImGui::BeginPopup("##rail-dock-menu")) {
+            static constexpr const char* labels[] = {N_("Слева"), N_("Справа"), N_("Сверху"), N_("Снизу")};
+            for (int i = 0; i < 4; ++i) {
+                const auto choice = static_cast<PanelDock>(i);
+                if (ImGui::MenuItem(Tr(labels[i]), nullptr, app.settings.panelDock == choice)) app.settings.panelDock = choice;
+            }
+            ImGui::EndPopup();
+        }
+#endif
         EndArea();
     }
 
-    // The panel itself.
-    const ImVec2 panelPos{pos.x + railW, pos.y};
-    const ImVec2 panelSize{size.x - railW, size.y};
+    // The content panel remains the same scrollable tool/tree, no overlay.
+    ImVec2 panelPos = pos, panelSize = size;
+    if (horizontal) {
+        panelSize.y = std::max(1.0f, size.y - railW);
+        if (PositiveDock(dock)) panelPos.y += railW;
+    } else {
+        panelSize.x = std::max(1.0f, size.x - railW);
+        if (PositiveDock(dock)) panelPos.x += railW;
+    }
     ImDrawList* dl = BeginArea("##leftpanel", panelPos, panelSize, c.panel, true);
-    dl->AddLine({panelPos.x + panelSize.x - 1, panelPos.y}, {panelPos.x + panelSize.x - 1, panelPos.y + panelSize.y},
-                ui::ToU32(c.divider));
-    const float width = panelSize.x - 1;
+    const float divider = horizontal ? panelPos.y + (PositiveDock(dock) ? panelSize.y - 1 : 0)
+                                     : panelPos.x + (PositiveDock(dock) ? panelSize.x - 1 : 0);
+    if (horizontal) dl->AddLine({panelPos.x, divider}, {panelPos.x + panelSize.x, divider}, ui::ToU32(c.divider));
+    else dl->AddLine({divider, panelPos.y}, {divider, panelPos.y + panelSize.y}, ui::ToU32(c.divider));
+    const float width = std::max(1.0f, panelSize.x - 1);
     if (OperationEditor* operation = app.ops.Active()) {
         operation->DrawPanel(app, session);
     } else if (app.shell.measuring && session.mode == EditMode::Model) {

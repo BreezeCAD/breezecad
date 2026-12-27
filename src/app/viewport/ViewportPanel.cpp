@@ -94,13 +94,16 @@ void ContextMenu(AppContext& app, Session& session) {
     ui::Ui& ui = app.ui;
     ui::MenuStyle style(ui);   // before Begin: must outlive the End call
     if (!ImGui::BeginPopup("##viewport-menu")) return;
-    const auto item = [&](const char* id) {
+    const auto item = [&](const char* id, std::optional<sketch::ConstraintType> alignment = std::nullopt) {
         const Action* a = app.actions.Find(id);
         if (!a) return;   // a command a build does not have: no row, never a crash
         const std::string sc = ActionRegistry::ChordText(a->chord);
         if (ui::MenuItem(ui, a->Label(), sc.empty() ? nullptr : sc.c_str(), a->icon, false, a->IsEnabled())) {
             const std::string action = id;
-            app.Later([&app, action] { app.actions.Run(action); });
+            app.Later([&app, action, alignment, owner = &session] {
+                if (!alignment) app.actions.Run(action);
+                else if (app.Doc() == owner) app.sketch.ApplyContextAlignment(app, *owner, *alignment);
+            });
         }
     };
     if (session.mode == EditMode::Sketch) {
@@ -111,6 +114,16 @@ void ContextMenu(AppContext& app, Session& session) {
         item("sketch.rectangle");
         item("sketch.circle");
         item("sketch.dimension");
+        if (app.sketch.CanContextAlign(session, sketch::ConstraintType::Horizontal)) {
+            ImGui::Separator();
+            item("sketch.horizontal", sketch::ConstraintType::Horizontal);
+            item("sketch.vertical", sketch::ConstraintType::Vertical);
+            if (app.sketch.CanContextAlign(session, sketch::ConstraintType::Parallel)) {
+                item("sketch.parallel", sketch::ConstraintType::Parallel);
+                item("sketch.perpendicular", sketch::ConstraintType::Perpendicular);
+                item("sketch.collinear", sketch::ConstraintType::Collinear);
+            }
+        }
         ImGui::Separator();
         item("sketch.construction");
         item("sketch.centerline");
@@ -431,7 +444,7 @@ void DrawViewport(AppContext& app, Session& session, ImVec2 pos, ImVec2 size) {
                 DrawViewPrompt(ui, dl, vf, text, ui.C().textSecondary);
             }
             // Double click on the model: edit the operation that made the body.
-            if (!measuring && vf.hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            if (operation != &app.ops.modelProjection && !measuring && vf.hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                 if (const auto hit = app.viewport.Pick(vf.ToLocal(ImGui::GetMousePos())); hit && hit->body) {
                     const ObjectId body = hit->body;
                     app.Later([&app, &session, body] { EditFeature(app, session, body); });

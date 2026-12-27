@@ -7,6 +7,7 @@
 
 #include "app/AppContext.h"
 #include "app/sketch/SketchPick.h"
+#include "app/sketch/SketchLineContext.h"
 #include "document/Commands.h"
 #include "document/SketchFeature.h"
 #include "sketch/Clipboard.h"
@@ -115,6 +116,8 @@ public:
 
     // --- tools ------------------------------------------------------------
     SketchTool Tool() const { return myTool; }
+    LineStyle CurrentLineStyle() const { return myOptions.style; }
+    void SetLineStyle(LineStyle style) { myOptions.style = style; }
     /// What the point under the cursor snaps to now (the phone's cursor shows it).
     SnapKind CurrentSnap() const { return mySnap.kind; }
     /// Projection linked to the model (it follows it) or a fixed copy.
@@ -139,6 +142,9 @@ public:
     /// Makes the selected lines осевые (or normal again).
     void ToggleCenterline(Session& session);
     bool HasSelection() const { return !mySelection.empty(); }
+    /// The right-clicked line is captured on press, before the popup masks hover.
+    bool CanContextAlign(Session& session, sketch::ConstraintType type) const;
+    void ApplyContextAlignment(AppContext& app, Session& session, sketch::ConstraintType type);
     /// Ctrl+A (as in Inventor): every point and curve of the sketch chosen.
     /// A drawing tool gives way to "Выбор"; the tools that act on the
     /// selection (move, rotate, copy, scale, mirror, patterns) keep going.
@@ -364,6 +370,7 @@ private:
     std::vector<Vec2>            myFence;   ///< Обрезка: the path dragged so far (sketch coordinates)
     std::vector<ObjectId>        myPicks;
     SketchHit                    myHover;
+    SketchLineContext            myLineContext;  ///< right-click line and optional selected partner
 
     // dragging in the select tool
     std::unique_ptr<doc::Feature> myDragBefore;

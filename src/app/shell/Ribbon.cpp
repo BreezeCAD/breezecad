@@ -244,6 +244,7 @@ private:
 void ModelRibbonImpl(RibbonSink& r) {
     r.BeginGroup(N_("Эскиз"));
     r.Large("sketch.start", Tr("Начать\nэскиз"));
+    r.Large("feature.modelProjection", Tr("Проеци-\nровать"), r.App().ops.modelProjection.IsOpen());
     r.EndGroup();
 
     r.BeginGroup(N_("Создать"));
@@ -266,6 +267,19 @@ void ModelRibbonImpl(RibbonSink& r) {
     r.EndColumn();
     r.BeginColumn();
     r.Small("feature.section");
+    r.EndColumn();
+    r.EndGroup();
+
+    r.BeginGroup(N_("Поверхности"));
+    r.BeginColumn();
+    r.Small("feature.surfaceExtrude");
+    r.Small("feature.surfaceLoft");
+    r.Small("feature.surfaceFill");
+    r.EndColumn();
+    r.BeginColumn();
+    r.Small("feature.surfaceThicken");
+    r.Small("feature.surfaceSew");
+    r.Small("feature.surfaceTrim");
     r.EndColumn();
     r.EndGroup();
 

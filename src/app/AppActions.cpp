@@ -231,6 +231,15 @@ void RegisterActions(AppContext& app) {
     // --- model ---
     a.Add({"sketch.start", N_("Начать эскиз"), "sketch", ImGuiKey_S,
            N_("Выберите плоскость или плоскую грань и рисуйте профиль"), inModel, [&app] { StartSketch(app); }});
+    a.Add({"feature.modelProjection", N_("Проецирование"), "sk-project", 0,
+           N_("Проецировать рёбра или контур грани на плоскость или в эскиз без входа в рисование"),
+           [&app, inModel] { return inModel() && app.Doc()->mode == EditMode::Model && !app.Doc()->model.Bodies().empty(); },
+           [&app] {
+               if (Session* s = app.Doc()) {
+                   app.ops.Close(app, *s);
+                   app.ops.modelProjection.Start(app, *s);
+               }
+           }});
     a.Add({"feature.extrude", N_("Выдавливание"), "extrude", ImGuiKey_E,
            N_("Вытянуть замкнутый контур эскиза в тело (E)"), partDoc, [&app] { StartExtrude(app); }});
     a.Add({"feature.revolve", N_("Вращение"), "revolve", ImGuiKey_R,
@@ -262,6 +271,18 @@ void RegisterActions(AppContext& app) {
     a.Add({"feature.sweep", N_("Сдвиг"), "sweep", 0, N_("Протянуть контур эскиза вдоль траектории из другого эскиза"), inModel,
            [&app] { StartSweep(app); }});
     a.Add({"feature.loft", N_("Лофт"), "loft", 0, N_("Тело через контуры нескольких эскизов"), inModel, [&app] { StartLoft(app); }});
+    a.Add({"feature.surfaceExtrude", N_("Поверхность"), "surface-extrude", 0,
+           N_("Выдавить открытую или замкнутую цепочку в поверхность без толщины"), partDoc, [&app] { StartSurfaceExtrude(app); }});
+    a.Add({"feature.surfaceThicken", N_("Утолщение поверхности"), "surface-thicken", 0,
+           N_("Превратить незамкнутую поверхность в твёрдое тело заданной толщины"), inModel, [&app] { StartSurfaceThicken(app); }});
+    a.Add({"feature.surfaceLoft", N_("Лофт поверхности"), "surface-loft", 0,
+           N_("Создать криволинейную поверхность через сечения"), inModel, [&app] { StartSurfaceLoft(app); }});
+    a.Add({"feature.surfaceFill", N_("Заполнение поверхности"), "surface-fill", 0,
+           N_("Заполнить замкнутый плоский контур"), partDoc, [&app] { StartSurfaceFill(app); }});
+    a.Add({"feature.surfaceSew", N_("Сшить в тело"), "surface-sew", 0,
+           N_("Сшить несколько поверхностей в замкнутое твёрдое тело"), inModel, [&app] { StartSurfaceSew(app); }});
+    a.Add({"feature.surfaceTrim", N_("Обрезка поверхности"), "surface-trim", 0,
+           N_("Обрезать поверхность рабочей плоскостью"), inModel, [&app] { StartSurfaceTrim(app); }});
     a.Add({"feature.coil", N_("Пружина"), "coil", 0, N_("Проволока, навитая по винтовой линии вокруг оси; вырезом — канавка"), inModel,
            [&app] { StartCoil(app); }});
     a.Add({"feature.section", N_("Сечение"), "cut-section", 0, N_("Отсечь модель плоскостью — операция в дереве, гасится и удаляется как любая"), inModel,

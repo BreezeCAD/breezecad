@@ -4,6 +4,7 @@
 #include "document/SketchSolidFeature.h"
 #include "kernel/Model.h"
 #include "kernel/occt/SketchGeometry.h"
+#include "kernel/occt/Surfaces.h"
 
 #include <TopoDS_Shape.hxx>
 
@@ -21,6 +22,13 @@ struct Body {
     /// A mesh (STL, occt/Import.h): shown, measured and projected, but left
     /// out of booleans, fillets and every other operation on solids.
     bool         mesh = false;
+    bool         surface = false;   ///< exact zero-thickness face(s), not material
+
+    // Assembly components may be compounds with loose sheet faces after
+    // flattening. Refuse solid operations on these instead of implicitly
+    // ignoring or replacing the sheet.
+    bool HasSurface() const { return surface || (!mesh && occt::HasLooseSurface(shape)); }
+    bool IsSolidTarget() const { return !mesh && !HasSurface(); }
 };
 
 /// What an operation added to or cut from the body, kept so patterns and

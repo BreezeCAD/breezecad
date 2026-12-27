@@ -9,10 +9,12 @@ add_executable(bz_tests
     app/SectionTests.cpp
     app/ExtrudeDirectionTests.cpp
     app/ProjectIntoTests.cpp
+    app/SketchLineContextTests.cpp
     # The app is an executable; its OCCT-free pieces are compiled in directly.
     ${PROJECT_SOURCE_DIR}/src/app/Format.cpp
     ${PROJECT_SOURCE_DIR}/src/app/NewTemplates.cpp
     ${PROJECT_SOURCE_DIR}/src/app/sketch/DimensionArrange.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/sketch/SketchLineContext.cpp
     ${PROJECT_SOURCE_DIR}/src/app/sketch/DimensionLayout.cpp
     ${PROJECT_SOURCE_DIR}/src/app/Settings.cpp
     ${PROJECT_SOURCE_DIR}/src/app/mobile/Gestures.cpp
@@ -82,6 +84,7 @@ add_executable(bz_tests
     kernel/ShellTests.cpp
     kernel/StandardPartsTests.cpp
     kernel/SweepTests.cpp
+    kernel/SurfaceTests.cpp
     kernel/ThreadTests.cpp
     kernel/ToolRunTests.cpp
     kernel/TopologyTests.cpp
@@ -107,12 +110,14 @@ if(TARGET bz_render AND NOT ANDROID AND NOT IOS)   # the app's pieces: desktop o
     # The assembly as the program runs it (solving, adaptivity, undo): its
     # state and the part sessions in it, without a window.
     target_sources(bz_tests PRIVATE app/AssemblyAdaptTests.cpp app/ChangeQueueTests.cpp app/DrawingSessionTests.cpp
-        render/FloorShadowTests.cpp
+        render/FloorShadowTests.cpp render/BodyPaletteTests.cpp
         ${PROJECT_SOURCE_DIR}/src/app/AssemblyState.cpp
         ${PROJECT_SOURCE_DIR}/src/app/Session.cpp
         ${PROJECT_SOURCE_DIR}/src/app/drawing/DrawingState.cpp
         ${PROJECT_SOURCE_DIR}/src/app/sketch/SketchRepair.cpp
         app/SketchSnapTests.cpp
+        app/SketchEditorStateTests.cpp
+        ${PROJECT_SOURCE_DIR}/src/app/sketch/SketchEditorState.cpp
         ${PROJECT_SOURCE_DIR}/src/app/sketch/SketchPick.cpp
         ${PROJECT_SOURCE_DIR}/src/app/sketch/SketchText.cpp)
     target_link_libraries(bz_tests PRIVATE bz::render bz::ui bz::imgui glfw OpenGL::GL)

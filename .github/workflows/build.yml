@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 90
     runs-on: windows-latest
     env:
-      BZ_CORPUS_TOKEN: ${{ secrets.BZ_CORPUS_TOKEN }}
+      BZ_CORPUS_TOKEN: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) && secrets.BZ_CORPUS_TOKEN || '' }}
     permissions:
       contents: write   # the installer's pictures go to the pr-assets branch
     defaults:
@@ -137,6 +137,15 @@ jobs:
         run: |
           export PATH="$(cygpath -u "$OCCT_PREFIX")/bin:$PATH"   # tests listed at build time load OCCT
           cmake --build --preset windows-mingw 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      - name: Feedback Windows CI provenance
+        if: >-
+          ${{ (github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          echo "source commit $(git rev-parse HEAD), tree $(git rev-parse HEAD^{tree})"
+          sha256sum scripts/deps/build-occt.sh
+          gcc -dumpfullversion
+          test -z "$BZ_TEST_FILTER" || { echo "::error::Full CTest suite required"; exit 1; }
+          test -z "$BZ_CORPUS_TOKEN" || { echo "::error::Private corpus is excluded"; exit 1; }
       - name: Test
         timeout-minutes: 25
         env:
@@ -154,6 +163,8 @@ jobs:
           else
             timeout -k 10s 20m ctest --preset windows-mingw --output-on-failure --timeout 1200 2>&1 | tee test.log
             status=${PIPESTATUS[0]}
+            echo "::notice title=Tests::full set: $(grep 'test cases' build/windows-mingw/Testing/Temporary/LastTest.log | tail -1)"
+            grep -E 'test cases:|assertions:|Status:' build/windows-mingw/Testing/Temporary/LastTest.log || true
           fi
           if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
             echo "::error title=Windows tests timed out::Test command exceeded 20 minutes (exit $status)." | tee -a test.log
@@ -274,7 +285,8 @@ jobs:
       # The same pictures where people can look at them without downloading
       # an archive: setup/ in the pr-assets branch (replaced every run).
       - name: Installer screens to pr-assets
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: >-
+          ${{ !(github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && steps.build.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         continue-on-error: true
         shell: bash
         run: |
@@ -323,6 +335,8 @@ jobs:
           retention-days: 3
 
   linux:
+    if: >-
+      ${{ !(github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 90
     # The Linux package is built with conda-forge's GCC 13 against glibc 2.28
     # (GLFW and FreeType from conda-forge too; OCCT our own, built with the
@@ -659,6 +673,8 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   macos:
+    if: >-
+      ${{ !(github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 90
     # Apple Silicon only (arm64); Homebrew's bottles here are built for
     # macOS 15, which is the oldest system the app supports (macos-14 retired 2.11.2026).

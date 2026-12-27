@@ -336,7 +336,7 @@ bool Application::Init(const std::vector<std::filesystem::path>& files) {
     // e.g. 1.2 for "Управление" → "Тачпад".
     if (const char* tab = std::getenv("BZ_SETTINGS_TAB")) {
         myShell.showSettings = true;
-        myShell.settingsTab = std::clamp(std::atoi(tab), 0, 3);
+        myShell.settingsTab = std::clamp(std::atoi(tab), 0, 4);
         if (const char* dot = std::strchr(tab, '.')) myShell.settingsSub = std::clamp(std::atoi(dot + 1), 0, 2);
     }
     return true;
@@ -346,11 +346,18 @@ void Application::ApplyTheme(bool force) {
     const bool dark = mySettings.theme == ThemeChoice::Dark ||
                       (mySettings.theme == ThemeChoice::System && platform::SystemPrefersDark());
     const std::string background = mySettings.background + "|" + mySettings.backgroundPicture;
-    if (!force && dark == myDarkApplied && background == myBackgroundApplied) return;
-    myDarkApplied = dark;
+    const GeometryPalette& palette = mySettings.Palette(dark);
+    if (!force && dark == myDarkApplied && background == myBackgroundApplied && palette == myPaletteApplied) return;
+    const bool themeChanged = dark != myDarkApplied;
     const bool pictureChanged = background != myBackgroundApplied;
+    const bool viewportChanged = themeChanged || pictureChanged || palette.body != myPaletteApplied.body ||
+        palette.bodyEdges != myPaletteApplied.bodyEdges || palette.surface != myPaletteApplied.surface ||
+        palette.surfaceEdges != myPaletteApplied.surfaceEdges;
+    myPaletteApplied = palette;
+    myDarkApplied = dark;
     myBackgroundApplied = background;
     myTheme = dark ? ui::Theme::Dark() : ui::Theme::Light();
+    ApplyGeometryPalette(myTheme.colors, palette);
     myIcons.SetDark(dark);
     ui::ApplyToImGui(myTheme, myScale);
     const ui::ThemeColors& c = myTheme.colors;
@@ -360,9 +367,11 @@ void Application::ApplyTheme(bool force) {
     // Test hook: a flat background of a given colour (renders keyed out
     // against black and white for the splash picture, scripts/splash).
     if (const char* bg = std::getenv("BZ_VIEW_BG")) top = bottom = Color::Hex(static_cast<std::uint32_t>(std::strtoul(bg, nullptr, 16)));
-    render::ViewportColors viewColors{top, bottom, c.body, c.bodyEdges, c.hoverHighlight, c.selection, c.danger, c.previewAdd, c.previewCut, bg.radial};
-    viewColors.floorShadow = c.floorShadow;
-    myViewport.SetColors(viewColors);
+    render::ViewportColors viewColors{top, bottom, c.body, c.bodyEdges, c.hoverHighlight, c.selection, c.danger, c.previewAdd, c.previewCut,
+                                       bg.radial, c.floorShadow, {}, {}};
+    if (palette.surface) viewColors.surface = Color::Hex(*palette.surface);
+    if (palette.surfaceEdges) viewColors.surfaceEdges = Color::Hex(*palette.surfaceEdges);
+    if (viewportChanged) myViewport.SetColors(viewColors);
     if (pictureChanged) {
         if (mySettings.background == kPictureBackground && !mySettings.backgroundPicture.empty()) {
             if (const auto image = ReadImageFile(PathFromUtf8(mySettings.backgroundPicture))) {
@@ -459,7 +468,8 @@ int Application::Run() {
             break;
         }
 
-        if (mySettings.background + "|" + mySettings.backgroundPicture != myBackgroundApplied) ApplyTheme(true);   // chosen: at once
+        if (mySettings.background + "|" + mySettings.backgroundPicture != myBackgroundApplied ||
+            mySettings.Palette(myDarkApplied) != myPaletteApplied) ApplyTheme(true);   // chosen: at once
         if (now - mySystemThemeCheck > 2.0) {
             mySystemThemeCheck = now;
             ApplyTheme(false);
@@ -1019,62 +1029,72 @@ void Application::DrawRoot() {
         DrawModeBar(app, {0, y}, width);
         y += myUi->S(m.modeBarHeight);
         y += DrawRibbon(app, *session, {0, y}, width);
-        // The panel as wide as the user dragged it, within reason: never under
-        // the theme's narrowest, never over 60 % of the window.
-        const float widest = std::max(220.0f, width / myUi->scale * 0.6f - m.railWidth);
-        // Not dragged: the theme's width, narrower on a narrow window (an upright
-        // tablet: the panel took 40 % of it and the model got squeezed).
-        const float usual = std::max(220.0f, std::min(m.panelWidth, width / myUi->scale * 0.3f));
-        const float panel = mySettings.panelWidth > 0 ? std::clamp(static_cast<float>(mySettings.panelWidth), 220.0f, widest)
-                                                       : std::min(usual, widest);
-        const float leftWidth = myUi->S(m.railWidth + panel);
-        if (session->drawing) {   // a drawing: its tree and the sheet instead of the 3D view (ADR-0012)
-            DrawDrawingTree(app, *session, {0, y}, {leftWidth, bottom - y});
-            DrawDrawingSheet(app, *session, {leftWidth, y}, {width - leftWidth, bottom - y});
+        // A drawing retains its usual tree; desktop models use the chosen dock.
+        // The phone's separate layout is handled by DrawPhoneRoot.
+        const DockRect area{0, y, width, std::max(2.0f, bottom - y)};
+#if defined(BZ_MOBILE)
+        const PanelDock dock = PanelDock::Left;   // tablet layout stays as before; phone layout is separate
+#else
+        const PanelDock dock = session->drawing ? PanelDock::Left : AvailableDock(area, mySettings.panelDock, myUi->scale);
+#endif
+        const DockLayout layout = LayoutPanel(area, dock, myUi->scale,
+                                              m.railWidth, m.panelWidth, static_cast<float>(mySettings.panelWidth),
+                                              static_cast<float>(mySettings.panelHeight));
+        const DockRect& p = layout.panel;
+        const DockRect& v = layout.view;
+        if (session->drawing) {
+            if (layout.visible) DrawDrawingTree(app, *session, {p.x, p.y}, {p.w, p.h});
+            DrawDrawingSheet(app, *session, {v.x, v.y}, {v.w, v.h});
         } else {
-            DrawLeftArea(app, *session, {0, y}, {leftWidth, bottom - y});
-            DrawViewport(app, *session, {leftWidth, y}, {width - leftWidth, bottom - y});
+            if (layout.visible) DrawLeftArea(app, *session, {p.x, p.y}, {p.w, p.h}, dock);
+            DrawViewport(app, *session, {v.x, v.y}, {v.w, v.h});
         }
-        DrawPanelEdge(leftWidth, y, bottom - y, panel, widest);
+        if (layout.visible) DrawPanelEdge(dock, layout);
     }
     DrawProjectTabs(app, {0, bottom}, width);
     DrawStatusBar(app, {0, bottom + myUi->S(m.tabBarHeight)}, width);
     ImGui::End();
 }
 
-void Application::DrawPanelEdge(float x, float y, float height, float panel, float widest) {
-    // The left panel's edge: dragged (mouse or finger) it makes the panel
-    // wider or narrower; a double click or tap — back to the usual width.
-    // A window of its own on top: the viewport next to it takes the hover otherwise.
+void Application::DrawPanelEdge(PanelDock dock, const DockLayout& layout) {
+    // The edge is on top of the panel and view: drag to resize, double click
+    // to restore the usual width/height. The negative sides invert the drag.
     const ui::ThemeColors& c = myUi->C();
     const float grip = myUi->S(myShell.mobile.touchScreen ? 28.0f : 6.0f);
-    ImGui::SetNextWindowPos({x - grip / 2, y});
-    ImGui::SetNextWindowSize({grip, height});
+    const DockRect& p = layout.panel;
+    const bool horizontal = HorizontalDock(dock);
+    const float edge = horizontal ? p.y + (PositiveDock(dock) ? p.h : 0) : p.x + (PositiveDock(dock) ? p.w : 0);
+    const ImVec2 pos = horizontal ? ImVec2{p.x, edge - grip / 2} : ImVec2{edge - grip / 2, p.y};
+    const ImVec2 size = horizontal ? ImVec2{p.w, grip} : ImVec2{grip, p.h};
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
     ImGui::Begin("##panel-edge", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav);
     ImGui::PopStyleVar();
-    // Over the panel and the view on both sides of it, always: a tap on the tree
-    // brought the tree to the front and the edge under it stopped answering.
-    // Not over an open menu or dialog, though.
     if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-    ImGui::SetCursorScreenPos({x - grip / 2, y});
-    ImGui::InvisibleButton("##edge", {grip, height});
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton("##edge", size);
     const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    if (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.x != 0) {
-        const float dragged = panel + ImGui::GetIO().MouseDelta.x / myUi->scale;
-        mySettings.panelWidth = std::clamp(dragged, 220.0f, widest);
+    if (hot) ImGui::SetMouseCursor(horizontal ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+    const float delta = horizontal ? ImGui::GetIO().MouseDelta.y : ImGui::GetIO().MouseDelta.x;
+    double& saved = horizontal ? mySettings.panelHeight : mySettings.panelWidth;
+    if (ImGui::IsItemActive() && delta != 0) {
+        const float minimum = DockMinContent(dock);
+        const float dragged = layout.extent + (PositiveDock(dock) ? delta : -delta) / myUi->scale;
+        saved = std::clamp(dragged, minimum, layout.maximum);
     }
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) mySettings.panelWidth = 0;
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) saved = 0;
     if (hot || myShell.mobile.touchScreen) {
-        // On a touch screen a small handle always shows that the edge moves.
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float mid = y + height / 2;
+        const float halfLength = myUi->S(18), halfWidth = myUi->S(2);
         const Color line = hot ? c.accent : c.textMuted.WithAlpha(0.5f);
-        dl->AddRectFilled({x - myUi->S(2), mid - myUi->S(18)}, {x + myUi->S(2), mid + myUi->S(18)}, ui::ToU32(line), myUi->S(2));
+        const float mid = horizontal ? p.x + p.w / 2 : p.y + p.h / 2;
+        const ImVec2 a = horizontal ? ImVec2{mid - halfLength, edge - halfWidth} : ImVec2{edge - halfWidth, mid - halfLength};
+        const ImVec2 b = horizontal ? ImVec2{mid + halfLength, edge + halfWidth} : ImVec2{edge + halfWidth, mid + halfLength};
+        dl->AddRectFilled(a, b, ui::ToU32(line), myUi->S(2));
     }
     ImGui::End();
 }

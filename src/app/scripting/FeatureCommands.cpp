@@ -216,6 +216,16 @@ Json Loft(AppContext& app, const Json& args) {
         if (!s.doc.FindAs<doc::SketchFeature>(id)) Fail(std::format("{} — не эскиз", id.value));
         f->sections.push_back(id);
     }
+    if (Has(args, "guides")) {
+        const auto& guides = args["guides"];
+        if (!guides.is_array()) Fail("«guides» — массив id открытых эскизов");
+        for (const Json& v : guides) {
+            if (!v.is_number_unsigned() && !v.is_number_integer()) Fail("«guides» — массив id открытых эскизов");
+            const ObjectId id{v.get<std::uint64_t>()};
+            if (!s.doc.FindAs<doc::SketchFeature>(id)) Fail(std::format("{} — не эскиз", id.value));
+            f->guides.push_back(id);
+        }
+    }
     const bool hasBody = !s.model.Bodies().empty();
     f->operation = static_cast<doc::BooleanOp>(Choice(args, "operation", kOperations, hasBody ? 1 : 0));
     f->ruled     = Flag(args, "ruled", false);
@@ -323,6 +333,7 @@ void AddFeatureCommands(Commands& out) {
                    "Лофт: тело через замкнутые контуры нескольких эскизов по порядку (обычно на рабочих плоскостях "
                    "друг над другом), в каждом эскизе — один контур.",
                    OpSchema({{"sections", IndexListArg("id эскизов по порядку.")},
+                             {"guides", IndexListArg("Необязательно: id открытых эскизов направляющих по контурам всех сечений; плавные выпуклые многоугольники или соосные окружности (радиальные направляющие).")},
                              {"operation", EnumArg("new_body, join, cut, intersect.", kOperations)},
                              {"ruled", BoolArg("Прямые переходы между сечениями.")}},
                             {"sections"}),

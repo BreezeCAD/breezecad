@@ -13,6 +13,7 @@
 #include "core/Log.h"
 #include "document/Commands.h"
 #include "document/LoftFeature.h"
+#include "document/SurfaceFeature.h"
 #include "document/Origin.h"
 #include "document/SketchSolidFeature.h"
 #include "document/WorkPlaneFeature.h"
@@ -27,7 +28,8 @@ namespace bz::app {
 bool HasSolidBefore(const doc::Document& d, std::size_t index) {
     for (std::size_t i = 0; i < index && i < d.FeatureCount(); ++i) {
         const doc::Feature* f = d.Features()[i].get();
-        const bool solid = dynamic_cast<const doc::SketchSolidFeature*>(f) || dynamic_cast<const doc::LoftFeature*>(f);   // incl. sweep
+        const bool solid = dynamic_cast<const doc::SketchSolidFeature*>(f) || dynamic_cast<const doc::LoftFeature*>(f) ||
+                           dynamic_cast<const doc::SurfaceThickenFeature*>(f) || dynamic_cast<const doc::SurfaceSewFeature*>(f);   // incl. sweep
         if (solid && d.IsActive(i) && !f->suppressed) return true;
     }
     return false;

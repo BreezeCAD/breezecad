@@ -3,6 +3,7 @@
 #include "core/PathText.h"
 
 #include <doctest.h>
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -187,4 +188,123 @@ TEST_CASE("Desktop Auto preserves room for a document in a small client" * docte
     CHECK(DesktopScale(0, 1, 1, 5120, 2880, 2600, 1600) == doctest::Approx(2.25f));
     CHECK(DesktopScale(0, 1, 1, 2400, 1350, 1200, 700) == doctest::Approx(DesktopScale(0, 1, 1, 2400, 1350)));
     CHECK(DesktopScale(1.25, 1, 1, 5120, 2880, 800, 500) == doctest::Approx(1.25f));
+}
+
+TEST_CASE("Customization preferences survive old files, save and export" * doctest::test_suite("fast")) {
+    const auto file = WriteSettings(R"({"language":"en","panelWidth":345})");
+    const Settings old = Settings::Load(file);
+    CHECK(old.language == "en");
+    CHECK(old.panelWidth == 345);
+    CHECK(old.ToJson().value("panelDock", std::string{}) == "left");
+    CHECK(old.ToJson().value("panelHeight", -1.0) == 0.0);
+
+    const auto loaded = Settings::Load(WriteSettings(R"({"language":"en","panelDock":"bottom","panelWidth":321,"panelHeight":210,"geometryPalette":{"light":{"body":1122867,"bodyEdges":5596791,"sketchFree":1193046},"dark":{"surface":10526880,"surfaceEdges":16711680}}})"));
+    const auto data = loaded.ToJson();
+    CHECK(loaded.language == "en");
+    CHECK(data.value("panelDock", std::string{}) == "bottom");
+    CHECK(data.value("panelHeight", -1.0) == 210.0);
+    const auto palette = data.value("geometryPalette", nlohmann::json::object());
+    CHECK(palette.value("light", nlohmann::json::object()).value("body", 0) == 1122867);
+    CHECK(palette.value("light", nlohmann::json::object()).value("bodyEdges", 0) == 5596791);
+    CHECK(palette.value("dark", nlohmann::json::object()).value("surface", 0) == 10526880);
+    REQUIRE(loaded.Save(file));
+    CHECK(Settings::Load(file).ToJson() == data);
+    const auto out = file.parent_path() / "export.json";
+    REQUIRE(loaded.Export(out, "0.2.6.2"));
+    const auto imported = Settings::Import(out, old);
+    REQUIRE(imported);
+    CHECK(imported->ToJson().value("geometryPalette", nlohmann::json::object()) == palette);
+    CHECK(imported->ToJson().value("panelDock", std::string{}) == "bottom");
+    std::filesystem::remove_all(file.parent_path());
+}
+
+TEST_CASE("Customization invalid new keys keep unrelated older settings" * doctest::test_suite("fast")) {
+    const auto file = WriteSettings(R"({"language":"en","panelDock":["top"],"panelHeight":"tall","geometryPalette":{"light":{"body":-1,"bodyEdges":16777216,"surface":"bad","sketchFree":1193046},"dark":false}})");
+    const auto s = Settings::Load(file);
+    CHECK(s.loadProblem.empty());
+    CHECK(s.language == "en");
+    CHECK(s.panelDock == PanelDock::Left);
+    CHECK(s.panelHeight == 0);
+    CHECK_FALSE(s.lightPalette.body);
+    CHECK_FALSE(s.lightPalette.bodyEdges);
+    CHECK_FALSE(s.lightPalette.surface);
+    CHECK(s.lightPalette.sketchFree == 1193046);
+    CHECK(s.darkPalette == GeometryPalette{});
+    std::filesystem::remove_all(file.parent_path());
+}
+
+TEST_CASE("Desktop model panel docks to four edges without covering the view" * doctest::test_suite("fast")) {
+    const DockRect area{10, 178, 800, 600};
+    for (PanelDock dock : {PanelDock::Left, PanelDock::Right, PanelDock::Top, PanelDock::Bottom}) {
+        const auto l = LayoutPanel(area, dock, 1, 48, 296, 0, 0);
+        CAPTURE(static_cast<int>(dock));
+        CHECK(l.visible);
+        CHECK(l.panel.w > 0);
+        CHECK(l.panel.h > 0);
+        CHECK(l.view.w > 0);
+        CHECK(l.view.h > 0);
+        CHECK(l.panel.w * l.panel.h + l.view.w * l.view.h == doctest::Approx(area.w * area.h));
+        if (HorizontalDock(dock)) {
+            CHECK(l.panel.w == area.w);
+            CHECK(l.panel.h + l.view.h == doctest::Approx(area.h));
+            if (dock == PanelDock::Top) CHECK(l.panel.y + l.panel.h == l.view.y);
+            else CHECK(l.view.y + l.view.h == l.panel.y);
+        } else {
+            CHECK(l.panel.h == area.h);
+            CHECK(l.panel.w + l.view.w == doctest::Approx(area.w));
+            if (dock == PanelDock::Left) CHECK(l.panel.x + l.panel.w == l.view.x);
+            else CHECK(l.view.x + l.view.w == l.panel.x);
+        }
+        // Huge remembered sizes, high DPI and very small client: still a view.
+        const auto small = LayoutPanel({0, 0, 180, 90}, dock, 2.25f, 48, 296, 1200, 1200);
+        CHECK_FALSE(small.visible);
+        CHECK(small.view.w == 180);
+        CHECK(small.view.h == 90);
+    }
+    CHECK(AvailableDock({10, 178, 800, 262}, PanelDock::Bottom, 1) == PanelDock::Left);
+    CHECK(AvailableDock(area, PanelDock::Bottom, 1) == PanelDock::Bottom);
+    CHECK(AvailableDock({0, 0, 1200, 600}, PanelDock::Bottom, 1) == PanelDock::Bottom);
+    CHECK(AvailableDock({0, 0, 1200, 600}, PanelDock::Right, 2) == PanelDock::Right);
+    const auto left = LayoutPanel(area, PanelDock::Left, 1, 48, 296, 0, 0);
+    CHECK(left.panel.w == doctest::Approx(288));  // exact previous default
+    const auto right = LayoutPanel({0, 0, 1600, 600}, PanelDock::Right, 1.25f, 48, 296, 320, 200);
+    CHECK(right.panel.w == doctest::Approx(460));
+    const auto top = LayoutPanel({0, 0, 1600, 800}, PanelDock::Top, 1.25f, 48, 296, 320, 1);
+    CHECK(top.visible);
+    CHECK(top.panel.h == doctest::Approx(310));
+    CHECK(top.extent == 200);
+    CHECK(top.extent - 48 - 62 - 14 >= 28);  // feature header/footer, field and padding
+    CHECK(top.view.h / 1.25f >= 100);
+    const auto minimum = LayoutPanel({0, 0, 800, 420}, PanelDock::Bottom, 1, 48, 296, 0, 5);
+    CHECK(minimum.visible);
+    CHECK(minimum.panel.h == 248);
+    CHECK(minimum.view.h >= 100);
+}
+
+TEST_CASE("Palette changes fill and contour independently without recolouring selection or warnings" * doctest::test_suite("fast")) {
+    ui::ThemeColors c;
+    c.body = Color::Hex(0xCCCCCC);
+    c.bodyEdges = Color::Hex(0x333333);
+    c.regionFill = Color::Hex(0xABCDEF, 0.27f);
+    c.sketchSelected = Color::Hex(0x124567);
+    c.sketchHover = Color::Hex(0xADDECB);
+    c.constraintGlyph = Color::Hex(0x12BEEF);
+    c.danger = Color::Hex(0xFF0000);
+    const auto before = c;
+    GeometryPalette p;
+    p.body = 0x115577;
+    p.sketchFill = 0xDDBBCC;
+    ApplyGeometryPalette(c, p);
+    CHECK(c.body == Color::Hex(0x115577));
+    CHECK(c.bodyEdges == before.bodyEdges);
+    CHECK(c.regionFill == Color::Hex(0xDDBBCC, before.regionFill.a));
+    p.bodyEdges = 0x223344;
+    ApplyGeometryPalette(c, p);
+    CHECK(c.body == Color::Hex(0x115577));
+    CHECK(c.bodyEdges == Color::Hex(0x223344));
+    CHECK(c.sketchSelected == before.sketchSelected);
+    CHECK(c.sketchHover == before.sketchHover);
+    CHECK(c.constraintGlyph == before.constraintGlyph);
+    CHECK(c.danger == before.danger);
+    CHECK(PaletteRgb(Color::Hex(0xA18FBD)) == 0xA18FBD);
 }

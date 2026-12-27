@@ -6,6 +6,7 @@
 #include "document/SketchFeature.h"
 #include "ui/Widgets.h"
 
+#include <algorithm>
 #include <array>
 
 namespace bz::app {
@@ -46,6 +47,9 @@ void LoftEditor::DrawInViewport(AppContext& app, Session& session, const Viewpor
     for (ObjectId id : f->sections)
         if (const auto* sk = session.doc.FindAs<doc::SketchFeature>(id))
             DrawSketch(app.ui, dl, *sk, {sk->placement.frame, vf}, session.doc.units, style);
+    for (ObjectId id : f->guides)
+        if (const auto* sk = session.doc.FindAs<doc::SketchFeature>(id))
+            DrawSketch(app.ui, dl, *sk, {sk->placement.frame, vf}, session.doc.units, style);
 }
 
 void LoftEditor::DrawBody(AppContext& app, Session& session, doc::Feature& feature, float width) {
@@ -61,12 +65,26 @@ void LoftEditor::DrawBody(AppContext& app, Session& session, doc::Feature& featu
     Gap(app);
 
     Section(app, Tr("Сечения (по порядку дерева)"));
-    FeatureChecklist(app, session, f.sections, IsSketch, width, Tr("Нет эскизов. Нарисуйте сечения на разных плоскостях."));
+    FeatureChecklist(app, session, f.sections, [&](const doc::Feature& sk) {
+        return IsSketch(sk) && (std::ranges::find(f.guides, sk.id) == f.guides.end() ||
+                               std::ranges::find(f.sections, sk.id) != f.sections.end());
+    }, width, Tr("Нет эскизов. Нарисуйте сечения на разных плоскостях."));
+    Gap(app);
+
+    Section(app, Tr("Направляющие (необязательно)"));
+    ImGui::PushID("loft-guides");
+    FeatureChecklist(app, session, f.guides, [&](const doc::Feature& sk) {
+        return IsSketch(sk) && (std::ranges::find(f.sections, sk.id) == f.sections.end() ||
+                               std::ranges::find(f.guides, sk.id) != f.guides.end());
+    }, width, Tr("Нет отдельных эскизов направляющих."));
+    ImGui::PopID();
+    if (!f.guides.empty())
+        Caption(app, Tr("Плавные переходы: выпуклые многоугольники или соосные окружности. Для окружностей — радиальные направляющие. Без внутренних контуров."), width);
     Gap(app);
 
     static constexpr std::array<ChoiceItem, 2> kinds{{{"loft-smooth", N_("Плавные")}, {"loft-straight", N_("Прямые")}}};
     const int ruled = f.ruled ? 1 : 0;
-    const int pick = ToolChoice(app, "ruled", N_("Переходы"), kinds, ruled, width);
+    const int pick = ToolChoice(app, "ruled", N_("Переходы"), kinds, ruled, width, f.guides.empty() ? 0 : 0b10);
     if (pick != ruled) {
         f.ruled = pick == 1;
         Changed(session);

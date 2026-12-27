@@ -27,7 +27,8 @@ struct SketchRegion {
 
 struct BodyInfo {
     ObjectId    id;      ///< id of the feature that created the body
-    std::string name;    ///< "Тело1"
+    std::string name;    ///< "Тело1" or "Поверхность1"
+    bool surface = false;  ///< pure sheet in a part (has no material volume)
 };
 
 /// A sheet metal part as one of its operations left it (src/sheetmetal):
@@ -146,6 +147,14 @@ public:
     /// A model edge as it would appear on `plane`, taken from the bodies as
     /// they were before feature number `featureIndex` (a sketch projecting it).
     Expected<ProjectedCurve> ProjectEdge(const doc::EdgeReference& edge, const Frame& plane, std::size_t featureIndex) const;
+    /// A set freshly picked in the model: all edges must resolve exactly and
+    /// project successfully. Resolve once for the complete outline, never
+    /// silently fall back to another edge or leave a partial contour.
+    Expected<std::vector<ProjectedCurve>> ProjectEdges(const std::vector<doc::EdgeReference>& edges,
+                                                        const Frame& plane, std::size_t featureIndex) const;
+    /// A selected face still supplies this exact planar destination. Used by
+    /// the detached model projection before committing an on-face sketch.
+    bool ProjectionFaceMatches(const doc::FaceReference& face, const Frame& plane, std::size_t featureIndex) const;
     /// "Проецировать сечение": where `plane` cuts the bodies as they were before
     /// feature number `featureIndex`, on it. Empty when it misses them.
     std::vector<ProjectedCurve> ProjectSection(const Frame& plane, std::size_t featureIndex) const;

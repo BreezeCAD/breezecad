@@ -11,6 +11,7 @@
 #include "document/RevolveFeature.h"
 #include "document/SheetMetalFeature.h"
 #include "document/ShellFeature.h"
+#include "document/SurfaceFeature.h"
 #include "document/SketchFeature.h"
 #include "document/SweepFeature.h"
 #include "document/ThreadFeature.h"
@@ -33,11 +34,18 @@ FeatureRegistry& FeatureRegistry::Default() {
         r.Register(std::string(CoilFeature::kType), [] { return std::make_unique<CoilFeature>(); });
         r.Register(std::string(SectionFeature::kType), [] { return std::make_unique<SectionFeature>(); });
         r.Register(std::string(LoftFeature::kType), [] { return std::make_unique<LoftFeature>(); });
+        r.Register(std::string(LoftFeature::kGuidedType), [] { return std::make_unique<LoftFeature>(); });
         r.Register(std::string(PatternFeature::kType), [] { return std::make_unique<PatternFeature>(); });
         r.Register(std::string(MirrorFeature::kType), [] { return std::make_unique<MirrorFeature>(); });
         r.Register(std::string(WorkPlaneFeature::kType), [] { return std::make_unique<WorkPlaneFeature>(); });
         r.Register(std::string(WorkAxisFeature::kType), [] { return std::make_unique<WorkAxisFeature>(); });
         r.Register(std::string(ShellFeature::kType), [] { return std::make_unique<ShellFeature>(); });
+        r.Register(std::string(SurfaceExtrudeFeature::kType), [] { return std::make_unique<SurfaceExtrudeFeature>(); });
+        r.Register(std::string(SurfaceThickenFeature::kType), [] { return std::make_unique<SurfaceThickenFeature>(); });
+        r.Register(std::string(SurfaceLoftFeature::kType), [] { return std::make_unique<SurfaceLoftFeature>(); });
+        r.Register(std::string(SurfaceFillFeature::kType), [] { return std::make_unique<SurfaceFillFeature>(); });
+        r.Register(std::string(SurfaceSewFeature::kType), [] { return std::make_unique<SurfaceSewFeature>(); });
+        r.Register(std::string(SurfaceTrimFeature::kType), [] { return std::make_unique<SurfaceTrimFeature>(); });
         r.Register(std::string(WorkPointFeature::kType), [] { return std::make_unique<WorkPointFeature>(); });
         r.Register(std::string(ThreadFeature::kType), [] { return std::make_unique<ThreadFeature>(); });
         r.Register(std::string(SheetMetalFeature::kType), [] { return std::make_unique<SheetMetalFeature>(); });

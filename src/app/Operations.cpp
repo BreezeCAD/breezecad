@@ -508,6 +508,48 @@ void StartLoft(AppContext& app) {
     app.ops.loft.StartNew(app, *s);
 }
 
+void StartSurfaceExtrude(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceExtrude.StartNew(app, *s);
+}
+
+void StartSurfaceThicken(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceThicken.StartNew(app, *s);
+}
+
+void StartSurfaceLoft(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceLoft.StartNew(app, *s);
+}
+
+void StartSurfaceFill(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceFill.StartNew(app, *s);
+}
+
+void StartSurfaceSew(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceSew.StartNew(app, *s);
+}
+
+void StartSurfaceTrim(AppContext& app) {
+    Session* s = app.Doc();
+    if (!s) return;
+    app.ops.Close(app, *s);
+    app.ops.surfaceTrim.StartNew(app, *s);
+}
+
 void StartSweep(AppContext& app) {
     Session* s = app.Doc();
     if (!s) return;

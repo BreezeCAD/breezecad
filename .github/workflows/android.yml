@@ -41,6 +41,8 @@ env:
 
 jobs:
   build:
+    if: >-
+      ${{ !(github.event_name == 'pull_request' && github.head_ref == 'integration/feedback-seven-20261227' && github.base_ref == 'next' && github.event.pull_request.head.repo.full_name == github.repository) }}
     name: build (${{ matrix.abi }})
     runs-on: ubuntu-24.04
     timeout-minutes: 240

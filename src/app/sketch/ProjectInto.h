@@ -30,17 +30,19 @@ public:
     double              tolerance;
     bool                linked;
     bool                construction;
+    bool                editableCopy; ///< quick model projection: an unconstrained independent copy, no points shared with linked geometry
     std::vector<ObjectId> placed;   ///< points this click put (an independent projection unmarks them at once)
     int                 added = 0, already = 0;
     ObjectId            last;       ///< the curve or point the last call put
 
-    Projector(doc::Document& d, doc::SketchFeature& feature, double tol, bool link, bool constr)
-        : doc(d), f(feature), sk(feature.sketch), ids(d.Ids()), tolerance(tol), linked(link), construction(constr) {}
+    Projector(doc::Document& d, doc::SketchFeature& feature, double tol, bool link, bool constr, bool editable = false)
+        : doc(d), f(feature), sk(feature.sketch), ids(d.Ids()), tolerance(tol), linked(link), construction(constr), editableCopy(editable && !link) {}
 
     /// The point at `at`: a projected one already there (a shared corner), else a new projected point.
     ObjectId Point(Vec2 at) {
         for (const sketch::Point& p : sk.points)
-            if ((p.projected || std::ranges::find(placed, p.id) != placed.end()) && (p.pos - at).Length() < tolerance) return p.id;
+            if (((p.projected && !editableCopy) || std::ranges::find(placed, p.id) != placed.end()) &&
+                (p.pos - at).Length() < tolerance) return p.id;
         const ObjectId id = sk.AddPoint(ids, at);
         sk.FindPoint(id)->projected = true;
         placed.push_back(id);
@@ -174,6 +176,17 @@ public:
         }
         if (linked) {
             Remember(link);
+            return true;
+        }
+        if (editableCopy) {
+            // The new model tool copies ordinary editable geometry. The
+            // corners created together stay shared, but never borrow points
+            // from previously linked geometry of the destination sketch.
+            if (auto* l = sk.FindLine(curve)) l->projected = false;
+            if (auto* c = sk.FindCircle(curve)) c->projected = false;
+            for (auto& a : sk.arcs) if (a.id == curve) a.projected = false;
+            for (const auto p : placed)
+                if (auto* pt = sk.FindPoint(p)) pt->projected = false;
             return true;
         }
         // Независимая: ordinary geometry held where it is.

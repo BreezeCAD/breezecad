@@ -21,6 +21,7 @@
 #include "document/SweepFeature.h"
 #include "document/SheetMetalFeature.h"
 #include "document/ShellFeature.h"
+#include "document/SurfaceFeature.h"
 #include "document/ImportFeature.h"
 #include "kernel/occt/Import.h"
 #include "document/ThreadFeature.h"
@@ -37,6 +38,7 @@
 #include "kernel/occt/Points.h"
 #include "kernel/occt/SheetMetal.h"
 #include "kernel/occt/Shell.h"
+#include "kernel/occt/Surfaces.h"
 #include "kernel/occt/Hole.h"
 #include "kernel/occt/Loft.h"
 #include "kernel/occt/ModelImpl.h"
@@ -73,6 +75,7 @@
 #include <Message_Messenger.hxx>
 #include <Message_Printer.hxx>
 #include <unordered_map>
+#include <unordered_set>
 #include <format>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -90,10 +93,24 @@ namespace {
 
 using doc::FeatureState;
 
+/// A surface or even a closed shell without a solid has no material. In
+/// placed components (a mixed compound), do not integrate its loose faces.
+void MaterialVolume(const Body& body, GProp_GProps& out) {
+    if (!body.HasSurface()) {
+        BRepGProp::VolumeProperties(body.shape, out);
+        return;
+    }
+    for (TopExp_Explorer e(body.shape, TopAbs_SOLID); e.More(); e.Next()) {
+        GProp_GProps solid;
+        BRepGProp::VolumeProperties(e.Current(), solid, true);
+        out.Add(solid);
+    }
+}
+
 /// Length that surely crosses every body, for "through all".
 double ThroughAllLength(const std::vector<Body>& bodies, const Frame& frame) {
     Bnd_Box box;
-    for (const Body& b : bodies) BRepBndLib::Add(b.shape, box);
+    for (const Body& b : bodies) if (b.IsSolidTarget()) BRepBndLib::Add(b.shape, box);
     if (box.IsVoid()) return 1000.0;
     const double diagonal = std::sqrt(box.SquareExtent());
     double xmin, ymin, zmin, xmax, ymax, zmax;
@@ -148,14 +165,14 @@ bool Meets(const TopoDS_Shape& body, const TopoDS_Shape& tool, bool touching) {
 std::vector<std::size_t> BodiesMet(const std::vector<Body>& bodies, const TopoDS_Shape& tool, bool touching) {
     std::vector<std::size_t> out;
     for (std::size_t i = 0; i < bodies.size(); ++i)
-        if (!bodies[i].mesh && Meets(bodies[i].shape, tool, touching)) out.push_back(i);
+        if (bodies[i].IsSolidTarget() && Meets(bodies[i].shape, tool, touching)) out.push_back(i);
     return out;
 }
 
 /// The most recent body an operation on solids can change (not a mesh).
 Body* LastSolid(std::vector<Body>& bodies) {
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it)
-        if (!it->mesh) return &*it;
+        if (it->IsSolidTarget()) return &*it;
     return nullptr;
 }
 const Body* LastSolid(const std::vector<Body>& bodies) { return LastSolid(const_cast<std::vector<Body>&>(bodies)); }
@@ -180,15 +197,15 @@ std::vector<Vec2> ResampleAlong(const std::vector<Vec2>& points, std::size_t n) 
     return out;
 }
 
-/// Every solid body of the part as one shape (meshes left out): what a
+/// Every exact body of the part as one shape (meshes left out): what a
 /// projected edge or face is looked for on. Only the most recent body was
 /// searched — an edge of any other body of a multi-body part was «lost» on
 /// the next rebuild, or worse, swapped for a look-alike edge of the last one.
-TopoDS_Shape AllSolids(const std::vector<Body>& bodies) {
+TopoDS_Shape AllExactBodies(const std::vector<Body>& bodies, bool includeSurfaces) {
     const Body* only = nullptr;
     int count = 0;
     for (const Body& b : bodies)
-        if (!b.mesh && !b.shape.IsNull()) {
+        if (!b.mesh && (includeSurfaces || b.IsSolidTarget()) && !b.shape.IsNull()) {
             only = &b;
             ++count;
         }
@@ -198,7 +215,7 @@ TopoDS_Shape AllSolids(const std::vector<Body>& bodies) {
     BRep_Builder builder;
     builder.MakeCompound(all);
     for (const Body& b : bodies)
-        if (!b.mesh && !b.shape.IsNull()) builder.Add(all, b.shape);
+        if (!b.mesh && (includeSurfaces || b.IsSolidTarget()) && !b.shape.IsNull()) builder.Add(all, b.shape);
     return all;
 }
 
@@ -208,7 +225,7 @@ std::optional<double> MeasureExtrusionDepth(const doc::ExtrudeFeature& extrusion
     try {
         TopoDS_Shape measured = tool;
         if (extrusion.extent == doc::ExtentType::ThroughAll) {
-            const TopoDS_Shape material = AllSolids(bodies);
+            const TopoDS_Shape material = AllExactBodies(bodies, false);
             if (material.IsNull()) return std::nullopt;
             const auto overlap = occt::ApplyBoolean(material, tool, doc::BooleanOp::Intersect);
             if (!overlap) return std::nullopt;
@@ -266,7 +283,7 @@ void CombineSolid(ObjectId id, doc::BooleanOp op, const TopoDS_Shape& tool, Mode
         bool reached = false, partial = false;
         std::optional<Vec3> sliver;
         for (Body& body : bodies) {
-            if (body.mesh) continue;   // a mesh is not cut: it stays as a reference
+            if (!body.IsSolidTarget()) continue;   // a mesh or sheet stays as a reference
             Bnd_Box box;
             BRepBndLib::Add(body.shape, box);
             if (box.IsVoid() || toolBox.IsVoid()) continue;
@@ -350,17 +367,149 @@ void CombineSolid(ObjectId id, doc::BooleanOp op, const TopoDS_Shape& tool, Mode
     status = {FeatureState::Ok, {}};
 }
 
+/// The whole open or closed sketch chain translated into a zero-thickness
+/// BRep sheet. Deliberately separate from CombineSolid and its copy tools.
+void ApplySurfaceExtrude(doc::SurfaceExtrudeFeature& f, std::vector<Body>& bodies, const doc::Document& doc) {
+    const int sourceIndex = doc.IndexOf(f.sketch);
+    const auto* sketch = doc.FindAs<doc::SketchFeature>(f.sketch);
+    if (!sketch || sourceIndex < 0 || sourceIndex >= doc.IndexOf(f.id) || sketch->status.state != FeatureState::Ok) {
+        f.status = {FeatureState::Error, "Профиль поверхности не найден или содержит ошибки"};
+        return;
+    }
+    if (f.distance.HasError() || !std::isfinite(f.distance.value) || f.distance.value <= 0.0) {
+        f.status = {FeatureState::Error, f.distance.HasError() ? f.distance.error : "Длина поверхности должна быть положительной"};
+        return;
+    }
+    const auto profile = occt::SurfaceProfile(*sketch);
+    if (!profile) {
+        f.status = {FeatureState::Error, profile.GetError().message};
+        return;
+    }
+    const auto surface = occt::MakeExtrudedSurface(*profile, sketch->placement.frame.normal,
+                                                    f.reversed ? -f.distance.value : f.distance.value);
+    if (!surface) {
+        f.status = {FeatureState::Error, surface.GetError().message};
+        return;
+    }
+    bodies.push_back({f.id, f.name, *surface, false, true});
+    f.status = {FeatureState::Ok, {}};
+}
+
+/// Consumes the unique referenced sheet only after a real valid solid is
+/// built. The preceding feature state still owns the original sheet for
+/// editing, suppression and undo.
+void ApplySurfaceThicken(doc::SurfaceThickenFeature& f, Model::Impl& impl, std::vector<Body>& bodies) {
+    if (f.thickness.HasError() || !std::isfinite(f.thickness.value) || f.thickness.value <= 0.0) {
+        f.status = {FeatureState::Error, f.thickness.HasError() ? f.thickness.error : "Толщина поверхности должна быть положительной"};
+        return;
+    }
+    const auto match = [&](const Body& b) { return b.id == f.surface && b.surface; };
+    const auto target = std::ranges::find_if(bodies, match);
+    if (target == bodies.end() || std::ranges::count_if(bodies, match) != 1) {
+        f.status = {FeatureState::Error, "Укажите одну существующую незамкнутую поверхность"};
+        return;
+    }
+    const auto solid = occt::ThickenSurface(target->shape, f.reversed ? -f.thickness.value : f.thickness.value);
+    if (!solid) {
+        f.status = {FeatureState::Error, solid.GetError().message};
+        return;
+    }
+    bodies.erase(target);
+    CombineSolid(f.id, doc::BooleanOp::NewBody, *solid, impl, bodies, f.status);
+}
+
+Expected<TopoDS_Wire> PreviousSurfaceProfile(const doc::Document& doc, ObjectId id, ObjectId current) {
+    const auto* sketch = doc.FindAs<doc::SketchFeature>(id);
+    const int index = doc.IndexOf(id);
+    if (!sketch || index < 0 || index >= doc.IndexOf(current) || sketch->status.state != FeatureState::Ok)
+        return Error{"Профиль поверхности не найден или содержит ошибки"};
+    return occt::SurfaceProfile(*sketch);
+}
+
+void ApplySurfaceLoft(doc::SurfaceLoftFeature& f, std::vector<Body>& bodies, const doc::Document& doc) {
+    std::vector<TopoDS_Wire> sections;
+    std::unordered_set<ObjectId> seen;
+    for (ObjectId id : f.sections) {
+        if (!seen.insert(id).second) {
+            f.status = {FeatureState::Error, "Сечения поверхности не должны повторяться"};
+            return;
+        }
+        auto p = PreviousSurfaceProfile(doc, id, f.id);
+        if (!p) {
+            f.status = {FeatureState::Error, p.GetError().message};
+            return;
+        }
+        sections.push_back(*p);
+    }
+    const auto surface = occt::MakeLoftSurface(sections, f.ruled);
+    if (!surface) {
+        f.status = {FeatureState::Error, surface.GetError().message};
+        return;
+    }
+    bodies.push_back({f.id, f.name, *surface, false, true});
+    f.status = {FeatureState::Ok, {}};
+}
+
+void ApplySurfaceFill(doc::SurfaceFillFeature& f, std::vector<Body>& bodies, const doc::Document& doc) {
+    const auto profile = PreviousSurfaceProfile(doc, f.sketch, f.id);
+    if (!profile) {
+        f.status = {FeatureState::Error, profile.GetError().message};
+        return;
+    }
+    const auto surface = occt::FillPlanarSurface(*profile);
+    if (!surface) {
+        f.status = {FeatureState::Error, surface.GetError().message};
+        return;
+    }
+    bodies.push_back({f.id, f.name, *surface, false, true});
+    f.status = {FeatureState::Ok, {}};
+}
+
+void ApplySurfaceSew(doc::SurfaceSewFeature& f, Model::Impl& impl, std::vector<Body>& bodies) {
+    std::vector<TopoDS_Shape> sheets;
+    std::unordered_set<ObjectId> seen;
+    for (ObjectId id : f.surfaces) {
+        const auto match = [&](const Body& b) { return b.id == id && b.surface; };
+        const auto it = std::ranges::find_if(bodies, match);
+        if (!seen.insert(id).second || it == bodies.end() || std::ranges::count_if(bodies, match) != 1) {
+            f.status = {FeatureState::Error, "Укажите разные существующие незамкнутые поверхности"};
+            return;
+        }
+        sheets.push_back(it->shape);
+    }
+    const auto solid = occt::SewSurfacesToSolid(sheets);
+    if (!solid) {
+        f.status = {FeatureState::Error, solid.GetError().message};
+        return;
+    }
+    std::erase_if(bodies, [&](const Body& b) { return b.surface && seen.contains(b.id); });
+    CombineSolid(f.id, doc::BooleanOp::NewBody, *solid, impl, bodies, f.status);
+}
+
 /// A loft through the sections' outlines, then combined like any solid.
 void ApplyLoft(doc::LoftFeature& f, Model::Impl& impl, std::vector<Body>& bodies, const doc::Document& doc) {
     if (f.sections.size() < 2) {
         f.status = {FeatureState::Error, "Выберите хотя бы два эскиза-сечения"};
         return;
     }
+    const bool guided = !f.guides.empty();
+    if (guided && f.ruled) {
+        f.status = {FeatureState::Error, "Для лофта с направляющими выберите плавные переходы"};
+        return;
+    }
+    std::vector<ObjectId> used;
     std::vector<TopoDS_Wire> outlines;
     for (ObjectId id : f.sections) {
+        if (guided && std::ranges::find(used, id) != used.end()) {
+            f.status = {FeatureState::Error, "Сечения и направляющие не должны повторяться"};
+            return;
+        }
+        used.push_back(id);
         const auto* sketch = doc.FindAs<doc::SketchFeature>(id);
         const auto profile = impl.sketches.find(id);
-        if (!sketch || profile == impl.sketches.end() || sketch->status.state == FeatureState::Error) {
+        if (!sketch || profile == impl.sketches.end() || sketch->status.state == FeatureState::Error ||
+            (guided && (sketch->suppressed || sketch->status.state != FeatureState::Ok ||
+                        doc.IndexOf(id) >= doc.IndexOf(f.id)))) {
             f.status = {FeatureState::Error, "Сечение лофта не найдено или содержит ошибки"};
             return;
         }
@@ -369,9 +518,52 @@ void ApplyLoft(doc::LoftFeature& f, Model::Impl& impl, std::vector<Body>& bodies
             f.status = {FeatureState::Error, std::format("В «{}» должен быть ровно один замкнутый контур", sketch->name)};
             return;
         }
+        if (guided) {
+            TopExp_Explorer wires(faces.front(), TopAbs_WIRE);
+            if (!wires.More()) {
+                f.status = {FeatureState::Error, "Сечение лофта не содержит контура"};
+                return;
+            }
+            wires.Next();
+            if (wires.More()) {
+                f.status = {FeatureState::Error, "Лофт с направляющими пока не поддерживает внутренние контуры"};
+                return;
+            }
+        }
         outlines.push_back(BRepTools::OuterWire(faces.front()));
     }
-    Expected<TopoDS_Shape> solid = occt::MakeLoft(outlines, f.ruled);
+    std::vector<TopoDS_Wire> rails;
+    for (ObjectId id : f.guides) {
+        if (std::ranges::find(used, id) != used.end()) {
+            f.status = {FeatureState::Error, "Сечения и направляющие не должны повторяться"};
+            return;
+        }
+        used.push_back(id);
+        const auto* sk = doc.FindAs<doc::SketchFeature>(id);
+        if (!sk || sk->suppressed || sk->status.state != FeatureState::Ok ||
+            !impl.sketches.contains(id) || doc.IndexOf(id) >= doc.IndexOf(f.id)) {
+            f.status = {FeatureState::Error, "Направляющая лофта не найдена или содержит ошибки"};
+            return;
+        }
+        // BuildPath intentionally ignores degenerate/text geometry in general.
+        // Guided loft must never quietly discard a second active entity.
+        const auto active = [](const auto& entity) { return !entity.construction; };
+        const auto& geo = sk->sketch;
+        if (std::ranges::count_if(geo.lines, active) + std::ranges::count_if(geo.arcs, active) +
+            std::ranges::count_if(geo.splines, active) != 1 ||
+            std::ranges::any_of(geo.circles, active) || std::ranges::any_of(geo.ellipses, active) ||
+            std::ranges::any_of(geo.texts, active)) {
+            f.status = {FeatureState::Error, "В направляющей лофта должна быть одна открытая кривая"};
+            return;
+        }
+        auto path = occt::BuildPath(*sk);
+        if (!path) {
+            f.status = {FeatureState::Error, path.GetError().message};
+            return;
+        }
+        rails.push_back(*path);
+    }
+    Expected<TopoDS_Shape> solid = guided ? occt::MakeGuidedLoft(outlines, rails) : occt::MakeLoft(outlines, f.ruled);
     if (!solid) {
         f.status = {FeatureState::Error, solid.GetError().message};
         return;
@@ -456,7 +648,7 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
     bool targetHasAmbiguousEdges = false;
     double bestMiss = 1e300;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
-        if (it->mesh) continue;
+        if (!it->IsSolidTarget()) continue;
         std::vector<TopoDS_Edge> found;
         std::vector<std::size_t> which;
         double miss = 0;
@@ -518,7 +710,7 @@ void ApplyToBody(std::vector<Body>& bodies, doc::FeatureStatus& status, const ch
     }
     double best = 1e300;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it)
-        if (const double m = it->mesh ? 1e300 : miss(it->shape); m < best - 1e-6) {
+        if (const double m = !it->IsSolidTarget() ? 1e300 : miss(it->shape); m < best - 1e-6) {
             best = m;
             target = &*it;
         }
@@ -546,7 +738,7 @@ void ApplyThread(doc::ThreadFeature& thread, Model::Impl& impl, std::vector<Body
     }
     if (thread.face)
         for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
-            if (it->mesh) continue;
+            if (!it->IsSolidTarget()) continue;
             if (const auto site = occt::FindThreadSite(it->shape, *thread.face)) {
                 thread.site = doc::ThreadFeature::Site{site->external, site->nominal, site->length};
                 target = &*it;
@@ -687,6 +879,34 @@ std::optional<Frame> PlaneOf(ObjectId id, const doc::Document& doc) {
     if (const auto origin = doc::origin::PlaneFrame(id)) return origin;
     if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(id); wp && wp->frame) return wp->frame;
     return std::nullopt;
+}
+
+void ApplySurfaceTrim(doc::SurfaceTrimFeature& f, const doc::Document& doc, std::vector<Body>& bodies) {
+    if (!doc::origin::PlaneFrame(f.plane)) {
+        const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(f.plane);
+        if (!wp || wp->status.state != FeatureState::Ok || doc.IndexOf(f.plane) >= doc.IndexOf(f.id)) {
+            f.status = {FeatureState::Error, "Плоскость обрезки не найдена или содержит ошибки"};
+            return;
+        }
+    }
+    const auto plane = PlaneOf(f.plane, doc);
+    if (!plane) {
+        f.status = {FeatureState::Error, "Плоскость обрезки не найдена или содержит ошибки"};
+        return;
+    }
+    const auto match = [&](const Body& b) { return b.id == f.surface && b.surface; };
+    const auto target = std::ranges::find_if(bodies, match);
+    if (target == bodies.end() || std::ranges::count_if(bodies, match) != 1) {
+        f.status = {FeatureState::Error, "Укажите одну существующую незамкнутую поверхность"};
+        return;
+    }
+    const auto trimmed = occt::TrimSurfaceByPlane(target->shape, *plane, f.flipped);
+    if (!trimmed) {
+        f.status = {FeatureState::Error, trimmed.GetError().message};
+        return;
+    }
+    *target = {f.id, f.name, *trimmed, false, true};
+    f.status = {FeatureState::Ok, {}};
 }
 
 /// Points picked for a plane or an axis, moved to where they are now: work
@@ -874,13 +1094,13 @@ void ApplySection(doc::SectionFeature& section, const doc::Document& doc, std::v
         section.status = {FeatureState::Error, "Выберите плоскость или плоскую грань сечения"};
         return;
     }
-    if (bodies.empty()) {
+    if (bodies.empty() || (!LastSolid(bodies) && std::ranges::any_of(bodies, [](const Body& b) { return b.HasSurface(); }))) {
         section.status = {FeatureState::Error, "Нет тела, которое рассечь"};
         return;
     }
     std::vector<Body> kept;
     for (Body& body : bodies) {
-        if (body.mesh) {   // a mesh is not cut: it stays as a reference
+        if (!body.IsSolidTarget()) {   // a mesh or sheet stays as a reference
             kept.push_back(body);
             continue;
         }
@@ -1128,7 +1348,7 @@ bool UpdateProjections(doc::SketchFeature& sk, const std::vector<Body>& bodies, 
             refs.push_back(sk.projections[i].edge);
             byEdge.push_back(i);
         }
-    const TopoDS_Shape body = AllSolids(bodies);
+    const TopoDS_Shape body = AllExactBodies(bodies, true);
     const std::vector<std::optional<TopoDS_Edge>> found =
         body.IsNull() || refs.empty() ? std::vector<std::optional<TopoDS_Edge>>(refs.size())
                                       : occt::ResolveEdges(refs, body, nullptr, nullptr, true);
@@ -1523,7 +1743,8 @@ void ApplyImported(doc::ImportFeature& f, Model::Impl& impl, std::vector<Body>& 
     for (const TopoDS_Shape& shape : cache.shapes) {
         const bool mesh = occt::IsMesh(shape);
         if (!mesh && shape.ShapeType() != TopAbs_SOLID) ++open;
-        bodies.push_back({f.id, NextBodyName(bodies), shape, mesh});
+        const bool surface = !mesh && !TopExp_Explorer(shape, TopAbs_SOLID).More() && occt::HasLooseSurface(shape);
+        bodies.push_back({f.id, NextBodyName(bodies), shape, mesh, surface});
     }
     f.status = open > 0 ? doc::FeatureStatus{FeatureState::Warning,
                                              std::format("Незамкнутых поверхностей: {} — у них нет объёма", open)}
@@ -1763,6 +1984,18 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                  });
             } else if (auto* imported = dynamic_cast<doc::ImportFeature*>(&f)) {
                 ApplyImported(*imported, impl, bodies);
+            } else if (auto* surface = dynamic_cast<doc::SurfaceExtrudeFeature*>(&f)) {
+                ApplySurfaceExtrude(*surface, bodies, doc);
+            } else if (auto* thicken = dynamic_cast<doc::SurfaceThickenFeature*>(&f)) {
+                ApplySurfaceThicken(*thicken, impl, bodies);
+            } else if (auto* surfaceLoft = dynamic_cast<doc::SurfaceLoftFeature*>(&f)) {
+                ApplySurfaceLoft(*surfaceLoft, bodies, doc);
+            } else if (auto* surfaceFill = dynamic_cast<doc::SurfaceFillFeature*>(&f)) {
+                ApplySurfaceFill(*surfaceFill, bodies, doc);
+            } else if (auto* surfaceSew = dynamic_cast<doc::SurfaceSewFeature*>(&f)) {
+                ApplySurfaceSew(*surfaceSew, impl, bodies);
+            } else if (auto* surfaceTrim = dynamic_cast<doc::SurfaceTrimFeature*>(&f)) {
+                ApplySurfaceTrim(*surfaceTrim, doc, bodies);
             } else if (auto* loft = dynamic_cast<doc::LoftFeature*>(&f)) {
                 ApplyLoft(*loft, impl, bodies, doc);
             } else if (auto* wp = dynamic_cast<doc::WorkPlaneFeature*>(&f)) {
@@ -1835,7 +2068,7 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
         doc.ClearDirty();
     }
     impl.infos.clear();
-    for (const Body& b : impl.bodies) impl.infos.push_back({b.id, b.name});
+    for (const Body& b : impl.bodies) impl.infos.push_back({b.id, b.name, b.surface});
     // Drawings of features deleted or past the end-of-part marker go.
     std::erase_if(impl.decorations, [&](const auto& d) {
         const int i = doc.IndexOf(d.first);
@@ -1905,7 +2138,7 @@ Model Model::Fork(std::size_t start) const {
 
     if (start > 0)
         for (const Body& body : a.bodiesAfter[start - 1])
-            b.bodiesAfter[start - 1].push_back({body.id, body.name, body.mesh ? body.shape : copied(body.shape), body.mesh});
+            b.bodiesAfter[start - 1].push_back({body.id, body.name, body.mesh ? body.shape : copied(body.shape), body.mesh, body.surface});
     for (const auto& [id, tool] : a.tools) b.tools[id] = {copied(tool.shape), tool.op, copied(tool.cuts)};
     for (const auto& [id, profile] : a.sketches) {
         occt::SketchProfile& p = b.sketches[id];
@@ -1989,11 +2222,48 @@ const std::vector<SketchRegion>* Model::Regions(ObjectId sketchFeature) const {
 Expected<ProjectedCurve> Model::ProjectEdge(const doc::EdgeReference& edge, const Frame& plane, std::size_t featureIndex) const {
     const auto& after = myImpl->bodiesAfter;
     if (featureIndex == 0 || featureIndex > after.size()) return Error{"Нет тела, с которого проецировать"};
-    const TopoDS_Shape bodies = AllSolids(after[featureIndex - 1]);
+    const TopoDS_Shape bodies = AllExactBodies(after[featureIndex - 1], true);
     if (bodies.IsNull()) return Error{"Нет тела, с которого проецировать"};
     const std::optional<TopoDS_Edge> found = occt::ResolveEdges({edge}, bodies, nullptr, nullptr, true).front();
     if (!found) return Error{"Ребро не найдено"};
     return occt::ProjectEdge(*found, plane);
+}
+
+Expected<std::vector<ProjectedCurve>> Model::ProjectEdges(const std::vector<doc::EdgeReference>& edges,
+                                                          const Frame& plane, std::size_t featureIndex) const {
+    const auto& after = myImpl->bodiesAfter;
+    if (featureIndex == 0 || featureIndex > after.size() || edges.empty())
+        return Error{"Нет рёбер, с которых проецировать"};
+    const TopoDS_Shape bodies = AllExactBodies(after[featureIndex - 1], true);
+    if (bodies.IsNull()) return Error{"Нет тела, с которого проецировать"};
+    try {
+        const auto found = occt::ResolveEdges(edges, bodies, nullptr, nullptr, true, true);
+        std::vector<ProjectedCurve> out;
+        out.reserve(found.size());
+        for (const auto& edge : found) {
+            if (!edge) return Error{"Ребро изменилось или неоднозначно — выберите заново"};
+            auto curve = occt::ProjectEdge(*edge, plane);
+            if (!curve) return curve.GetError();
+            out.push_back(std::move(*curve));
+        }
+        return out;
+    } catch (const Standard_Failure& failure) {
+        return Error{std::format("Ошибка проекции: {}", failure.GetMessageString())};
+    }
+}
+
+bool Model::ProjectionFaceMatches(const doc::FaceReference& face, const Frame& plane, std::size_t featureIndex) const {
+    const auto& after = myImpl->bodiesAfter;
+    if (featureIndex == 0 || featureIndex > after.size()) return false;
+    const auto body = AllExactBodies(after[featureIndex - 1], true);
+    if (body.IsNull()) return false;
+    try {
+        const auto actual = occt::ResolvePlaneFrame(body, face);
+        return actual && actual->normal.Dot(plane.normal) > 1.0 - 1e-8 &&
+               std::abs((actual->origin - plane.origin).Dot(plane.normal)) < 1e-5;
+    } catch (const Standard_Failure&) {
+        return false;
+    }
 }
 
 std::vector<ProjectedCurve> Model::ProjectSection(const Frame& plane, std::size_t featureIndex) const {
@@ -2017,7 +2287,7 @@ Expected<RevolvedProjection> Model::ProjectRevolved(const doc::FaceReference& fa
     std::optional<TopoDS_Face> source;
     double bestMiss = std::numeric_limits<double>::infinity();
     for (auto it = after[featureIndex - 1].rbegin(); it != after[featureIndex - 1].rend(); ++it) {
-        if (it->mesh) continue;
+        if (!it->IsSolidTarget()) continue;
         const std::optional<TopoDS_Face> found = occt::ResolveAnyFace(it->shape, face);
         if (!found) continue;
         const double miss = DistanceTo(*found, face.point);
@@ -2037,7 +2307,8 @@ int Model::MaterialSide(const Frame& frame, const std::vector<Vec2>& samples, st
     const std::vector<Body>& bodies = after[featureIndex - 1];
     constexpr double reach = 1e8;   // mm: any body of a model, however far beside the plane
     std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> classifiers;
-    for (const Body& b : bodies) classifiers.push_back(std::make_unique<BRepClass3d_SolidClassifier>(b.shape));
+    for (const Body& b : bodies)
+        if (b.IsSolidTarget()) classifiers.push_back(std::make_unique<BRepClass3d_SolidClassifier>(b.shape));
     const auto inside = [&](Vec3 p) {
         for (auto& c : classifiers) {
             c->Perform(gp_Pnt(p.x, p.y, p.z), 1e-7);
@@ -2048,6 +2319,7 @@ int Model::MaterialSide(const Frame& frame, const std::vector<Vec2>& samples, st
     // Nearest crossing of the bodies' surface along the ray from `at` (none: infinity).
     std::vector<std::unique_ptr<IntCurvesFace_ShapeIntersector>> rays;
     for (const Body& b : bodies) {
+        if (!b.IsSolidTarget()) continue;
         rays.push_back(std::make_unique<IntCurvesFace_ShapeIntersector>());
         rays.back()->Load(b.shape, 1e-7);
     }
@@ -2126,7 +2398,7 @@ std::optional<MassProperties> Model::Properties() const {
         // BRepGProp overwrites its output, so each body is measured alone
         // and added to the totals.
         GProp_GProps bodyVolume, bodySurface;
-        BRepGProp::VolumeProperties(b.shape, bodyVolume);
+        MaterialVolume(b, bodyVolume);
         BRepGProp::SurfaceProperties(b.shape, bodySurface);
         volume.Add(bodyVolume);
         surface.Add(bodySurface);
@@ -2153,13 +2425,33 @@ const std::vector<Interference>& Model::Interferences() const {
     m.overlaps.clear();
     m.interferenceRevision = m.revision;
     std::vector<Bnd_Box> boxes(m.bodies.size());
-    for (std::size_t i = 0; i < m.bodies.size(); ++i) BRepBndLib::Add(m.bodies[i].shape, boxes[i]);
+    // An assembly component may flatten to a compound containing both
+    // sheets and solid material. Interference concerns the material only:
+    // skipping that entire component would silently miss real collisions.
+    std::vector<TopoDS_Shape> material(m.bodies.size());
+    for (std::size_t i = 0; i < m.bodies.size(); ++i) {
+        const Body& body = m.bodies[i];
+        if (body.mesh) continue;
+        if (!body.HasSurface()) material[i] = body.shape;
+        else {
+            TopoDS_Compound solids;
+            BRep_Builder builder;
+            builder.MakeCompound(solids);
+            bool any = false;
+            for (TopExp_Explorer e(body.shape, TopAbs_SOLID); e.More(); e.Next()) {
+                builder.Add(solids, e.Current());
+                any = true;
+            }
+            if (any) material[i] = solids;
+        }
+        if (!material[i].IsNull()) BRepBndLib::Add(material[i], boxes[i]);
+    }
     for (std::size_t i = 0; i < m.bodies.size(); ++i)
         for (std::size_t j = i + 1; j < m.bodies.size(); ++j) {
-            if (m.bodies[i].mesh || m.bodies[j].mesh) continue;   // a mesh has no inside to share
+            if (material[i].IsNull() || material[j].IsNull()) continue;   // no material to share
             if (boxes[i].IsOut(boxes[j])) continue;
             try {
-                BRepAlgoAPI_Common common(m.bodies[i].shape, m.bodies[j].shape);
+                BRepAlgoAPI_Common common(material[i], material[j]);
                 if (!common.IsDone()) continue;
                 GProp_GProps props;
                 BRepGProp::VolumeProperties(common.Shape(), props);
@@ -2209,7 +2501,7 @@ double Model::Volume() const {
             continue;
         }
         GProp_GProps props;
-        BRepGProp::VolumeProperties(b.shape, props);
+        MaterialVolume(b, props);
         volume += props.Mass();
     }
     return volume;

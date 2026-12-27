@@ -138,6 +138,8 @@ Status Model::ExportStep(const std::filesystem::path& path) const {
 
 Status Model::ExportStl(const std::filesystem::path& path, MeshQuality quality) const {
     if (myImpl->bodies.empty()) return Error{"Нет тел для экспорта"};
+    if (std::ranges::any_of(myImpl->bodies, [](const Body& b) { return b.HasSurface(); }))
+        return Error{"В модели есть поверхности без толщины: для STL и 3MF сначала получите твёрдые тела или сохраните STEP"};
     const std::vector<Triangle> triangles = Triangulate(myImpl->bodies, quality);
 
     // Binary STL: 80-byte header, count, then normal + 3 vertices + attribute per triangle.
@@ -156,6 +158,8 @@ Status Model::ExportStl(const std::filesystem::path& path, MeshQuality quality) 
 
 Status Model::Export3mf(const std::filesystem::path& path, MeshQuality quality) const {
     if (myImpl->bodies.empty()) return Error{"Нет тел для экспорта"};
+    if (std::ranges::any_of(myImpl->bodies, [](const Body& b) { return b.HasSurface(); }))
+        return Error{"В модели есть поверхности без толщины: для STL и 3MF сначала получите твёрдые тела или сохраните STEP"};
 
     // 3MF core: a ZIP with a content-types file, a relationship and the model XML.
     const std::string contentTypes =

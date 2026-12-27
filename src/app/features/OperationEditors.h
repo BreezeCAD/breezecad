@@ -8,11 +8,13 @@
 #include "app/features/ExtrudeEditor.h"
 #include "app/features/HoleEditor.h"
 #include "app/features/LoftEditor.h"
+#include "app/features/ModelProjectionEditor.h"
 #include "app/features/PhotoEditor.h"
 #include "app/features/RevolveEditor.h"
 #include "app/features/SectionEditor.h"
 #include "app/features/SheetMetalEditors.h"
 #include "app/features/ShellEditor.h"
+#include "app/features/SurfaceEditors.h"
 #include "app/features/SweepEditor.h"
 #include "app/features/ThreadEditor.h"
 #include "app/features/WorkAxisEditor.h"
@@ -35,21 +37,28 @@ struct OperationEditors {
     PatternEditor   pattern;
     MirrorEditor    mirror;
     LoftEditor      loft;
+    ModelProjectionEditor modelProjection;
     SweepEditor     sweep;
     CoilEditor      coil;
     SectionEditor   section;
     ThreadEditor    thread;
     ShellEditor     shell;
+    SurfaceExtrudeEditor surfaceExtrude;
+    SurfaceThickenEditor surfaceThicken;
+    SurfaceLoftEditor surfaceLoft;
+    SurfaceFillEditor surfaceFill;
+    SurfaceSewEditor surfaceSew;
+    SurfaceTrimEditor surfaceTrim;
     SheetEditor     sheet;
     FlangeEditor    flange;
     SheetCutEditor  sheetCut;
     AppearanceEditor appearance;
     PhotoEditor      photo;
 
-    std::array<OperationEditor*, 21> All() {
+    std::array<OperationEditor*, 28> All() {
         return {&extrude, &revolve, &fillet,  &chamfer, &hole,  &workPlane, &workAxis, &workPoint, &pattern,  &mirror,
                 &loft,    &sweep,   &coil,    &section, &thread, &shell,    &sheet,    &flange,    &sheetCut, &appearance,
-                &photo};
+                &photo, &modelProjection, &surfaceExtrude, &surfaceThicken, &surfaceLoft, &surfaceFill, &surfaceSew, &surfaceTrim};
     }
 
     /// The open operation, or nullptr.

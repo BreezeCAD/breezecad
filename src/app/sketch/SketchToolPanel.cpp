@@ -157,9 +157,9 @@ void SketchEditor::DrawToolPanel(AppContext& app, Session& session, float width)
         static constexpr std::array<ChoiceItem, 3> styles{{{"sk-line", N_("Основная")},
                                                            {"sk-construction", N_("Вспомогательная")},
                                                            {"sk-centerline", N_("Осевая")}}};
-        const int current = static_cast<int>(myOptions.style);
+        const int current = static_cast<int>(CurrentLineStyle());
         const int chosen = ToolChoice(app, "line-style", N_("Тип линии"), styles, current, inner, lines ? 0 : 0b100, true);
-        if (chosen != current) myOptions.style = static_cast<LineStyle>(chosen);
+        if (chosen != current) SetLineStyle(static_cast<LineStyle>(chosen));
     }
 
     // «Проецировать геометрию»: what it projects, then linked to the model or a fixed copy.

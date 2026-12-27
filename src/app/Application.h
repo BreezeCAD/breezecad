@@ -97,6 +97,7 @@ private:
     ui::Icons        myIcons;
     float            myScale = 1.0f;
     bool             myDarkApplied = false;
+    GeometryPalette  myPaletteApplied;
     std::string      myBackgroundApplied;        ///< Settings::background (and picture) in use
     double           mySystemThemeCheck = 0.0;
 
@@ -116,8 +117,8 @@ private:
     std::unique_ptr<AppContext> myContext;
     std::unique_ptr<modules::ModuleManager> myModules;   ///< unloaded first in ~Application
     void StartModules();
-    /// The left panel's draggable edge (DrawShell): `panel` its width now, design pixels.
-    void DrawPanelEdge(float x, float y, float height, float panel, float widest);
+    /// The shared edge between the docked model panel and the view.
+    void DrawPanelEdge(PanelDock dock, const DockLayout& layout);
     void InstallDroppedModules(const std::filesystem::path& dir);
     bool myScaledForPhone = false;   ///< the scale was chosen for the phone layout
 

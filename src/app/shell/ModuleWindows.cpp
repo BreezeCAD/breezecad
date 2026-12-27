@@ -3,6 +3,7 @@
 #include "app/Actions.h"
 #include "app/AppContext.h"
 #include "app/Session.h"
+#include "app/features/OperationEditors.h"
 #include "app/shell/FilePreviews.h"
 #include "app/shell/Shell.h"
 #include "core/I18n.h"
@@ -581,6 +582,17 @@ void SyncModuleActions(AppContext& app) {
         };
         st.registered.push_back(a.id);
         app.actions.Add(std::move(a));
+    }
+    // Preview 0.1 registers this action only after its host check succeeds.
+    // Keep its File command and expose the native tool for the same lifetime.
+    const Action* preview = app.actions.Find("module.mikeview.preview");
+    if (preview && preview->IsEnabled()) {
+        st.registered.emplace_back("view.cinematic");
+        app.actions.Add({"view.cinematic", N_("Cinematic"), "view-render", 0, N_("Подготовить кадр Cinematic"),
+                         [&app] { return app.Doc() && !app.workspace.ShowsHome() && !app.Doc()->model.Bodies().empty(); },
+                         [&app] { if (Session* s = app.Doc()) app.ops.photo.Start(app, *s, true); }, 0, {}});
+    } else if (app.ops.photo.Cinematic()) {
+        app.ops.photo.Drop(app);
     }
 }
 

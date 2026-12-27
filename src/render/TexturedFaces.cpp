@@ -141,6 +141,19 @@ void TexturedFaces::Compute(const Handle(PrsMgr_PresentationManager)&, const Han
     aspect->SetTextureMap(myTexture);
     aspect->SetTextureMapOn();
     aspect->SetDistinguishOff();
+    if (myOverlay) {
+        // Fully covered texels must occlude the glass. Weighted OIT alone
+        // would tint even a 100% opaque decal with the wall behind it.
+        auto opaqueBias = myDepthBias;
+        opaqueBias.Units -= 1.0f;
+        Handle(Graphic3d_AspectFillArea3d) mask = new Graphic3d_AspectFillArea3d(*aspect);
+        mask->SetPolygonOffset(opaqueBias);
+        mask->SetAlphaMode(Graphic3d_AlphaMode_Mask, 1.0f - 0.5f / 255.0f);
+        Handle(Graphic3d_Group) cover = presentation->NewGroup();
+        cover->SetGroupPrimitivesAspect(mask);
+        cover->AddPrimitiveArray(array);
+        aspect->SetAlphaMode(Graphic3d_AlphaMode_Blend);
+    }
     aspect->SetPolygonOffset(myDepthBias);
     Handle(Graphic3d_Group) group = presentation->NewGroup();
     group->SetGroupPrimitivesAspect(aspect);

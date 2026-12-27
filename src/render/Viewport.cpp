@@ -1161,16 +1161,24 @@ struct Viewport::Impl {
                 substrate = bodyLook ? bodyLook->face : colors.body;
             const Handle(Graphic3d_Texture2D) texture = TextureFor(a->picture, substrate);
             if (texture.IsNull()) continue;   // picture missing: the body's colour stays
-            for (const TopoDS_Face& face : faces) s.shape->CustomAspects(face)->SetHidden(true);
+            // A transparent substrate cannot be baked into an RGB texture.
+            // Leave its original face in place, including selection and edges.
+            const bool overlay = UsesDecals() && !substrate && bodyLook && !bodyLook->HasPicture() &&
+                                 bodyLook->face.a < 0.999f && !textures.at(a->picture).opaque;
+            if (!overlay)
+                for (const TopoDS_Face& face : faces) s.shape->CustomAspects(face)->SetHidden(true);
             const double transparency = style == DisplayStyle::Transparent ? 0.55 : 1.0 - a->face.a;
-            Handle(TexturedFaces) skin = new TexturedFaces(faces, texture, a->pictureSize, MaterialOf(Color::Hex(0xFFFFFF), a->finish), transparency,
-                                                     DepthBias(s.depthBias));
+            auto bias = DepthBias(s.depthBias);
+            if (overlay) bias.Units -= 1.0f;
+            Handle(TexturedFaces) skin = new TexturedFaces(faces, texture, a->pictureSize, MaterialOf(Color::Hex(0xFFFFFF), a->finish),
+                                                           transparency, bias);
+            if (overlay) skin->SetOverlay();
             // Picked as the faces it covers (hidden on the body), unless the
             // original body before an operation is what is picked now.
-            context->Display(skin, 0, original.active ? -1 : AIS_Shape::SelectionMode(TopAbs_FACE), false);
+            context->Display(skin, 0, original.active || overlay ? -1 : AIS_Shape::SelectionMode(TopAbs_FACE), false);
             textured[s.shape.get()].push_back(skin);
             // Their edges: the sharp ones (not seams, not between tangent faces).
-            if (style != DisplayStyle::ShadedWithEdges && style != DisplayStyle::Transparent) continue;
+            if (overlay || (style != DisplayStyle::ShadedWithEdges && style != DisplayStyle::Transparent)) continue;
             BRepLib::EncodeRegularity(shape);
             TopoDS_Compound edges;
             BRep_Builder builder;
@@ -1903,9 +1911,10 @@ void Viewport::SetCinematicPreview(std::optional<PhotoOptions> options) {
     if (!previous && !options) return;
     if (previous && options && previous->look == options->look && previous->background == options->background &&
         previous->floor == options->floor) return;
-    const bool studio = options && options->look == PhotoOptions::Look::Cinematic;
-    if (studio) m.view->View()->SetLights(CinematicLights());
-    else if (previous && previous->look == PhotoOptions::Look::Cinematic) m.view->UpdateLights();
+    // Both looks use the same exposure. Glass Lite keeps OCCT's simple
+    // material shader, which otherwise washes out on the studio gradient.
+    if (options) m.view->View()->SetLights(CinematicLights());
+    else m.view->UpdateLights();
     if (options) {
         if (!m.backgroundPicture.IsNull()) m.view->SetBackgroundImage(Handle(Graphic3d_Texture2D)(), Aspect_FM_STRETCH, false);
         // A neutral matte shows transparent areas in the interactive viewport.
@@ -1989,7 +1998,7 @@ bool Viewport::BeginPhoto(const PhotoOptions& o) {
         // The explicit looks both use the document's own opacity and materials.
         const bool inheritTransparent = o.look == Look::Default && m.style == DisplayStyle::Transparent;
         const DisplayStyle shot = inheritTransparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
-        if (o.look == Look::Cinematic) {
+        if (explicitLook) {
             // Camera-relative studio lights belong to the capture view. The
             // interactive view keeps its lights and the scene keeps its materials.
             capture.view->View()->SetLights(CinematicLights());

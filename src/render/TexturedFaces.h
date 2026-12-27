@@ -30,6 +30,9 @@ public:
                   const Graphic3d_PolygonOffset& depthBias = {},
                   const Quantity_Color& tint = Quantity_Color(Quantity_NOC_WHITE));
 
+    /// The body stays visible through the texture. Set before Display.
+    void SetOverlay() { myOverlay = true; }
+
     bool AcceptDisplayMode(const Standard_Integer mode) const override { return mode == 0; }
 
 private:
@@ -47,6 +50,7 @@ private:
     double                      myTransparency;
     Graphic3d_PolygonOffset     myDepthBias;
     Quantity_Color              myTint;
+    bool                        myOverlay = false;
 };
 
 } // namespace bz::render

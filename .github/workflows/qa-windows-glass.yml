@@ -1,0 +1,124 @@
+name: Windows glass QA
+on:
+  push:
+    branches: ['fix/qa-windows-c6670244-c3eb7d3']
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.run_attempt == 1 && github.event.before == 'd0220b54c4e84ba9059c951231adf3a3fbf84e54'
+    runs-on: windows-latest
+    timeout-minutes: 210
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 53bdfddb6acdf8654a5b6036e24b8fee46569955
+          path: stock
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 47e3f2718244e1bc8420137c941c19543ffdf3e5
+          path: cinematic
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-python
+            git
+      - name: Check both source trees and select the existing OCCT cache
+        id: key
+        run: |
+          set -eu
+          test "$(git -C stock rev-parse HEAD^{tree})" = 87812300c1b802cbdb914c72cf8dcce80440bdb7
+          test "$(git -C cinematic rev-parse HEAD^{tree})" = a8f94392a0e57a261851125620dbf460ba97720c
+          cmp stock/scripts/deps/build-occt.sh cinematic/scripts/deps/build-occt.sh
+          echo "OCCT_PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/.deps/occt" >> "$GITHUB_ENV"
+          echo "key=occt-windows-ucrt64-gcc$(gcc -dumpfullversion)-${{ hashFiles('stock/scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: .deps/occt
+          key: ${{ steps.key.outputs.key }}
+      - name: Build OCCT once on cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: CMAKE_PREFIX_PATH="$MINGW_PREFIX" SRC="$RUNNER_TEMP/occt-src" bash stock/scripts/deps/build-occt.sh windows .deps/occt
+      - name: Prepare the same build and full test for both portable packages
+        id: prepare
+        run: |
+          set -eu
+          test -f .deps/occt/include/opencascade/Standard_Version.hxx
+          cat > qa-build.sh <<'SCRIPT'
+          set -euo pipefail
+          variant=$1
+          source_sha=$2
+          out="$PWD/packages/$variant"
+          cd "$variant"
+          export OCCT_DIR="$OCCT_PREFIX/lib/cmake/opencascade"
+          export PATH="$(cygpath -u "$OCCT_PREFIX")/bin:$PATH"
+          export BZ_TEST_PROGRESS=1
+          cmake --preset windows-mingw -DBZ_SETUP_CHANNEL=next-build
+          cmake --build --preset windows-mingw
+          build=build/windows-mingw
+          info="$build/generated/core/BuildInfo.h"
+          grep -F "#define BZ_COMMIT \"$(git rev-parse --short=7 HEAD)\"" "$info"
+          ctest --preset windows-mingw --no-tests=error --output-on-failure --timeout 2400 -V 2>&1 | tee tests.log
+          mkdir -p "$out/shell"
+          cp -r "$build/bin/breezecad.exe" "$build/bin/assets" LICENSE "$out/"
+          cp "$build/bin/bz_thumbs.dll" installer/icons/*.ico "$out/shell/"
+          bash scripts/deploy-runtime.sh "$out" breezecad.exe "$(cygpath -u "$OCCT_PREFIX")/bin"
+          ls "$out"/*TK*.dll >/dev/null
+          {
+            echo "variant=$variant"
+            echo "base=d0220b54c4e84ba9059c951231adf3a3fbf84e54"
+            echo "stock=c6670244dab56c9b2f84d97f84b5733b876a6bb1"
+            echo "source=$source_sha"
+            if [[ "$variant" == cinematic ]]; then
+              echo "cinematic=c3eb7d3d6c5a1e3386b09fd473b2c951ea46f62d"
+            fi
+            echo "checkout=$(git rev-parse HEAD)"
+            echo "tree=$(git rev-parse HEAD^{tree})"
+            echo "workflow=$GITHUB_SHA"
+            echo "run=$GITHUB_RUN_ID"
+            cat "$info"
+            grep -E 'test cases:|assertions:|tests passed' tests.log || true
+            (cd "$out" && sha256sum breezecad.exe)
+          } | tee "$out/QA-source.txt"
+          # The hosted runner can lack OpenGL. Check the standalone DLL set only.
+          code=0
+          BZ_SCREENSHOT="$(cygpath -w "$PWD/start.ppm"):40" PATH=/c/Windows/system32:/c/Windows \
+            /usr/bin/timeout 60 "$out/breezecad.exe" > start.log 2>&1 || code=$?
+          echo "Windows loader exit=$code"
+          case "$code" in 126|127|3221225781|-1073741515) tail -4 start.log; exit 1 ;; esac
+          SCRIPT
+          bash -n qa-build.sh
+      - name: Stock only • build, full tests and package
+        id: stock
+        run: bash qa-build.sh stock c6670244dab56c9b2f84d97f84b5733b876a6bb1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BreezeCAD-stock-c6670244-win64
+          path: packages/stock/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Cinematic with stock • build, full tests and package
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: cinematic
+        run: bash qa-build.sh cinematic 3e31eb540ae1b749919a6dbbef2e088b056b136d
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.cinematic.outcome == 'success' }}
+        with:
+          name: BreezeCAD-cinematic-c3eb7d3-stock-c6670244-win64
+          path: packages/cinematic/
+          if-no-files-found: error
+          retention-days: 7

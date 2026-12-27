@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.run_attempt == 1 && github.event.before == 'd0220b54c4e84ba9059c951231adf3a3fbf84e54'
+    if: github.run_attempt == 1 && github.event.before == '5d0d5812715659fd0fd55c8ac98fd26934e23301'
     runs-on: windows-latest
     timeout-minutes: 210
     defaults:
@@ -16,12 +16,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: d0220b54c4e84ba9059c951231adf3a3fbf84e54
-          path: stock
+          path: base-stock
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           ref: 65e1d363440c01bad79bc70b1d102580013c5600
-          path: cinematic
+          path: base-cinematic
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -45,21 +45,30 @@ jobs:
         id: key
         run: |
           set -eu
-          test "$(git -C stock rev-parse HEAD)" = d0220b54c4e84ba9059c951231adf3a3fbf84e54
-          test "$(git -C cinematic rev-parse HEAD)" = 65e1d363440c01bad79bc70b1d102580013c5600
-          test "$(git -C stock rev-parse HEAD^{tree})" = dc061d25bb8c6ab65e0c49b07253635efab83695
-          test "$(git -C cinematic rev-parse HEAD^{tree})" = a573e11e59fde08f182581426963d33108332169
+          test "$(git -C base-stock rev-parse HEAD)" = d0220b54c4e84ba9059c951231adf3a3fbf84e54
+          test "$(git -C base-cinematic rev-parse HEAD)" = 65e1d363440c01bad79bc70b1d102580013c5600
+          test "$(git -C base-stock rev-parse 'HEAD^{tree}')" = dc061d25bb8c6ab65e0c49b07253635efab83695
+          test "$(git -C base-cinematic rev-parse 'HEAD^{tree}')" = a573e11e59fde08f182581426963d33108332169
           # Exact incremental Git bundles contain only the reviewed host changes.
           echo "3981d160e3d7a8b4aa15b03775652fb3331c5be05dad442de0bf5c7ccc6421bd  inputs/.github/qa-windows/stock.bundle" | sha256sum -c -
           echo "71cd8dce27bc30ad674ad18595b6606d8d753b717330c146e2cac8024660fcd4  inputs/.github/qa-windows/cinematic.bundle" | sha256sum -c -
           checkout_source() {
             local variant=$1 ref=$2 sha=$3 tree=$4
             local bundle="../inputs/.github/qa-windows/$variant.bundle"
+            # Leave the Windows checkout intact. Only fetch its Git objects.
+            test ! -e "$variant"
+            git init -q "$variant"
+            git -C "$variant" config --local core.autocrlf false
+            git -C "$variant" config --local core.eol lf
+            git -C "$variant" fetch --no-tags --depth=1 "../base-$variant" HEAD:refs/remotes/qa/base
+            test "$(git -C "$variant" rev-parse refs/remotes/qa/base)" = "$(git -C "base-$variant" rev-parse HEAD)"
             git -C "$variant" bundle verify "$bundle"
             git -C "$variant" fetch --no-tags "$bundle" "$ref"
             test "$(git -C "$variant" rev-parse FETCH_HEAD)" = "$sha"
             git -C "$variant" checkout --detach "$sha"
-            test "$(git -C "$variant" rev-parse HEAD^{tree})" = "$tree"
+            test "$(git -C "$variant" rev-parse 'HEAD^{tree}')" = "$tree"
+            git -C "$variant" diff-index --quiet HEAD --
+            git -C "$variant" ls-files --eol src/render/Viewport.cpp scripts/deps/build-occt.sh
             echo "$variant checkout=$sha tree=$tree"
           }
           checkout_source stock HEAD 41d64616a934b97b6216484147e8003db4199d1a 9c1ea0885b96a991fe9ff1cccd6368dbf38f516d
@@ -67,7 +76,7 @@ jobs:
           occt_script=$(git -C stock rev-parse --verify HEAD:scripts/deps/build-occt.sh)
           test "$occt_script" = "$(git -C cinematic rev-parse --verify HEAD:scripts/deps/build-occt.sh)"
           echo "OCCT_PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/.deps/occt" >> "$GITHUB_ENV"
-          echo "key=occt-windows-ucrt64-gcc$(gcc -dumpfullversion)-${{ hashFiles('stock/scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=occt-windows-ucrt64-gcc$(gcc -dumpfullversion)-${{ hashFiles('base-stock/scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: cache
         with:
@@ -89,7 +98,8 @@ jobs:
           cd "$variant"
           test "$(git rev-parse HEAD)" = "$source_sha"
           export OCCT_DIR="$OCCT_PREFIX/lib/cmake/opencascade"
-          export PATH="$(cygpath -u "$OCCT_PREFIX")/bin:$PATH"
+          occt_bin="$(cygpath -u "$OCCT_PREFIX")/bin"
+          export PATH="$occt_bin:$PATH"
           export BZ_TEST_PROGRESS=1
           cmake --preset windows-mingw -DBZ_SETUP_CHANNEL=next-build
           cmake --build --preset windows-mingw
@@ -100,7 +110,7 @@ jobs:
           mkdir -p "$out/shell"
           cp -r "$build/bin/breezecad.exe" "$build/bin/assets" LICENSE "$out/"
           cp "$build/bin/bz_thumbs.dll" installer/icons/*.ico "$out/shell/"
-          bash scripts/deploy-runtime.sh "$out" breezecad.exe "$(cygpath -u "$OCCT_PREFIX")/bin"
+          bash scripts/deploy-runtime.sh "$out" breezecad.exe "$occt_bin"
           ls "$out"/*TK*.dll >/dev/null
           {
             echo "variant=$variant"
@@ -115,7 +125,7 @@ jobs:
               echo "host_fix=2fd44b8d4a842808146b9aa6dd112b9e4f56d249"
             fi
             echo "checkout=$(git rev-parse HEAD)"
-            echo "tree=$(git rev-parse HEAD^{tree})"
+            echo "tree=$(git rev-parse 'HEAD^{tree}')"
             echo "workflow=$GITHUB_SHA"
             echo "run=$GITHUB_RUN_ID"
             cat "$info"

@@ -3,7 +3,7 @@
 <p align="center">
   <b><a href="https://github.com/BreezeCAD/breezecad/releases/tag/v0.2.6.2-beta">BreezeCAD 0.2.6.2 Beta — скачать:</a></b>
   <a href="https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-windows.zip"><b>Windows</b></a> ·
-  <a href="https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.1-beta/BreezeCAD-macos.zip"><b>macOS (0.2.6.1)</b></a> ·
+  <a href="https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-macos.zip"><b>macOS (экспериментальная)</b></a> ·
   <a href="https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-linux.tar.gz"><b>Linux</b></a> ·
   <a href="https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-android-arm64-v8a.apk"><b>Android</b></a> ·
   <a href="https://github.com/BreezeCAD/breezecad/releases/tag/modules"><b>Модули</b></a> ·
@@ -85,14 +85,14 @@
 | Windows 10/11, x86_64 | [ZIP](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-windows.zip) · [Автономный установщик](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-Setup-offline.exe) | 0.2.6.2 Beta |
 | Linux x86_64 | [tar.gz](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-linux.tar.gz) · [Автономный установщик](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-Setup-linux-offline) | 0.2.6.2 Beta |
 | Android 9+ | [ARM64](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-android-arm64-v8a.apk) · [x86_64](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-android-x86_64.apk) | 0.2.6.2 Beta; проверка на реальных ARM-устройствах продолжается |
-| macOS 15+ (Apple Silicon) | [ZIP](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.1-beta/BreezeCAD-macos.zip) | 0.2.6.1 Beta; пакет 0.2.6.2 ещё не опубликован |
+| macOS 15+ (Apple Silicon) | [ZIP](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-macos.zip) · [DMG](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/BreezeCAD-macos.dmg) · [SHA-256](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.2-beta/SHA256SUMS-macos.txt) | 0.2.6.2 Beta (экспериментальная сборка) |
 
 [Сборки разработки (next)](https://github.com/BreezeCAD/breezecad/releases/tag/next-build) доступны отдельно и не заменяют номерной бета-выпуск.
 
-**macOS, первый запуск:** приложение пока без платной подписи Apple, и
-macOS один раз его остановит. Правой кнопкой по `BreezeCAD.app` → **Открыть** →
-**Открыть**; на macOS 15 и новее: двойной щелчок, затем **Системные настройки →
-Конфиденциальность и безопасность → Всё равно открыть**.
+**Экспериментальная сборка для macOS.** Приложение подписано ad hoc, без
+нотарификации Apple. При стандартных настройках Gatekeeper отклоняет пакет.
+Первый отрисованный кадр на физическом Mac пока не подтверждён.
+[ZIP 0.2.6.1 Beta](https://github.com/BreezeCAD/breezecad/releases/download/v0.2.6.1-beta/BreezeCAD-macos.zip) доступен как запасной вариант.
 
 Отдельные диагностические сборки `BreezeCAD-beta-*`, если доступны, предназначены для
 бета-тестирования и сохраняют отчёты об ошибках только на вашем компьютере.

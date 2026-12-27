@@ -50,12 +50,14 @@ set(BZ_APP_SOURCES
     features/EdgeOperationEditor.cpp
     features/HoleEditor.cpp
     features/LoftEditor.cpp
+    features/ModelProjectionEditor.cpp
     features/SweepEditor.cpp
     features/ThreadEditor.cpp
     features/PointPick.cpp
     features/DxfEditor.cpp
     features/SheetMetalEditors.cpp
     features/ShellEditor.cpp
+    features/SurfaceEditors.cpp
     features/WorkAxisEditor.cpp
     features/WorkPointEditor.cpp
     features/WorkPlaneEditor.cpp
@@ -88,10 +90,12 @@ set(BZ_APP_SOURCES
     MouseNavigation.cpp
     ShortcutPresets.cpp
     sketch/SketchEditor.cpp
+    sketch/SketchEditorState.cpp
     sketch/SketchOverlay.cpp
     sketch/SketchRepair.cpp
     sketch/SketchText.cpp
     sketch/SketchPick.cpp
+    sketch/SketchLineContext.cpp
     sketch/SketchTools.cpp
     sketch/SketchProject.cpp
     sketch/SketchToolPanel.cpp

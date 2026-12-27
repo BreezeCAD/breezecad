@@ -18,6 +18,7 @@
 #include "document/ExtrudeFeature.h"
 #include "document/HoleFeature.h"
 #include "document/LoftFeature.h"
+#include "document/SurfaceFeature.h"
 #include "document/Origin.h"
 #include "document/PatternFeature.h"
 #include "document/RevolveFeature.h"
@@ -242,6 +243,10 @@ std::string FeatureMeta(const doc::Feature& f, const doc::Document& d) {
                    FormatValue(ex->distance2.value, Quantity::Length, d.units) + " " + UnitLabel(Quantity::Length, d.units);
         return FormatValue(ex->distance.value, Quantity::Length, d.units) + " " + UnitLabel(Quantity::Length, d.units);
     }
+    if (const auto* surface = dynamic_cast<const doc::SurfaceExtrudeFeature*>(&f))
+        return FormatValue(surface->distance.value, Quantity::Length, d.units) + " " + UnitLabel(Quantity::Length, d.units);
+    if (const auto* thicken = dynamic_cast<const doc::SurfaceThickenFeature*>(&f))
+        return FormatValue(thicken->thickness.value, Quantity::Length, d.units) + " " + UnitLabel(Quantity::Length, d.units);
     if (const auto* fillet = dynamic_cast<const doc::FilletFeature*>(&f))
         return "R" + FormatValue(fillet->radius.value, Quantity::Length, d.units);
     if (const auto* chamfer = dynamic_cast<const doc::ChamferFeature*>(&f)) {
@@ -485,15 +490,19 @@ void DrawTreePanel(AppContext& app, Session& session, float width) {
 
     // Which sketch each operation uses: those sketches nest under it.
     std::unordered_map<ObjectId, ObjectId> consumedBy;
-    for (const auto& f : d.Features())
-        if (const auto* op = dynamic_cast<const doc::SketchSolidFeature*>(f.get()))
-            if (!consumedBy.count(op->sketch)) consumedBy[op->sketch] = op->id;
+    for (const auto& f : d.Features()) {
+        ObjectId sketch;
+        if (const auto* op = dynamic_cast<const doc::SketchSolidFeature*>(f.get())) sketch = op->sketch;
+        if (const auto* surf = dynamic_cast<const doc::SurfaceExtrudeFeature*>(f.get())) sketch = surf->sketch;
+        if (const auto* fill = dynamic_cast<const doc::SurfaceFillFeature*>(f.get())) sketch = fill->sketch;
+        if (sketch && !consumedBy.count(sketch)) consumedBy[sketch] = f->id;
+    }
 
     // The first solid makes the part's body: "new body" is marked only after it.
     ObjectId firstSolid{};
     for (const auto& f : d.Features())
         if ((dynamic_cast<const doc::SketchSolidFeature*>(f.get()) && !dynamic_cast<const doc::SheetMetalFeature*>(f.get())) ||
-            dynamic_cast<const doc::LoftFeature*>(f.get())) {
+            dynamic_cast<const doc::LoftFeature*>(f.get()) || dynamic_cast<const doc::SurfaceThickenFeature*>(f.get()) || dynamic_cast<const doc::SurfaceSewFeature*>(f.get())) {
             firstSolid = f->id;
             break;
         }
@@ -1063,6 +1072,12 @@ const char* FeatureIcon(const doc::Feature& f) {
         return p->kind == doc::PatternKind::Circular ? "tree-pattern-circular" : "tree-pattern-rect";
     if (dynamic_cast<const doc::MirrorFeature*>(&f)) return "tree-mirror";
     if (dynamic_cast<const doc::LoftFeature*>(&f)) return "tree-loft";
+    if (dynamic_cast<const doc::SurfaceExtrudeFeature*>(&f)) return "surface-extrude";
+    if (dynamic_cast<const doc::SurfaceThickenFeature*>(&f)) return "surface-thicken";
+    if (dynamic_cast<const doc::SurfaceLoftFeature*>(&f)) return "surface-loft";
+    if (dynamic_cast<const doc::SurfaceFillFeature*>(&f)) return "surface-fill";
+    if (dynamic_cast<const doc::SurfaceSewFeature*>(&f)) return "surface-sew";
+    if (dynamic_cast<const doc::SurfaceTrimFeature*>(&f)) return "surface-trim";
     if (dynamic_cast<const doc::SweepFeature*>(&f)) return "tree-sweep";
     if (dynamic_cast<const doc::CoilFeature*>(&f)) return "tree-coil";
     if (dynamic_cast<const doc::ThreadFeature*>(&f)) return "tree-thread";

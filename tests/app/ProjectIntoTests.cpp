@@ -3,6 +3,7 @@
 // doubled — and the part's origin projected when a sketch is made.
 #include "../Fixtures.h"
 #include "app/Settings.h"
+#include "document/Recompute.h"
 #include "app/sketch/ProjectInto.h"
 
 #include <doctest.h>
@@ -128,4 +129,31 @@ TEST_CASE("настройки проецирования по умолчанию
     app::Settings s;
     CHECK(s.autoProjectEdges);
     CHECK_FALSE(s.projectOriginOnCreate);
+}
+
+
+TEST_CASE("BC-S3 independent model copy stays editable alongside linked geometry") {
+    doc::Document d;
+    auto& sk = AddSketch(d);
+    doc::Projection link;
+    link.edge.curve = doc::CurveKind::Line;
+    app::Projector linked(d, sk, 1e-6, true, false);
+    REQUIRE(linked.Curve(Line({0, 0}, {10, 0}), &link));
+    REQUIRE(sk.sketch.lines.size() == 1);
+    const auto linkedEnd = sk.sketch.lines.front().end;
+    app::Projector free(d, sk, 1e-6, false, false, true);
+    REQUIRE(free.Curve(Line({10, 0}, {10, 5}), nullptr));
+    REQUIRE(free.Curve(Line({10, 5}, {20, 5}), nullptr));
+    REQUIRE(sk.sketch.lines.size() == 3);
+    const auto editableStart = sk.sketch.lines[1].start;
+    CHECK(editableStart != linkedEnd);
+    CHECK(sk.sketch.lines[1].end == sk.sketch.lines[2].start);
+    CHECK(sk.sketch.FindPoint(linkedEnd)->projected);
+    CHECK_FALSE(sk.sketch.FindPoint(editableStart)->projected);
+    CHECK(sk.sketch.constraints.empty());
+    CHECK(sk.projections.size() == 1);
+    sk.sketch.FindPoint(editableStart)->pos = {11, 0};
+    doc::SolveSketch(sk);
+    CHECK(sk.sketch.PositionOf(editableStart).x == Approx(11));
+    CHECK(sk.sketch.PositionOf(linkedEnd).x == Approx(10));
 }

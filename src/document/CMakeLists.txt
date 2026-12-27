@@ -8,6 +8,7 @@ add_library(bz_document STATIC
     SectionFeature.cpp
     SheetMetalFeature.cpp
     ShellFeature.cpp
+    SurfaceFeature.cpp
     EdgeFeature.cpp
     ExtrudeFeature.cpp
     FeatureRegistry.cpp

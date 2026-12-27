@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/Customization.h"
 #include "app/MouseNavigation.h"
 #include "app/TouchNavigation.h"
 #include "app/mobile/Gestures.h"
@@ -112,6 +113,11 @@ struct Settings {
     /// The left panel's width (tree, properties, variables), design pixels:
     /// dragged at its edge; 0 — the theme's (ThemeMetrics::panelWidth).
     double      panelWidth     = 0.0;
+    PanelDock   panelDock      = PanelDock::Left;  ///< location of the desktop model/tool panel
+    double      panelHeight    = 0.0;              ///< top/bottom content height, design pixels; 0 — usual
+    GeometryPalette lightPalette, darkPalette;
+    GeometryPalette& Palette(bool dark) { return dark ? darkPalette : lightPalette; }
+    const GeometryPalette& Palette(bool dark) const { return dark ? darkPalette : lightPalette; }
     int         graphics       = 0;       ///< 0 high, 1 balanced, 2 for weak computers (smoothing, round faces)
     /// "Живой вид": shadow on a floor, per-pixel light, outline. Off by default
     /// on phones; on any device it gives way when graphics is 2 (LiveView()).

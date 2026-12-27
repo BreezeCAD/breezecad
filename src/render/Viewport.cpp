@@ -1,11 +1,13 @@
 #include "render/Viewport.h"
 #include "render/ViewportBodies.h"
+#include "render/BodyPalette.h"
 
 #include "core/FaultGuard.h"
 #include "core/Log.h"
 #include "core/Profile.h"
 #include "kernel/occt/Import.h"
 #include "kernel/occt/EdgeMatch.h"
+#include "kernel/occt/ProjectionBoundary.h"
 #include "kernel/occt/FaceMatch.h"
 #include "kernel/occt/Measure.h"
 #include "kernel/occt/ModelImpl.h"
@@ -990,10 +992,10 @@ struct Viewport::Impl {
 
     void ApplyStyle(const Handle(AIS_Shape)& ais, bool hoveredBody, const doc::Appearance* appearance = nullptr) const {
         Handle(Prs3d_Drawer) drawer = ais->Attributes();
-        const Color body = hoveredBody ? colors.hover : appearance ? appearance->face.WithAlpha(1.0f) : colors.body;
+        const BodyPresentation palette = ResolveBodyPalette(ais->Shape(), colors, hoveredBody, appearance, style == DisplayStyle::Transparent);
+        const Color body = palette.face, edgeColour = palette.edges;
         ais->SetColor(ToQuantity(body));
         ais->SetMaterial(MaterialOf(body, appearance ? appearance->finish : doc::Finish::Matte));
-        const Color edgeColour = appearance ? appearance->edges : colors.edges;
 
         // «Чёткие грани»: in the live view the plain shaded style draws its
         // edges too (otherwise only the outline shows there).
@@ -1027,7 +1029,7 @@ struct Viewport::Impl {
         drawer->SetVIsoAspect(new Prs3d_IsoAspect(ink, Aspect_TOL_SOLID, 1.0, 0));
         // "Скрытые линии": only the visible edges, in the edge colour.
         drawer->SetSeenLineAspect(new Prs3d_LineAspect(ink, Aspect_TOL_SOLID, 1.2));
-        ais->SetTransparency(style == DisplayStyle::Transparent ? 0.55 : appearance ? 1.0 - appearance->face.a : 0.0);
+        ais->SetTransparency(palette.transparency);
 
         const bool wire = style == DisplayStyle::Wireframe || style == DisplayStyle::HiddenLines;
         context->SetDisplayMode(ais, wire ? AIS_WireFrame : AIS_Shaded, false);
@@ -1548,6 +1550,11 @@ void Viewport::SetColors(const ViewportColors& colors) {
     for (auto type : {Prs3d_TypeOfHighlight_LocalSelected, Prs3d_TypeOfHighlight_Selected})
         m.context->HighlightStyle(type)->SetColor(ToQuantity(colors.selection));
     m.ApplyStyleAll();
+    for (const auto& d : m.decorations) {
+        d->SetColor(ToQuantity(colors.edges));
+        m.context->Redisplay(d, false);
+    }
+    if (!m.section.IsNull()) m.ClearCaps();
     m.floorFor.reset();   // the floor takes the background's colour
     m.UpdateFloor();
 }
@@ -2793,6 +2800,27 @@ std::vector<doc::EdgeReference> Viewport::PickFaceEdges(Vec2 pixel) {
             out.push_back(kernel::occt::DescribeEdge(TopoDS::Edge(edges(i)), m.original.bodies[b]));
     }
     return out;
+}
+
+std::optional<Viewport::FaceOutlinePick> Viewport::PickFaceOutline(Vec2 pixel, bool includeHoles) {
+    Impl& m = *myImpl;
+    if (!m.original.active) return std::nullopt;
+    const auto px = static_cast<int>(std::lround(pixel.x * m.pixelScale));
+    const auto py = static_cast<int>(std::lround(pixel.y * m.pixelScale));
+    const auto& selector = m.context->MainSelector();
+    selector->Pick(px, py, m.view);
+    if (selector->NbPicked() < 1) return std::nullopt;
+    const auto owner = Handle(StdSelect_BRepOwner)::DownCast(selector->Picked(1));
+    if (owner.IsNull() || owner->Shape().ShapeType() != TopAbs_FACE) return std::nullopt;
+    for (std::size_t b = 0; b < m.original.targets.size(); ++b) {
+        if (owner->Selectable() != m.original.targets[b]) continue;
+        const auto face = TopoDS::Face(owner->Shape());
+        auto outline = kernel::occt::ProjectionBoundary(face, m.original.bodies[b], includeHoles);
+        if (!outline) return FaceOutlinePick{{}, {}, outline.GetError().message};
+        const BRepAdaptor_Surface surface(face);
+        return FaceOutlinePick{std::move(*outline), ToVec(surface.Plane().Axis().Direction().XYZ()), {}};
+    }
+    return std::nullopt;
 }
 
 std::optional<Viewport::CylinderPick> Viewport::PickCylinder(Vec2 pixel) {

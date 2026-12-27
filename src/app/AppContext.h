@@ -79,7 +79,7 @@ struct ShellState {
     } betaReport;
     bool               showSettings = false;
     bool               backgroundMenu = false;   ///< open the "Фон" menu at the cursor
-    int                settingsTab = 0;          ///< 0 general, 1 controls, 2 graphics, 3 modules
+    int                settingsTab = 0;          ///< 0 general, 1 controls, 2 graphics, 3 modules, 4 customization
     int                settingsSub = 0;          ///< group inside: controls — keyboard, mouse, touchpad; graphics — look, quality, performance
     std::string        moduleToRemove;           ///< "Модули": the module whose removal waits for "Да, удалить"
     std::string        captureShortcut;          ///< action whose new shortcut is being pressed

@@ -41,6 +41,44 @@ Settings Damaged(const std::filesystem::path& file, std::string_view why) {
     return s;
 }
 
+constexpr const char* kDockNames[] = {"left", "right", "top", "bottom"};
+
+/// Read unknown or malformed new preferences locally; they must not reset
+/// unrelated settings that predate customization.
+void ReadPalette(const nlohmann::json& j, GeometryPalette& p) {
+    if (!j.is_object()) return;
+    const auto read = [&](const char* key, std::optional<std::uint32_t>& colour) {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_number_integer()) return;
+        const double value = it->get<double>();
+        if (value >= 0.0 && value <= 0xFFFFFF) colour = static_cast<std::uint32_t>(value);
+    };
+    read("body", p.body);
+    read("bodyEdges", p.bodyEdges);
+    read("surface", p.surface);
+    read("surfaceEdges", p.surfaceEdges);
+    read("sketchFill", p.sketchFill);
+    read("sketchFree", p.sketchFree);
+    read("sketchDefined", p.sketchDefined);
+    read("sketchConstruction", p.sketchConstruction);
+    read("sketchProjected", p.sketchProjected);
+}
+
+nlohmann::json PaletteJson(const GeometryPalette& p) {
+    nlohmann::json j = nlohmann::json::object();
+    const auto write = [&](const char* key, const std::optional<std::uint32_t>& value) { if (value) j[key] = *value; };
+    write("body", p.body);
+    write("bodyEdges", p.bodyEdges);
+    write("surface", p.surface);
+    write("surfaceEdges", p.surfaceEdges);
+    write("sketchFill", p.sketchFill);
+    write("sketchFree", p.sketchFree);
+    write("sketchDefined", p.sketchDefined);
+    write("sketchConstruction", p.sketchConstruction);
+    write("sketchProjected", p.sketchProjected);
+    return j;
+}
+
 Settings FromJson(const nlohmann::json& j) {
     Settings s;
     const std::string theme = j.value("theme", "system");
@@ -79,6 +117,16 @@ Settings FromJson(const nlohmann::json& j) {
     s.orthoMode       = j.value("orthoMode", s.orthoMode);
     s.polarStep       = std::clamp(j.value("polarStep", s.polarStep), 0.0, 90.0);
     s.panelWidth      = std::clamp(j.value("panelWidth", s.panelWidth), 0.0, 1200.0);
+    if (const auto dock = j.find("panelDock"); dock != j.end() && dock->is_string()) {
+        for (int i = 0; i < 4; ++i)
+            if (*dock == kDockNames[i]) s.panelDock = static_cast<PanelDock>(i);
+    }
+    if (const auto h = j.find("panelHeight"); h != j.end() && h->is_number())
+        s.panelHeight = std::clamp(h->get<double>(), 0.0, 1200.0);
+    if (const auto p = j.find("geometryPalette"); p != j.end() && p->is_object()) {
+        if (const auto light = p->find("light"); light != p->end()) ReadPalette(*light, s.lightPalette);
+        if (const auto dark = p->find("dark"); dark != p->end()) ReadPalette(*dark, s.darkPalette);
+    }
     s.graphics        = std::clamp(j.value("graphics", s.graphics), 0, 2);
     s.liveView        = j.value("liveView", s.liveView);
     s.previewResult   = j.value("previewResult", s.previewResult);
@@ -250,6 +298,9 @@ nlohmann::json Settings::ToJson() const {
         {"orthoMode", orthoMode},
         {"polarStep", polarStep},
         {"panelWidth", panelWidth},
+        {"panelDock", kDockNames[static_cast<int>(panelDock)]},
+        {"panelHeight", panelHeight},
+        {"geometryPalette", {{"light", PaletteJson(lightPalette)}, {"dark", PaletteJson(darkPalette)}}},
         {"graphics", graphics},
         {"liveView", liveView},
         {"previewResult", previewResult},

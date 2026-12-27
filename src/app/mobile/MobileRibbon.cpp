@@ -357,6 +357,7 @@ const std::vector<PhoneGroup>& PhoneGroups(AppContext& app, Session& session) {
     static const std::vector<PhoneGroup> modelInPlace{
         {N_("Сборка и эскиз"), {"assembly.return", "sketch.start", "feature.workPlane", "feature.workAxis", "feature.workPoint"}},
         {N_("Создать"), {"feature.extrude", "feature.revolve", "feature.sweep", "feature.loft", "feature.coil"}},
+        {N_("Поверхности"), {"feature.surfaceExtrude", "feature.surfaceLoft", "feature.surfaceFill", "feature.surfaceThicken", "feature.surfaceSew", "feature.surfaceTrim"}},
         {N_("Изменить"), {"feature.hole", "feature.fillet", "feature.chamfer", "feature.thread", "feature.shell", "feature.section"}, true},
         {N_("Массив"), {"feature.patternRect", "feature.patternCircular", "feature.mirror"}},
         {N_("Диагностика"), {"tools.measure", "view.section", "tools.massProperties", "tools.interference"}},
@@ -364,6 +365,7 @@ const std::vector<PhoneGroup>& PhoneGroups(AppContext& app, Session& session) {
     static const std::vector<PhoneGroup> model{
         {N_("Эскиз и раб. элементы"), {"sketch.start", "feature.workPlane", "feature.workAxis", "feature.workPoint"}},
         {N_("Создать"), {"feature.extrude", "feature.revolve", "feature.sweep", "feature.loft", "feature.coil"}},
+        {N_("Поверхности"), {"feature.surfaceExtrude", "feature.surfaceLoft", "feature.surfaceFill", "feature.surfaceThicken", "feature.surfaceSew", "feature.surfaceTrim"}},
         {N_("Изменить"), {"feature.hole", "feature.fillet", "feature.chamfer", "feature.thread", "feature.shell", "feature.section"}, true},
         {N_("Массив"), {"feature.patternRect", "feature.patternCircular", "feature.mirror"}},
         {N_("Диагностика"), {"tools.measure", "view.section", "tools.massProperties", "tools.interference"}},

@@ -26,10 +26,16 @@ bool IsEdgeInPlane(const doc::EdgeReference& edge, const Frame& plane);
 /// заново, молчаливый перескок запрещён.
 /// A supplied context plane restricts matching to coplanar edges.
 /// With preferExact, a unique identical signature wins over nearby matches.
+/// With exactOnly, a fresh pick must match exactly one current signature; no fallback is allowed.
 std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::EdgeReference>& refs,
                                                      const TopoDS_Shape& body,
                                                      std::vector<bool>* ambiguous = nullptr,
                                                      const Frame* contextPlane = nullptr, bool preferExact = false);
+
+/// Strict mode for fresh viewport picks: require a unique exact signature.
+std::vector<std::optional<TopoDS_Edge>> ResolveEdges(const std::vector<doc::EdgeReference>& refs,
+                                                     const TopoDS_Shape& body, std::vector<bool>* ambiguous,
+                                                     const Frame* contextPlane, bool preferExact, bool exactOnly);
 
 /// A straight edge as it is on `body` now: a point in its middle and its
 /// unit direction. nullopt when it is gone or not straight.

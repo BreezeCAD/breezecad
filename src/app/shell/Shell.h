@@ -15,7 +15,7 @@ void  MainMenuPopup(AppContext& app);
 void  DrawModeBar(AppContext& app, ImVec2 pos, float width);
 /// Returns the ribbon height.
 float DrawRibbon(AppContext& app, Session& session, ImVec2 pos, float width);
-void  DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size);
+void  DrawLeftArea(AppContext& app, Session& session, ImVec2 pos, ImVec2 size, PanelDock dock = PanelDock::Left);
 
 /// Where the commands of a ribbon tab go: the desktop's ribbon lays them
 /// out in groups (Ribbon.cpp), the phone's block 2 lists them

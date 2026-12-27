@@ -543,7 +543,8 @@ void AssemblyModel::Update(assembly::Assembly& a, const std::filesystem::path& a
     }
     shown.bodiesSet = true;
     shown.infos.clear();
-    for (const Body& b : shown.bodies) shown.infos.push_back({b.id, b.name});
+    for (const Body& b : shown.bodies)
+        shown.infos.push_back({b.id, b.name, b.HasSurface() && !TopExp_Explorer(b.shape, TopAbs_SOLID).More()});
     ++shown.revision;
 }
 
@@ -842,8 +843,8 @@ std::optional<Model> AssemblyModel::PlacedModelOf(ObjectId component, const Plac
     Model out;
     Model::Impl& impl = out.EditImpl();
     for (const Body& b : part->GetImpl().bodies) {
-        impl.bodies.push_back({b.id, b.name, b.shape.Moved(where)});
-        impl.infos.push_back({b.id, b.name});
+        impl.bodies.push_back({b.id, b.name, b.shape.Moved(where), b.mesh, b.surface});
+        impl.infos.push_back({b.id, b.name, b.surface});
     }
     impl.bodiesSet = true;
     ++impl.revision;
@@ -861,7 +862,8 @@ Model AssemblyModel::ContextOf(const assembly::Assembly& a, ObjectId edited) con
         if (!part || part->shape.IsNull()) continue;
         const TopLoc_Location where(ToTrsf(toEdited * c.placement));
         impl.bodies.push_back({c.id, c.name, part->shape.Moved(where)});
-        impl.infos.push_back({c.id, c.name});
+        const auto& b = impl.bodies.back();
+        impl.infos.push_back({c.id, c.name, b.HasSurface() && !TopExp_Explorer(b.shape, TopAbs_SOLID).More()});
     }
     impl.bodiesSet = true;
     ++impl.revision;

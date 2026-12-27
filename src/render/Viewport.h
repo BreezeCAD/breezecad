@@ -50,6 +50,7 @@ struct ViewportColors {
     Color previewCut       = Color::Hex(0xE5484D);   ///< operation ghost: removed material
     bool  radialBackground = false;   ///< backgroundTop in the middle, backgroundBottom at the edges
     Color floorShadow      = Color::Hex(0x1F2937).WithAlpha(0.4f);   ///< «Живой вид»: the shadow under the bodies, at its darkest
+    std::optional<Color> surface, surfaceEdges;   ///< independent defaults for an open face/shell; no override means body colours
 };
 
 /// A translucent square drawn in the scene, hidden where the body is in
@@ -330,6 +331,15 @@ public:
     /// Every edge of the face under the cursor (PickTarget::EdgesAndFaces,
     /// when no edge is nearer), described for storing.
     std::vector<doc::EdgeReference> PickFaceEdges(Vec2 pixel);
+    /// The actual outer wire of the nearest planar face, optionally its inner
+    /// wires too. The quick model projection must not confuse a silhouette,
+    /// seams or a collapsed face with a valid contour.
+    struct FaceOutlinePick {
+        std::vector<doc::EdgeReference> edges;
+        Vec3 normal;
+        std::string problem;
+    };
+    std::optional<FaceOutlinePick> PickFaceOutline(Vec2 pixel, bool includeHoles);
     /// A cylindrical face under the cursor (PickTarget::Faces or EdgesAndFaces): its axis,
     /// radius and the direction from the axis to the picked point.
     struct CylinderPick {

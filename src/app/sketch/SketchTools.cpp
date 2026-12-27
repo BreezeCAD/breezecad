@@ -173,7 +173,7 @@ std::optional<sketch::Constraint> ConstraintFromPicks(SketchTool tool, const ske
         case SketchTool::Horizontal:
         case SketchTool::Vertical: {
             const ConstraintType t = tool == SketchTool::Horizontal ? ConstraintType::Horizontal : ConstraintType::Vertical;
-            if (k0 == EntityKind::Line) return Make(t, a);
+            if (k0 == EntityKind::Line) return SketchLineContext{a, {}}.Alignment(sk, t);
             if (k0 == EntityKind::Point && picks.size() == 1) { needMore = true; return std::nullopt; }
             if (k0 == EntityKind::Point && k1 == EntityKind::Point) return Make(t, a, b);
             return std::nullopt;
@@ -195,11 +195,11 @@ std::optional<sketch::Constraint> ConstraintFromPicks(SketchTool tool, const ske
         case SketchTool::Perpendicular:
             if (picks.size() < 2) { needMore = k0 == EntityKind::Line; return std::nullopt; }
             if (k0 == EntityKind::Line && k1 == EntityKind::Line)
-                return Make(tool == SketchTool::Parallel ? ConstraintType::Parallel : ConstraintType::Perpendicular, a, b);
+                return SketchLineContext{a, b}.Alignment(sk, tool == SketchTool::Parallel ? ConstraintType::Parallel : ConstraintType::Perpendicular);
             return std::nullopt;
         case SketchTool::Collinear:
             if (picks.size() < 2) { needMore = k0 == EntityKind::Line; return std::nullopt; }
-            if (k0 == EntityKind::Line && k1 == EntityKind::Line && a != b) return Make(ConstraintType::Collinear, a, b);
+            if (k0 == EntityKind::Line && k1 == EntityKind::Line) return SketchLineContext{a, b}.Alignment(sk, ConstraintType::Collinear);
             return std::nullopt;
         case SketchTool::Equal:
             if (picks.size() < 2) { needMore = IsCurve(k0); return std::nullopt; }
@@ -1561,6 +1561,31 @@ bool SketchEditor::AddConstraint(AppContext& app, Session& session, sketch::Cons
             myPlacedMark = session.history.GetMark();
         }
     return true;
+}
+
+bool SketchEditor::CanContextAlign(Session& session, sketch::ConstraintType type) const {
+    const doc::SketchFeature* f = Active(session);
+    return session.mode == EditMode::Sketch && myTool == SketchTool::Select && f &&
+           myLineContext.Alignment(f->sketch, type).has_value();
+}
+
+void SketchEditor::ApplyContextAlignment(AppContext& app, Session& session, sketch::ConstraintType type) {
+    doc::SketchFeature* f = Active(session);
+    if (!CanContextAlign(session, type) || !f) return;
+    auto c = myLineContext.Alignment(f->sketch, type);
+    // Use exactly the same transaction, redundancy and solver checks as the
+    // ribbon commands: no edited geometry or history step upon a conflict.
+    SketchTool tool = SketchTool::Horizontal;
+    switch (type) {
+        case sketch::ConstraintType::Horizontal: break;
+        case sketch::ConstraintType::Vertical: tool = SketchTool::Vertical; break;
+        case sketch::ConstraintType::Parallel: tool = SketchTool::Parallel; break;
+        case sketch::ConstraintType::Perpendicular: tool = SketchTool::Perpendicular; break;
+        case sketch::ConstraintType::Collinear: tool = SketchTool::Collinear; break;
+        default: return;
+    }
+    myLineContext = {};
+    if (c && AddConstraint(app, session, *c, Tr(InfoOf(tool).label))) mySelection.clear();
 }
 
 void SketchEditor::TryApplyToSelection(AppContext& app, Session& session) {

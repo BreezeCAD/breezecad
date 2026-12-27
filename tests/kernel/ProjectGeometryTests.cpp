@@ -11,6 +11,12 @@
 #include "kernel/occt/ModelImpl.h"
 #include "kernel/occt/Project.h"
 #include "app/sketch/ProjectInto.h"
+#include "app/features/ModelProjection.h"
+#include "document/BzcFile.h"
+#include "document/Commands.h"
+#include "kernel/occt/ProjectionBoundary.h"
+#include <BRepAdaptor_Surface.hxx>
+#include <filesystem>
 #include "document/EdgeFeature.h"
 
 #include <BRepAdaptor_Curve.hxx>
@@ -759,6 +765,240 @@ TEST_CASE("винтовое ребро больше двух оборотов н
     const auto ok = kernel::occt::ProjectEdge(half, top);
     REQUIRE(ok);
     for (const Vec2& p : ok->points) CHECK(p.Length() == Approx(5).epsilon(1e-4));   // the 3D curve is an approximation
+}
+
+
+namespace {
+
+app::ModelProjectionTarget QuickXY(ObjectId sketch = {}) {
+    return {sketch, {doc::origin::kPlaneXY, *doc::origin::PlaneFrame(doc::origin::kPlaneXY), false, {}}};
+}
+
+std::optional<TopoDS_Face> TopFace(const kernel::Model& model, double z) {
+    const TopoDS_Shape& body = model.GetImpl().bodies.back().shape;
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(body, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const auto face = TopoDS::Face(faces(i));
+        const BRepAdaptor_Surface surf(face);
+        if (surf.GetType() == GeomAbs_Plane && std::abs(surf.Plane().Location().Z() - z) < 1e-8 &&
+            std::abs(surf.Plane().Axis().Direction().Z()) > 0.999)
+            return face;
+    }
+    return {};
+}
+
+void AcceptQuick(doc::Document& d, doc::History& h, std::unique_ptr<doc::SketchFeature> draft, bool existing = false) {
+    draft->ReserveIds(d.Ids());
+    if (existing) h.Execute(d, doc::ReplaceFeature(std::move(draft), "projection"));
+    else h.Execute(d, doc::AddFeature(std::move(draft), d.EndMarker()));
+}
+
+double SpanX(const doc::SketchFeature& sk) {
+    double lo = 1e99, hi = -1e99;
+    for (const auto& p : sk.sketch.points)
+        if (!p.isOrigin) {
+            lo = std::min(lo, p.pos.x);
+            hi = std::max(hi, p.pos.x);
+        }
+    return hi - lo;
+}
+
+} // namespace
+
+TEST_CASE("BC-S3 model projection: linked and independent line copies and undo") {
+    Box b;
+    const auto source = EdgeAt(b.model, {20, 20, 10});
+    const auto originalJson = doc::DocumentToJson(b.d);
+    const auto revision = b.d.Revision();
+    const auto ids = b.d.Ids().Last();
+    auto linked = app::BuildModelProjection(b.d, b.model, QuickXY(), {source}, true);
+    REQUIRE(linked);
+    CHECK(b.d.Revision() == revision);
+    CHECK(b.d.Ids().Last() == ids);
+    CHECK(doc::DocumentToJson(b.d) == originalJson);
+    REQUIRE((*linked)->projections.size() == 1);
+    CHECK(SpanX(**linked) == Approx(40));
+    const ObjectId linkId = (*linked)->id;
+    doc::History history;
+    AcceptQuick(b.d, history, std::move(*linked));
+    b.model.Rebuild(b.d);
+    auto independent = app::BuildModelProjection(b.d, b.model, QuickXY(), {source}, false);
+    REQUIRE(independent);
+    const ObjectId copyId = (*independent)->id;
+    CHECK((*independent)->projections.empty());
+    CHECK((*independent)->sketch.constraints.empty());
+    for (const auto& p : (*independent)->sketch.points) CHECK_FALSE(p.projected);
+    AcceptQuick(b.d, history, std::move(*independent));
+    b.model.Rebuild(b.d);
+    history.Undo(b.d);
+    CHECK_FALSE(b.d.Find(copyId));
+    CHECK(b.d.Find(linkId));
+    history.Redo(b.d);
+    REQUIRE(b.d.Find(copyId));
+    b.Widen(55);
+    const auto* dep = b.d.FindAs<doc::SketchFeature>(linkId);
+    const auto* ind = b.d.FindAs<doc::SketchFeature>(copyId);
+    REQUIRE(dep);
+    REQUIRE(ind);
+    CHECK_FALSE(dep->HasBrokenProjections());
+    CHECK(SpanX(*dep) == Approx(55));
+    CHECK(SpanX(*ind) == Approx(40));
+    CHECK(ind->sketch.lines.size() == 1);
+    REQUIRE(ind->sketch.lines.size() == 1);
+    CHECK_FALSE(ind->sketch.lines.front().projected);
+    // The existing projection topology policy follows the profile when the
+    // body edge is gone. That valid profile fallback must remain compatible.
+    REQUIRE(dep->projections.front().source.IsSet());
+    const auto sourceProfile = dep->projections.front().source;
+    REQUIRE(sourceProfile.sketch == b.base->id);
+    b.d.Features()[1]->suppressed = true;
+    Rebuild(b.d, b.model);
+    dep = b.d.FindAs<doc::SketchFeature>(linkId);
+    REQUIRE(dep);
+    CHECK_FALSE(dep->HasBrokenProjections());
+    CHECK(SpanX(*dep) == Approx(55));
+    CHECK(dep->projections.front().source.sketch == sourceProfile.sketch);
+    CHECK(dep->projections.front().source.curve == sourceProfile.curve);
+    for (auto& point : b.base->sketch.points)
+        if (std::abs(point.pos.x - 55) < 1e-9) point.pos.x = 60;
+    Rebuild(b.d, b.model);
+    dep = b.d.FindAs<doc::SketchFeature>(linkId);
+    REQUIRE(dep);
+    CHECK_FALSE(dep->HasBrokenProjections());
+    CHECK(SpanX(*dep) == Approx(60));
+    CHECK(dep->projections.front().source.curve == sourceProfile.curve);
+    // Removal of the actual profile curve as well is a genuinely lost source.
+    const auto lost = sourceProfile.curve;
+    std::erase_if(b.base->sketch.lines, [&](const auto& line) { return line.id == lost; });
+    Rebuild(b.d, b.model);
+    dep = b.d.FindAs<doc::SketchFeature>(linkId);
+    REQUIRE(dep);
+    CHECK(dep->HasBrokenProjections());
+    CHECK(dep->status.state == FeatureState::Warning);
+    CHECK(SpanX(*dep) == Approx(60));
+    CHECK(SpanX(*b.d.FindAs<doc::SketchFeature>(copyId)) == Approx(40));
+}
+
+TEST_CASE("BC-S3 model projection: face outer contour and optional hole, complete BZC roundtrip") {
+    doc::Document d;
+    auto& base = AddSketch(d);
+    AddRect(d, base, {0, 0}, {40, 20});
+    AddCircle(d, base, {20, 10}, 3);
+    AddExtrude(d, base.id, "10");
+    kernel::Model model;
+    model.Rebuild(d);
+    const auto face = TopFace(model, 10);
+    REQUIRE(face);
+    const auto& body = model.GetImpl().bodies.back().shape;
+    auto outer = kernel::occt::ProjectionBoundary(*face, body, false);
+    auto all = kernel::occt::ProjectionBoundary(*face, body, true);
+    REQUIRE(outer);
+    REQUIRE(all);
+    // A real selected top face is a valid destination; an obsolete elevation
+    // must not silently project onto the old frame.
+    const app::ModelProjectionTarget faceTarget{{}, {d.Features()[1]->id,
+        Frame{{0, 0, 10}, {1, 0, 0}, {0, 0, 1}}, true, {{0, 0, 1}, {5, 5, 10}}}};
+    auto ontoFace = app::BuildModelProjection(d, model, faceTarget, *outer, false);
+    REQUIRE(ontoFace);
+    auto staleFace = faceTarget;
+    staleFace.placement.frame.origin.z += 5;
+    CHECK_FALSE(app::BuildModelProjection(d, model, staleFace, *outer, false));
+    CHECK(outer->size() == 4);
+    CHECK(all->size() == 5);
+    auto first = app::BuildModelProjection(d, model, QuickXY(), *outer, false);
+    REQUIRE(first);
+    CHECK((*first)->sketch.lines.size() == 4);
+    CHECK((*first)->sketch.circles.empty());
+    // Four independent edges share corners; there is one origin plus four points.
+    CHECK((*first)->sketch.points.size() == 5);
+    CHECK((*first)->sketch.constraints.empty());
+    auto second = app::BuildModelProjection(d, model, QuickXY(), *all, true);
+    REQUIRE(second);
+    REQUIRE((*second)->sketch.lines.size() == 4);
+    REQUIRE((*second)->sketch.circles.size() == 1);
+    CHECK((*second)->sketch.circles.front().radius == Approx(3));
+    REQUIRE((*second)->projections.size() == 5);
+    const auto id = (*second)->id;
+    doc::History h;
+    AcceptQuick(d, h, std::move(*second));
+    model.Rebuild(d);
+    const auto* sk = d.FindAs<doc::SketchFeature>(id);
+    REQUIRE(sk);
+    CHECK_FALSE(sk->HasBrokenProjections());
+    const auto* regions = model.Regions(id);
+    REQUIRE(regions);
+    // A projected outer loop and inner hole are real profile geometry.
+    CHECK(std::ranges::any_of(*regions, [](const kernel::SketchRegion& region) { return region.loops.size() == 2; }));
+    const auto file = std::filesystem::temp_directory_path() / "bzc-qproj-roundtrip-test.bzc";
+    REQUIRE(doc::SaveBzc(d, file, "tests"));
+    auto loaded = doc::LoadBzc(file);
+    std::filesystem::remove(file);
+    REQUIRE(loaded);
+    kernel::Model again;
+    again.Rebuild(*loaded);
+    const auto* after = loaded->FindAs<doc::SketchFeature>(id);
+    REQUIRE(after);
+    CHECK_FALSE(after->HasBrokenProjections());
+    CHECK(after->projections.size() == 5);
+    REQUIRE(after->sketch.circles.size() == 1);
+    CHECK(after->sketch.circles.front().radius == Approx(3));
+}
+
+TEST_CASE("BC-S3 model projection: existing sketch target is copied and invalid picks leave source unchanged") {
+    Box b;
+    auto& sk = AddSketch(b.d, doc::origin::kPlaneXY);
+    const auto target = sk.id;
+    b.model.Rebuild(b.d);
+    const auto source = EdgeAt(b.model, {20, 20, 10});
+    const auto vertical = EdgeAt(b.model, {40, 20, 5});
+    const auto before = doc::DocumentToJson(b.d);
+    const auto ids = b.d.Ids().Last();
+    CHECK_FALSE(app::BuildModelProjection(b.d, b.model, QuickXY(target), {source, vertical}, true));
+    CHECK_FALSE(app::BuildModelProjection(b.d, b.model, QuickXY(b.base->id), {source}, true));
+    CHECK_FALSE(app::BuildModelProjection(b.d, b.model, QuickXY(), {}, false));
+    CHECK(doc::DocumentToJson(b.d) == before);
+    CHECK(b.d.Ids().Last() == ids);
+    auto draft = app::BuildModelProjection(b.d, b.model, QuickXY(target), {source}, true);
+    REQUIRE(draft);
+    CHECK((*draft)->id == target);
+    CHECK(sk.sketch.lines.empty());
+    doc::History history;
+    AcceptQuick(b.d, history, std::move(*draft), true);
+    auto* accepted = b.d.FindAs<doc::SketchFeature>(target);
+    REQUIRE(accepted);
+    REQUIRE(accepted->sketch.lines.size() == 1);
+    CHECK_FALSE(app::BuildModelProjection(b.d, b.model, QuickXY(target), {source}, true));
+    history.Undo(b.d);
+    CHECK(b.d.FindAs<doc::SketchFeature>(target)->sketch.lines.empty());
+    history.Redo(b.d);
+    CHECK(b.d.FindAs<doc::SketchFeature>(target)->sketch.lines.size() == 1);
+}
+
+
+TEST_CASE("BC-S3 model projection: circular arc and strict fresh pick") {
+    doc::Document d;
+    auto& base = AddSketch(d);
+    const auto centre = base.sketch.AddPoint(d.Ids(), {0, 0});
+    const auto a = base.sketch.AddPoint(d.Ids(), {10, 0});
+    const auto b = base.sketch.AddPoint(d.Ids(), {-10, 0});
+    base.sketch.AddArc(d.Ids(), centre, a, b);
+    base.sketch.AddLine(d.Ids(), b, a);
+    AddExtrude(d, base.id, "10");
+    kernel::Model model;
+    model.Rebuild(d);
+    const auto source = EdgeAt(model, {0, 10, 10});
+    auto draft = app::BuildModelProjection(d, model, QuickXY(), {source}, false);
+    REQUIRE(draft);
+    REQUIRE((*draft)->sketch.arcs.size() == 1);
+    const auto& arc = (*draft)->sketch.arcs.front();
+    CHECK_FALSE(arc.projected);
+    CHECK(((*draft)->sketch.PositionOf(arc.start) - (*draft)->sketch.PositionOf(arc.center)).Length() == Approx(10));
+    CHECK((*draft)->sketch.constraints.empty());
+    for (const auto& p : (*draft)->sketch.points) CHECK_FALSE(p.projected);
+    auto stale = source;
+    stale.middle.x += 1e-3;    // close enough for a fuzzy match, but not a fresh pick
+    CHECK_FALSE(app::BuildModelProjection(d, model, QuickXY(), {stale}, true));
 }
 
 TEST_SUITE_END();

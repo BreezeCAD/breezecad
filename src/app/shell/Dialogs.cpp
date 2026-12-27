@@ -1593,6 +1593,83 @@ void DrawAppearanceSettings(AppContext& app, float width) {
     ImGui::Dummy({0, ui.S(6)});
     ui::FieldLabel(ui, Tr("Фон вида"));
     if (ui::LinkButton(ui, "##open-backgrounds", Tr("Выбрать на вкладке «Вид» → «Фон»…"))) app.shell.backgroundMenu = true;
+#if defined(BZ_MOBILE)
+    if (app.shell.mobile.phone) {
+        ImGui::Dummy({0, ui.S(8)});
+        if (ui::LinkButton(ui, "##open-customization", Tr("Кастомизация"))) {
+            app.shell.settingsTab = 4;
+            app.shell.settingsSub = 1;   // colours, not the desktop panel
+        }
+    }
+#endif
+}
+
+/// Customization is only presentation. It never writes a BZC or changes a
+/// chosen material. The two colour pages edit light/dark palettes separately.
+void DrawCustomizationSettings(AppContext& app, float width) {
+    ui::Ui& ui = app.ui;
+    static constexpr std::array<const char*, 3> groups{N_("Компоновка"), N_("Цветовая гамма"), N_("Цвета линий")};
+#if defined(BZ_MOBILE)
+    const int disabled = 1;    // phone/tablet layout does not move until hardware acceptance
+#else
+    const int disabled = 0;
+#endif
+    if (disabled && app.shell.settingsSub == 0) app.shell.settingsSub = 1;
+    app.shell.settingsSub = ui::Segmented(ui, "customization-sub", groups, app.shell.settingsSub, width < ui.S(400) ? 1 : 3, width, disabled);
+    ImGui::Dummy({0, ui.S(8)});
+    if (disabled) ImGui::TextWrapped("%s", Tr("На Android и iOS компоновка панели остаётся штатной."));
+    if (app.shell.settingsSub == 0) {
+        ui::FieldLabel(ui, Tr("Закрепление панели модели"));
+        static constexpr std::array<const char*, 4> docks{N_("Слева"), N_("Справа"), N_("Сверху"), N_("Снизу")};
+        const int chosen = ui::Segmented(ui, "panel-dock", docks, static_cast<int>(app.settings.panelDock), width < ui.S(300) ? 2 : 4, width);
+        app.settings.panelDock = static_cast<PanelDock>(chosen);
+        ImGui::Dummy({0, ui.S(8)});
+        ImGui::TextWrapped("%s", Tr("Размер панели можно изменить перетаскиванием границы. Панель чертежа и мобильная компоновка остаются прежними."));
+        ImGui::TextWrapped("%s", Tr("В низком окне верхняя или нижняя панель временно слева, в очень маленьком окне панель скрывается. Выбранное положение сохраняется."));
+        ImGui::Dummy({0, ui.S(4)});
+        if (ui::SecondaryButton(ui, "##reset-panel-layout", Tr("Сбросить компоновку"), nullptr, {std::min(width, ui.S(230)), ui.S(34)})) {
+            app.settings.panelDock = PanelDock::Left;
+            app.settings.panelWidth = app.settings.panelHeight = 0.0;
+        }
+        return;
+    }
+    const bool dark = ui.theme.dark;
+    GeometryPalette& p = app.settings.Palette(dark);
+    const ui::Theme neutral = dark ? ui::Theme::Dark() : ui::Theme::Light();
+    const ui::ThemeColors& c = neutral.colors;
+    ImGui::TextWrapped("%s", dark ? Tr("Цвета тёмной темы") : Tr("Цвета светлой темы"));
+    ImGui::TextWrapped("%s", Tr("Материалы, прозрачность, выделение и обозначения ограничений имеют приоритет."));
+    const auto row = [&](const char* id, const char* label, std::optional<std::uint32_t>& rgb, Color original) {
+        ImGui::PushID(id);
+        ui::FieldLabel(ui, Tr(label));
+        const Color value = PaletteColor(rgb, original);
+        float channels[3] = {value.r, value.g, value.b};
+        const float resetW = std::min(width, ui.S(132));
+        ImGui::SetNextItemWidth(std::max(ui.S(30), width - resetW - ui.S(8)));
+        if (ImGui::ColorEdit3("##colour", channels, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoAlpha))
+            rgb = PaletteRgb({channels[0], channels[1], channels[2], 1});
+        if (ui::probeName) ui::probeName("customization-colour", id);
+        if (width >= resetW + ui.S(48)) ImGui::SameLine(0, ui.S(8));
+        if (ui::SecondaryButton(ui, "##reset-colour", Tr("По умолчанию"), nullptr, {resetW, ui.S(28)})) rgb.reset();
+        ImGui::PopID();
+        ImGui::Dummy({0, ui.S(4)});
+    };
+    if (app.shell.settingsSub == 1) {
+        row("body", N_("Твёрдые тела"), p.body, c.body);
+        row("surface", N_("Листовые поверхности"), p.surface, PaletteColor(p.body, c.body));
+        row("sketch-fill", N_("Заливка областей эскиза"), p.sketchFill, c.regionFill);
+        if (ui::SecondaryButton(ui, "##reset-palette", Tr("Сбросить цветовую гамму"), nullptr, {std::min(width, ui.S(245)), ui.S(34)}))
+            p.body = p.surface = p.sketchFill = std::nullopt;
+    } else {
+        row("body-edges", N_("Контуры твёрдых тел"), p.bodyEdges, c.bodyEdges);
+        row("surface-edges", N_("Контуры листовых поверхностей"), p.surfaceEdges, PaletteColor(p.bodyEdges, c.bodyEdges));
+        row("sketch-free", N_("Недоопределённые линии эскиза"), p.sketchFree, c.sketchFree);
+        row("sketch-defined", N_("Полностью определённые линии эскиза"), p.sketchDefined, c.sketchDefined);
+        row("sketch-construction", N_("Вспомогательные и осевые линии"), p.sketchConstruction, c.sketchConstruction);
+        row("sketch-projected", N_("Проецированные линии"), p.sketchProjected, c.sketchProjected);
+        if (ui::SecondaryButton(ui, "##reset-lines", Tr("Сбросить цвета линий"), nullptr, {std::min(width, ui.S(245)), ui.S(34)}))
+            p.bodyEdges = p.surfaceEdges = p.sketchFree = p.sketchDefined = p.sketchConstruction = p.sketchProjected = std::nullopt;
+    }
 }
 
 #if defined(BZ_MOBILE)
@@ -1965,6 +2042,7 @@ void Draw(AppContext& app) {
                     else DrawAppearanceSettings(app, cw);
                     break;
                 case 3: DrawModuleSettings(app, cw); break;
+                case 4: DrawCustomizationSettings(app, cw); break;
                 default: DrawGeneralSettings(app, cw); break;
             }
             ImGui::PopTextWrapPos();
@@ -1990,15 +2068,15 @@ void DrawSettings(AppContext& app) {
         return;
     }
 #endif
-    if (!BeginDialog(ui, "##settings", app.shell.showSettings, ui.S(700))) return;
+    const float settingsWidth = std::max(ui.S(100), std::min(ui.S(700), ImGui::GetIO().DisplaySize.x - ui.S(24)));
+    if (!BeginDialog(ui, "##settings", app.shell.showSettings, settingsWidth)) return;
     {
         ui::FontScope font(ui.fonts.title);
         ImGui::TextUnformatted(Tr("Настройки"));
     }
     const float width = ImGui::GetContentRegionAvail().x;
-    // Four tabs (the author's plan); "Управление" and "Графика" have groups inside.
-    static constexpr std::array<const char*, 4> tabs{N_("Общие"), N_("Управление"), N_("Графика"), N_("Модули")};
-    if (const int t = ui::Segmented(ui, "settings-tab", tabs, app.shell.settingsTab, 4, width); t != app.shell.settingsTab) {
+    static constexpr std::array<const char*, 5> tabs{N_("Общие"), N_("Управление"), N_("Графика"), N_("Модули"), N_("Кастомизация")};
+    if (const int t = ui::Segmented(ui, "settings-tab", tabs, app.shell.settingsTab, width < ui.S(420) ? 3 : 5, width); t != app.shell.settingsTab) {
         app.shell.settingsTab = t;
         app.shell.settingsSub = 0;
     }
@@ -2038,6 +2116,14 @@ void DrawSettings(AppContext& app) {
             else DrawAppearanceSettings(app, width);
             break;
         case 3: DrawModuleSettings(app, width); break;
+        case 4: {
+            // Keep the Done button visible even when the colour list is long.
+            const float height = std::clamp(ImGui::GetIO().DisplaySize.y - ui.S(260), ui.S(90), ui.S(410));
+            ImGui::BeginChild("##customization-scroll", {width, height}, ImGuiChildFlags_None);
+            DrawCustomizationSettings(app, ImGui::GetContentRegionAvail().x);
+            ImGui::EndChild();
+            break;
+        }
         default: DrawGeneralSettings(app, width); break;
     }
     ImGui::Dummy({0, ui.S(8)});

@@ -165,20 +165,6 @@ doc::SketchFeature* SketchEditor::Active(Session& session) const {
     return session.doc.FindAs<doc::SketchFeature>(session.activeSketch);
 }
 
-void SketchEditor::Reset() {
-    myTool = SketchTool::Select;
-    myClicks.clear();
-    myPicks.clear();
-    mySelection.clear();
-    myHover = {};
-    myDragBefore.reset();
-    myDragging = false;
-    myPressedOnEntity = false;
-    myEditDimension = {};
-    myLabelGrab = {};
-    myLabelMoved = false;
-}
-
 void SketchEditor::CreateAndEdit(AppContext& app, Session& session, const doc::SketchPlacement& placement) {
     auto feature = std::make_unique<doc::SketchFeature>();
     feature->id = session.doc.Ids().Next();
@@ -282,10 +268,12 @@ void SketchEditor::LeaveDocument(Session* old) {
         myEditedText = {};
         myTextBefore.reset();
     }
+    myOptions.style = LineStyle::Normal;   // re-entering another tab is a sketch session boundary
     myClicks.clear();
     myPicks.clear();
     mySelection.clear();
     myHover = {};
+    myLineContext = {};
     myBoxStart.reset();
     myBoxing = false;
     myFence.clear();
@@ -422,6 +410,8 @@ void SketchEditor::ToggleCenterline(Session& session) {
 // --- per frame ----------------------------------------------------------------
 
 void SketchEditor::Frame(AppContext& app, Session& session, const ViewportFrame& vf) {
+    // A popup opens on release and therefore cannot use the current hover.
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) myLineContext = {};
     doc::SketchFeature* f = Active(session);
     if (!f) {
         Finish(app, session);
@@ -535,6 +525,9 @@ void SketchEditor::Frame(AppContext& app, Session& session, const ViewportFrame&
         mySelection.clear();
         mySelection.insert(myHover.id);
     }
+    if (myTool == SketchTool::Select && myHover.kind == sketch::EntityKind::Line &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        myLineContext = SketchLineContext::Capture(f->sketch, myHover.id, mySelection);
 
     switch (myTool) {
         case SketchTool::Select:    HandleSelect(app, session, view); break;

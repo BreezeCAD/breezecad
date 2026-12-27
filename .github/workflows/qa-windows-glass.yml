@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.run_attempt == 1 && github.event.before == 'd0220b54c4e84ba9059c951231adf3a3fbf84e54'
+    if: github.run_attempt == 1 && github.event.before == '89690ebe3d31e7889ba89e7bfe99a8879eaa3a3d'
     runs-on: windows-latest
     timeout-minutes: 210
     defaults:
@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 47e3f2718244e1bc8420137c941c19543ffdf3e5
+          ref: 65e1d363440c01bad79bc70b1d102580013c5600
           path: cinematic
           persist-credentials: false
       - uses: msys2/setup-msys2@v2
@@ -35,14 +35,15 @@ jobs:
             mingw-w64-ucrt-x86_64-freetype
             mingw-w64-ucrt-x86_64-binutils
             mingw-w64-ucrt-x86_64-python
-            git
+            git coreutils grep gawk sed findutils
       - name: Check both source trees and select the existing OCCT cache
         id: key
         run: |
           set -eu
           test "$(git -C stock rev-parse HEAD^{tree})" = 87812300c1b802cbdb914c72cf8dcce80440bdb7
-          test "$(git -C cinematic rev-parse HEAD^{tree})" = a8f94392a0e57a261851125620dbf460ba97720c
-          cmp stock/scripts/deps/build-occt.sh cinematic/scripts/deps/build-occt.sh
+          test "$(git -C cinematic rev-parse HEAD^{tree})" = a573e11e59fde08f182581426963d33108332169
+          occt_script=$(git -C stock rev-parse --verify HEAD:scripts/deps/build-occt.sh)
+          test "$occt_script" = "$(git -C cinematic rev-parse --verify HEAD:scripts/deps/build-occt.sh)"
           echo "OCCT_PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/.deps/occt" >> "$GITHUB_ENV"
           echo "key=occt-windows-ucrt64-gcc$(gcc -dumpfullversion)-${{ hashFiles('stock/scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
@@ -84,7 +85,7 @@ jobs:
             echo "stock=c6670244dab56c9b2f84d97f84b5733b876a6bb1"
             echo "source=$source_sha"
             if [[ "$variant" == cinematic ]]; then
-              echo "cinematic=c3eb7d3d6c5a1e3386b09fd473b2c951ea46f62d"
+              echo "cinematic=3204fe66b823eccf1eefc65b37f009342b54dcd9"
             fi
             echo "checkout=$(git rev-parse HEAD)"
             echo "tree=$(git rev-parse HEAD^{tree})"
@@ -114,11 +115,11 @@ jobs:
       - name: Cinematic with stock • build, full tests and package
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         id: cinematic
-        run: bash qa-build.sh cinematic 3e31eb540ae1b749919a6dbbef2e088b056b136d
+        run: bash qa-build.sh cinematic 7562128f8716259a36f9536c179e76aaffb37de8
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.cinematic.outcome == 'success' }}
         with:
-          name: BreezeCAD-cinematic-c3eb7d3-stock-c6670244-win64
+          name: BreezeCAD-cinematic-3204fe6-stock-c6670244-win64
           path: packages/cinematic/
           if-no-files-found: error
           retention-days: 7

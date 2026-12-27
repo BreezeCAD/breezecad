@@ -123,6 +123,13 @@ struct Settings {
     bool        LiveView() const { return liveView && graphics < 2; }
     /// «Чёткие грани»: the live view draws the edges of the bodies too.
     bool        crispEdges     = true;
+    int cinematicBackground = 0;
+    bool cinematicFloor = true;
+    bool cinematicEdges = true;
+    int cinematicSize = 0;
+    int cinematicWidth = 1920;
+    int cinematicHeight = 1080;
+    int cinematicLight = 0;
     /// An operation's panel: the model shows its result under the tool's
     /// ghost; off — the body as it was before the operation.
     bool        previewResult  = true;

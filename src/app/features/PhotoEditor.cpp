@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "app/features/PhotoEditor.h"
 
 #include "app/features/OperationEditors.h"
@@ -27,14 +29,18 @@ struct Size {
 };
 constexpr std::array<Size, 4> kSizes{{{1280, 720, "1280×720"}, {1920, 1080, "1920×1080"}, {3840, 2160, "3840×2160"}, {1080, 1080, "1080×1080"}}};
 
-render::Viewport::PhotoOptions MakeOptions(int background, bool floor, bool edges, int size) {
-    const Size& s = kSizes[static_cast<std::size_t>(size)];
+constexpr std::array<Size, 4> kCinematicSizes{{{1920, 1080, "FHD 1920×1080"}, {2560, 1440, "QHD 2560×1440"},
+                                                {3840, 2160, "4K 3840×2160"}, {7680, 4320, "8K 7680×4320"}}};
+
+render::Viewport::PhotoOptions MakeOptions(int background, bool floor, bool edges, Size s,
+                                           render::Viewport::PhotoOptions::Look look) {
     render::Viewport::PhotoOptions o;
     o.background = static_cast<render::Viewport::PhotoOptions::Background>(background);
     o.width = s.width;
     o.height = s.height;
     o.floor = floor;
     o.edges = edges;
+    o.look = look;
     return o;
 }
 
@@ -49,13 +55,30 @@ void Caption(AppContext& app, const char* text, float width) {
 
 } // namespace
 
-void PhotoEditor::Start(AppContext& app, Session& session) {
+void PhotoEditor::Start(AppContext& app, Session& session, bool cinematic) {
+    if (cinematic && session.mode == EditMode::Sketch) {
+        app.notes.Info(Tr("Завершите редактирование эскиза, чтобы открыть Cinematic"));
+        return;
+    }
     if (session.model.Bodies().empty()) {
         app.notes.Info(Tr("Сначала создайте тело: в кадре нечего показать"));
         return;
     }
     app.ops.Close(app, session);
     if (session.mode == EditMode::Sketch) app.sketch.Finish(app, session);
+    myCinematic = cinematic;
+    if (cinematic) {
+        myRegularBackground = myBackground;
+        myRegularEdges = myEdges;
+        myRegularFloor = myFloor;
+        myBackground = app.settings.cinematicBackground;
+        myFloor = app.settings.cinematicFloor;
+        myEdges = app.settings.cinematicEdges;
+        myCinematicSize = app.settings.cinematicSize;
+        myCustomWidth = app.settings.cinematicWidth;
+        myCustomHeight = app.settings.cinematicHeight;
+        myLight = app.settings.cinematicLight;
+    }
     myOpen = true;
     myOwner = &session;
 }
@@ -68,6 +91,13 @@ void PhotoEditor::Cancel(AppContext& app, Session& session) {
 void PhotoEditor::Drop(AppContext& app) {
     if (myRendering) app.viewport.CancelPhoto();
     myRendering = false;
+    if (myCinematic) {
+        app.viewport.SetCinematicPreview(std::nullopt);
+        myBackground = myRegularBackground;
+        myEdges = myRegularEdges;
+        myFloor = myRegularFloor;
+        myCinematic = false;
+    }
     myOpen = false;
 }
 
@@ -84,9 +114,17 @@ double PhotoEditor::Progress(const AppContext& app) const {
     return myRendering ? app.viewport.PhotoProgress() : 0.0;
 }
 
+render::Viewport::PhotoOptions PhotoEditor::Options() const {
+    using Look = render::Viewport::PhotoOptions::Look;
+    if (!myCinematic)
+        return MakeOptions(myBackground, myFloor, myEdges, kSizes[static_cast<std::size_t>(mySize)], Look::Default);
+    const Size size = myCinematicSize == 4 ? Size{myCustomWidth, myCustomHeight, nullptr} : kCinematicSizes[static_cast<std::size_t>(myCinematicSize)];
+    return MakeOptions(myBackground, myFloor, myEdges, size, myLight == 0 ? Look::Cinematic : Look::GlassLite);
+}
+
 double PhotoEditor::Aspect() const {
-    const Size& s = kSizes[static_cast<std::size_t>(mySize)];
-    return static_cast<double>(s.width) / s.height;
+    const auto options = Options();
+    return static_cast<double>(options.width) / options.height;
 }
 
 std::string PhotoEditor::Hint() const {
@@ -95,6 +133,10 @@ std::string PhotoEditor::Hint() const {
 
 void PhotoEditor::Save(AppContext& app, Session& session) {
     if (myRendering) return;
+    if (!render::Viewport::FitsPhotoMemory(Options())) {
+        app.notes.Error(Tr("Размер кадра превышает лимит памяти. Уменьшите размер."));
+        return;
+    }
     std::error_code ec;
     std::filesystem::path folder = myFolder;
     if (folder.empty() || !std::filesystem::is_directory(folder, ec)) folder = app.settings.lastSaveFolder;
@@ -108,7 +150,7 @@ void PhotoEditor::Save(AppContext& app, Session& session) {
                                                           {{Tr("Картинка PNG"), "*.png"}}, ".png");
     if (!file) return;
 
-    if (!app.viewport.BeginPhoto(MakeOptions(myBackground, myFloor, myEdges, mySize))) {
+    if (!app.viewport.BeginPhoto(Options())) {
         app.notes.Error(Tr("Не удалось сделать кадр: видеокарта не отдала изображение"));
         return;
     }
@@ -120,7 +162,7 @@ void PhotoEditor::Save(AppContext& app, Session& session) {
 void PhotoEditor::Copy(AppContext& app, Session& session) {
     (void)session;
     if (myRendering) return;
-    if (!app.viewport.BeginPhoto(MakeOptions(myBackground, myFloor, myEdges, mySize))) {
+    if (!app.viewport.BeginPhoto(Options())) {
         app.notes.Error(Tr("Не удалось сделать кадр: видеокарта не отдала изображение"));
         return;
     }
@@ -225,7 +267,28 @@ void PhotoEditor::DrawPanel(AppContext& app, Session& session) {
     myEdges = ToolChoice(app, "photo-edges", N_("Рёбра"), yesNo, myEdges ? 0 : 1, inner) == 0;
     static constexpr std::array<ChoiceItem, 4> sizes{{{nullptr, kSizes[0].label}, {nullptr, kSizes[1].label}, {nullptr, kSizes[2].label},
                                                       {nullptr, kSizes[3].label}}};
-    mySize = ToolChoice(app, "photo-size", N_("Размер картинки"), sizes, mySize, inner);
+    if (myCinematic) {
+        static constexpr std::array<ChoiceItem, 2> lighting{{{nullptr, N_("Студия")}, {nullptr, N_("Glass Lite")}}};
+        myLight = ToolChoice(app, "cinematic-light", N_("Освещение"), lighting, myLight, inner);
+        static constexpr std::array<ChoiceItem, 5> resolutions{{{nullptr, kCinematicSizes[0].label}, {nullptr, kCinematicSizes[1].label},
+            {nullptr, kCinematicSizes[2].label}, {nullptr, kCinematicSizes[3].label}, {nullptr, N_("Свой размер")}}};
+        myCinematicSize = ToolChoice(app, "cinematic-size", N_("Размер картинки"), resolutions, myCinematicSize, inner);
+        if (myCinematicSize == 4) {
+            ImGui::InputInt(Tr("Ширина"), &myCustomWidth);
+            ImGui::InputInt(Tr("Высота"), &myCustomHeight);
+            myCustomWidth = std::clamp(myCustomWidth, 16, 8192);
+            myCustomHeight = std::clamp(myCustomHeight, 16, 8192);
+        }
+        app.settings.cinematicBackground = myBackground;
+        app.settings.cinematicFloor = myFloor;
+        app.settings.cinematicEdges = myEdges;
+        app.settings.cinematicSize = myCinematicSize;
+        app.settings.cinematicWidth = myCustomWidth;
+        app.settings.cinematicHeight = myCustomHeight;
+        app.settings.cinematicLight = myLight;
+    } else {
+        mySize = ToolChoice(app, "photo-size", N_("Размер картинки"), sizes, mySize, inner);
+    }
 
     ImGui::Dummy({0, ui.S(6)});
     Caption(app,

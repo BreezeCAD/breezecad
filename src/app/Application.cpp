@@ -977,16 +977,17 @@ void Application::UpdateDocument(AppContext& app) {
     } else {
         myViewport.SetContext(nullptr);
     }
-    if (s->assembly) {
-        const doc::Look& look = s->assembly->ShownLook();
-        myViewport.SetLook(look, s, s->assembly->ShownLookRevision());
-    } else {
-        myViewport.SetLook(s->doc.look, s, s->doc.LookRevision());
-    }
-    myViewport.SetDisplayStyle(myShell.displayStyle);
+    app.SyncViewportLook(*s);
+    const bool cinematic = myOps.photo.Cinematic();
+    const bool cinematicExport = cinematic && myOps.photo.Rendering();
     myViewport.SetQuality(mySettings.graphics);
-    myViewport.SetLive(mySettings.LiveView());
-    myViewport.SetCrispEdges(mySettings.crispEdges);
+    if (!cinematicExport) {
+        const auto previewStyle = myOps.photo.ShowEdges() ? render::DisplayStyle::ShadedWithEdges : render::DisplayStyle::Shaded;
+        myViewport.SetDisplayStyle(cinematic ? previewStyle : myShell.displayStyle);
+        myViewport.SetLive(cinematic ? myOps.photo.StudioLighting() : mySettings.LiveView());
+        myViewport.SetCinematicPreview(cinematic ? std::optional{myOps.photo.Options()} : std::nullopt);
+    }
+    if (!cinematicExport) myViewport.SetCrispEdges(mySettings.crispEdges && (!cinematic || myOps.photo.ShowEdges()));
     myViewport.SetTextureLimit(Settings::TextureLimit(mySettings.textureQuality));
     if (myShell.keepModelInView) {   // the model was rebuilt and synced above
         myShell.keepModelInView = false;

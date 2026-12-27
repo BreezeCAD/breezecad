@@ -11,6 +11,7 @@
 #include "kernel/occt/ModelImpl.h"
 #include "kernel/occt/Section.h"
 #include "render/FloorShadow.h"
+#include "render/PhotoPixels.h"
 #include "render/TexturedFaces.h"
 #include "core/Image.h"
 
@@ -18,6 +19,7 @@
 #include <Graphic3d_ArrayOfTriangles.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_Group.hxx>
+#include <Graphic3d_LightSet.hxx>
 #include <Graphic3d_ShaderObject.hxx>
 #include <Graphic3d_ShaderProgram.hxx>
 #include <Prs3d_Presentation.hxx>
@@ -743,6 +745,7 @@ struct Viewport::Impl {
 
     Aspect_RenderingContext renderingContext = nullptr;   ///< the window's OpenGL context (for the picture's view)
     struct PhotoJob;
+    std::optional<PhotoOptions>  cinematicPreview;
     std::unique_ptr<PhotoJob> photo;   ///< «Кадр» being made (BeginPhoto)
     PhotoState                photoState = PhotoState::None;   ///< once it is no more
     std::optional<Image>      photoDone;
@@ -875,6 +878,8 @@ struct Viewport::Impl {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         log::Debug("Viewport: floor shadow {} triangles × {} directions, {:.1f} ms", triangles.size(), spec.samples, ms);
         floor = new FloorShape(spec, std::move(map), colors.floorShadow);
+        if (cinematicPreview) context->SetViewAffinity(floor, view, cinematicPreview->floor &&
+                                                     cinematicPreview->background != PhotoOptions::Background::Transparent);
         floorFor = bounds;
         floorShapes = std::move(shapes);
         floorOpacity = std::move(faceOpacity);
@@ -957,6 +962,11 @@ struct Viewport::Impl {
 
     Handle(OpenGl_Context) GlContext() const { return driver->GetSharedContext(); }
 
+    bool SupportsGlassShader() const {
+        const Handle(OpenGl_Context) gl = GlContext();
+        return !gl.IsNull() && gl->GraphicsLibrary() == Aspect_GraphicsLibrary_OpenGL && gl->IsGlGreaterEqual(3, 2);
+    }
+
     mutable Handle(Graphic3d_ShaderProgram) glass;   ///< see kGlassFragment; made once
     mutable bool                    glassFailed = false;
 
@@ -965,9 +975,8 @@ struct Viewport::Impl {
         if (!live || style == DisplayStyle::Transparent || a == nullptr || a->finish != doc::Finish::Glass || a->face.a >= 0.999f)
             return {};
         if (glass.IsNull() && !glassFailed) {
-            const Handle(OpenGl_Context) gl = GlContext();
             // Desktop OpenGL 3.2+ (GLSL 1.50); the live view is off on phones (OpenGL ES).
-            if (gl.IsNull() || gl->GraphicsLibrary() != Aspect_GraphicsLibrary_OpenGL || !gl->IsGlGreaterEqual(3, 2)) {
+            if (!SupportsGlassShader()) {
                 glassFailed = true;
                 return {};
             }
@@ -1045,24 +1054,44 @@ struct Viewport::Impl {
 
     int quality = 0;   ///< see Viewport::SetQuality
 
-    /// A body's style with its look: the body's appearance, then the faces
-    /// that have their own.
-    /// Pictures of the look as textures, by picture name.
-    std::map<std::string, Handle(Graphic3d_Texture2D)> textures;
+    /// A face decal can have a different substrate on each assembly instance.
+    struct Picture {
+        Handle(Graphic3d_Texture2D) original;
+        std::map<std::string, Handle(Graphic3d_Texture2D)> decals;
+        bool opaque = false;
+        bool missing = false;
+    };
+    std::map<std::string, Picture> textures;
+    bool UsesDecals() const;
     /// Faces covered with pictures, by the body presentation they belong to.
     std::map<const AIS_ColoredShape*, std::vector<Handle(AIS_InteractiveObject)>> textured;
 
     int textureLimit = 0;   ///< see Viewport::SetTextureLimit
 
-    Handle(Graphic3d_Texture2D) TextureFor(const std::string& picture) {
-        if (const auto it = textures.find(picture); it != textures.end()) return it->second;
-        Handle(Graphic3d_Texture2D) texture;
-        if (const auto bytes = look.pictures.find(picture); bytes != look.pictures.end())
-            if (const auto image = DecodeImage(bytes->second)) {
-                const Image fitted = FitWithin(*image, textureLimit);
-                texture = MakePictureTexture(fitted.width, fitted.height, fitted.rgba);
+    Handle(Graphic3d_Texture2D) TextureFor(const std::string& picture, std::optional<Color> substrate) {
+        Picture& cached = textures[picture];
+        if (cached.missing) return {};
+        if (cached.opaque || (!substrate && !cached.original.IsNull())) return cached.original;
+        const std::string key = substrate ? doc::ColorToHex(*substrate) : std::string{};
+        if (const auto it = cached.decals.find(key); it != cached.decals.end()) return it->second;
+        const auto bytes = look.pictures.find(picture);
+        if (bytes == look.pictures.end()) return {};
+        auto image = DecodeImage(bytes->second);
+        if (!image) {
+            cached.missing = true;
+            return {};
+        }
+        cached.opaque = true;
+        for (std::size_t i = 3; i < image->rgba.size(); i += 4)
+            if (image->rgba[i] != 255) {
+                cached.opaque = false;
+                break;
             }
-        textures[picture] = texture;
+        const bool decal = substrate && !cached.opaque;
+        if (decal) CompositeDecal(image->rgba, *substrate);
+        const Image fitted = FitWithin(*image, textureLimit);
+        auto& texture = decal ? cached.decals[key] : cached.original;
+        texture = MakePictureTexture(fitted.width, fitted.height, fitted.rgba);
         return texture;
     }
 
@@ -1125,7 +1154,12 @@ struct Viewport::Impl {
 
         for (const auto& [id, faces] : pictured) {
             const doc::Appearance* a = look.Find(id);
-            const Handle(Graphic3d_Texture2D) texture = a ? TextureFor(a->picture) : nullptr;
+            if (!a) continue;
+            std::optional<Color> substrate;
+            if (UsesDecals() && a != bodyLook && a->face.a >= 0.999f &&
+                (!bodyLook || (!bodyLook->HasPicture() && bodyLook->face.a >= 0.999f)))
+                substrate = bodyLook ? bodyLook->face : colors.body;
+            const Handle(Graphic3d_Texture2D) texture = TextureFor(a->picture, substrate);
             if (texture.IsNull()) continue;   // picture missing: the body's colour stays
             for (const TopoDS_Face& face : faces) s.shape->CustomAspects(face)->SetHidden(true);
             const double transparency = style == DisplayStyle::Transparent ? 0.55 : 1.0 - a->face.a;
@@ -1281,7 +1315,7 @@ struct Viewport::Impl::PhotoJob {
     Handle(V3d_View)                view;
     Handle(Aspect_NeutralWindow)    window;
     Handle(Standard_Transient)      fbo;
-    Image_AlienPixMap               pictures[2];   ///< over black and over white for the transparent background
+    std::vector<std::uint8_t>       whiteTile;   ///< only the second pass needs scratch space
     int                             passes = 1, pass = 0;
     int                             tile = 0, tilesX = 1, tilesY = 1, tileSize = 512;
     PhotoState                      state = PhotoState::Running;
@@ -1289,7 +1323,12 @@ struct Viewport::Impl::PhotoJob {
     // Put back afterwards.
     DisplayStyle                    style = DisplayStyle::ShadedWithEdges;
     bool                            live = false;
+    bool                            crispEdges = true;
 };
+
+bool Viewport::Impl::UsesDecals() const {
+    return photo ? photo->options.look != PhotoOptions::Look::Default : cinematicPreview.has_value();
+}
 
 Viewport::Viewport() : myImpl(std::make_unique<Impl>()) {}
 
@@ -1551,7 +1590,7 @@ void Viewport::Hover(std::optional<Vec2> pixel) {
 void Viewport::SetColors(const ViewportColors& colors) {
     Impl& m = *myImpl;
     m.colors = colors;
-    m.view->SetBgGradientColors(ToQuantity(colors.backgroundTop), ToQuantity(colors.backgroundBottom),
+    if (!m.cinematicPreview) m.view->SetBgGradientColors(ToQuantity(colors.backgroundTop), ToQuantity(colors.backgroundBottom),
                                 colors.radialBackground ? Aspect_GradientFillMethod_Elliptical : Aspect_GradientFillMethod_Vertical, false);
     for (auto type : {Prs3d_TypeOfHighlight_LocalDynamic, Prs3d_TypeOfHighlight_Dynamic})
         m.context->HighlightStyle(type)->SetColor(ToQuantity(colors.hover));
@@ -1635,7 +1674,7 @@ void Viewport::SetBackgroundPicture(int width, int height, std::span<const std::
     Handle(Graphic3d_Texture2D) texture;
     if (width > 0 && height > 0) texture = MakePictureTexture(width, height, rgba);
     m.backgroundPicture = texture;
-    m.view->SetBackgroundImage(texture, Aspect_FM_STRETCH, false);
+    if (!m.cinematicPreview) m.view->SetBackgroundImage(texture, Aspect_FM_STRETCH, false);
     m.dirty = true;
 }
 
@@ -1830,44 +1869,91 @@ std::array<double, 4> Viewport::PhotoFrame(double aspect) const {
 }
 
 namespace {
-/// The pixels OCCT dumped, as an RGBA image (rows top to bottom).
-std::optional<Image> ToImage(const Image_AlienPixMap& pixels) {
-    const bool rgba = pixels.Format() == Image_Format_RGBA;
-    const bool bgra = pixels.Format() == Image_Format_BGRA;
-    if (pixels.IsEmpty() || (!rgba && !bgra)) return std::nullopt;
-    Image out;
-    out.width  = static_cast<int>(pixels.SizeX());
-    out.height = static_cast<int>(pixels.SizeY());
-    out.rgba.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
-    for (int y = 0; y < out.height; ++y) {
-        const std::uint8_t* from = pixels.Row(static_cast<std::size_t>(y));
-        std::uint8_t* to = &out.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width) * 4];
-        for (int x = 0; x < out.width; ++x, from += 4, to += 4) {
-            to[0] = bgra ? from[2] : from[0];
-            to[1] = from[1];
-            to[2] = bgra ? from[0] : from[2];
-            to[3] = 255;
-        }
-    }
-    return out;
+// Use a view-local set. Adding two lamps on top of the viewer's global
+// lights clips neutral faces and turns multi-wall glass white. Key and fill
+// are off-axis to avoid reflecting both lamps straight into the camera.
+Handle(Graphic3d_LightSet) CinematicLights() {
+    Handle(Graphic3d_LightSet) lights = new Graphic3d_LightSet();
+    lights->Add(new V3d_AmbientLight(Quantity_Color(0.61, 0.61, 0.61, Quantity_TOC_RGB)));
+    const auto add = [&](gp_Dir direction, Quantity_Color color) {
+        Handle(V3d_DirectionalLight) lamp = new V3d_DirectionalLight(direction, color, true);
+        // OCCT defaults directional lights to 20. Phong ignores intensity,
+        // but the glass shader multiplies by it, bleaching the transmitted tint.
+        lamp->SetIntensity(1.0f);
+        lights->Add(lamp);
+    };
+    add(gp_Dir(0.45, -0.9, -0.6), Quantity_Color(0.44, 0.42, 0.40, Quantity_TOC_RGB));
+    add(gp_Dir(-0.9, 0.15, -0.45), Quantity_Color(0.19, 0.22, 0.25, Quantity_TOC_RGB));
+    return lights;
 }
-} // namespace
+void PhotoBackground(const Handle(V3d_View)& view, Viewport::PhotoOptions::Background background, bool whitePass = false) {
+    using Bg = Viewport::PhotoOptions::Background;
+    const Color plain = Color::Hex(whitePass ? 0xFFFFFF : 0x000000);
+    const Color top = background == Bg::Transparent ? plain : Color::Hex(background == Bg::Dark ? 0x3A3F47 : 0xF8F9FB);
+    const Color bottom = background == Bg::Transparent ? plain : Color::Hex(background == Bg::Dark ? 0x15171B : 0xD3DBE5);
+    view->SetBgGradientColors(ToQuantity(top), ToQuantity(bottom), Aspect_GradientFillMethod_Vertical, false);
+}
 
-namespace {
 constexpr int kPhotoTile = 512;   ///< a tile's side: a few milliseconds each on a weak laptop
+}
+
+void Viewport::SetCinematicPreview(std::optional<PhotoOptions> options) {
+    Impl& m = *myImpl;
+    const auto& previous = m.cinematicPreview;
+    if (!previous && !options) return;
+    if (previous && options && previous->look == options->look && previous->background == options->background &&
+        previous->floor == options->floor) return;
+    const bool studio = options && options->look == PhotoOptions::Look::Cinematic;
+    if (studio) m.view->View()->SetLights(CinematicLights());
+    else if (previous && previous->look == PhotoOptions::Look::Cinematic) m.view->UpdateLights();
+    if (options) {
+        if (!m.backgroundPicture.IsNull()) m.view->SetBackgroundImage(Handle(Graphic3d_Texture2D)(), Aspect_FM_STRETCH, false);
+        // A neutral matte shows transparent areas in the interactive viewport.
+        if (options->background == PhotoOptions::Background::Transparent) {
+            const auto matte = ToQuantity(Color::Hex(0x89939E));
+            m.view->SetBgGradientColors(matte, matte, Aspect_GradientFillMethod_Vertical, false);
+        } else PhotoBackground(m.view, options->background);
+    } else {
+        m.view->SetBgGradientColors(ToQuantity(m.colors.backgroundTop), ToQuantity(m.colors.backgroundBottom),
+                                    m.colors.radialBackground ? Aspect_GradientFillMethod_Elliptical : Aspect_GradientFillMethod_Vertical, false);
+        if (!m.backgroundPicture.IsNull()) m.view->SetBackgroundImage(m.backgroundPicture, Aspect_FM_STRETCH, false);
+    }
+    if (!m.floor.IsNull()) m.context->SetViewAffinity(m.floor, m.view, !options ||
+        (options->floor && options->background != PhotoOptions::Background::Transparent));
+    const bool decalsChanged = options.has_value() != previous.has_value();
+    m.cinematicPreview = options;
+    if (decalsChanged && !m.look.pictures.empty()) m.ApplyStyleAll();
+    m.dirty = true;
 }
 
 bool Viewport::BeginPhoto(const PhotoOptions& o) {
     Impl& m = *myImpl;
+    using Look = PhotoOptions::Look;
+    if (!FitsPhotoMemory(o)) return false;
+    const bool explicitLook = o.look != Look::Default;
+    if (explicitLook && (m.photo || m.photoState == PhotoState::Done)) return false;
     CancelPhoto();
     if (m.GlContext().IsNull()) m.view->Redraw();
     if (m.GlContext().IsNull() || o.width < 16 || o.height < 16) return false;
     using Bg = PhotoOptions::Background;
+    if (o.look == Look::Cinematic && !m.SupportsGlassShader()) return false;
     auto job = std::make_unique<Impl::PhotoJob>();
     job->options = o;
     job->style = m.style;
     job->live = m.live;
+    job->crispEdges = m.crispEdges;
     job->passes = o.background == Bg::Transparent ? 2 : 1;
+    // Allocate before OCCT retains the photo view. The black pass writes
+    // directly to the result. Only one white tile is ever kept alongside it.
+    try {
+        Image& out = job->result.emplace();
+        out.width = o.width;
+        out.height = o.height;
+        out.rgba.resize(static_cast<std::size_t>(o.width) * static_cast<std::size_t>(o.height) * 4);
+        if (job->passes == 2) job->whiteTile.resize(kPhotoTile * kPhotoTile * 4);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
     job->tileSize = kPhotoTile;
     job->tilesX = (o.width + kPhotoTile - 1) / kPhotoTile;
     job->tilesY = (o.height + kPhotoTile - 1) / kPhotoTile;
@@ -1879,36 +1965,50 @@ bool Viewport::BeginPhoto(const PhotoOptions& o) {
     job->window->SetVirtual(true);
     job->window->SetSize(std::min(o.width, kPhotoTile), std::min(o.height, kPhotoTile));
     job->window->SetNativeHandle(m.occtWindow->NativeHandle());
-    job->view = m.viewer->CreateView();
-    job->view->SetImmediateUpdate(false);
-    job->view->SetWindow(job->window, m.renderingContext);
-    job->view->Camera()->Copy(m.view->Camera());
-    const double aspect = static_cast<double>(o.width) / o.height;
-    const auto frame = PhotoFrame(aspect);
-    const double mmPerPixel = m.view->Camera()->Scale() / (m.width >= m.height ? m.height : m.width);
-    job->view->Camera()->SetScale(std::max(1e-3, (aspect >= 1.0 ? frame[3] : frame[2]) * mmPerPixel));
-    job->view->Camera()->SetAspect(aspect);
-    // As the window draws it, with smoother edges: a picture is looked at closely.
-    Graphic3d_RenderingParams& params = job->view->ChangeRenderingParams();
-    params = m.view->RenderingParams();
-    params.NbMsaaSamples = 8;
-    for (int i = 0; i < 2; ++i) {
-        job->pictures[i].SetTopDown(true);
-        job->pictures[i].InitZero(Image_Format_RGBA, static_cast<std::size_t>(o.width), static_cast<std::size_t>(o.height));
-    }
-    // The bodies: shaded, with or without the edges (a see-through style
-    // stays so), in «Живой вид» whatever the window's setting.
-    const DisplayStyle shot = m.style == DisplayStyle::Transparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
-    if (shot != m.style) {
-        m.style = shot;
-        m.ApplyStyleAll();
-    }
+    Impl::PhotoJob& capture = *job;
+    capture.view = m.viewer->CreateView();
+    // The viewer retains the view after CreateView, even if setup fails.
     m.photo = std::move(job);
-    SetLive(true);   // after: UpdateTransparency sees the photo's view too
-    m.floorFor.reset();
-    m.UpdateFloor();
-    m.dirty = true;
-    return true;
+    try {
+        capture.view->SetImmediateUpdate(false);
+        capture.view->SetWindow(capture.window, m.renderingContext);
+        // Work planes belong to the modelling view, including when a module
+        // starts capture without opening the panel. OCCT can reuse view IDs.
+        for (const auto& plane : m.planeShapes) m.context->SetViewAffinity(plane, capture.view, !explicitLook);
+        capture.view->Camera()->Copy(m.view->Camera());
+        const double aspect = static_cast<double>(o.width) / o.height;
+        const auto frame = PhotoFrame(aspect);
+        const double mmPerPixel = m.view->Camera()->Scale() / (m.width >= m.height ? m.height : m.width);
+        capture.view->Camera()->SetScale(std::max(1e-3, (aspect >= 1.0 ? frame[3] : frame[2]) * mmPerPixel));
+        capture.view->Camera()->SetAspect(aspect);
+        // As the window draws it, with smoother edges: a picture is looked at closely.
+        Graphic3d_RenderingParams& params = capture.view->ChangeRenderingParams();
+        params = m.view->RenderingParams();
+        params.NbMsaaSamples = 8;
+        // The standard capture inherits the all-transparent display style.
+        // The explicit looks both use the document's own opacity and materials.
+        const bool inheritTransparent = o.look == Look::Default && m.style == DisplayStyle::Transparent;
+        const DisplayStyle shot = inheritTransparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+        if (o.look == Look::Cinematic) {
+            // Camera-relative studio lights belong to the capture view. The
+            // interactive view keeps its lights and the scene keeps its materials.
+            capture.view->View()->SetLights(CinematicLights());
+        }
+        if (shot != m.style || (!m.look.pictures.empty() && explicitLook != m.cinematicPreview.has_value())) {
+            m.style = shot;
+            m.ApplyStyleAll();
+        }
+        if (explicitLook && !o.edges) SetCrispEdges(false);
+        SetLive(o.look != Look::GlassLite);
+        m.floorFor.reset();
+        m.UpdateFloor();
+        m.dirty = true;
+        return true;
+    } catch (const Standard_Failure& error) {
+        log::Error("Viewport: cannot prepare photo: {}", error.GetMessageString());
+        CancelPhoto();
+        return false;
+    }
 }
 
 void Viewport::Impl::EndPhoto() {
@@ -1916,12 +2016,17 @@ void Viewport::Impl::EndPhoto() {
     std::unique_ptr<PhotoJob> job = std::move(photo);
     if (!job->fbo.IsNull()) job->view->View()->FBORelease(job->fbo);
     job->view->Remove();
-    if (job->style != style) {
+    // Removing the photo view can leave OCCT's shared shader manager
+    // without a context. Redisplay below must use the surviving window.
+    if (const Handle(OpenGl_Context) gl = GlContext(); !gl.IsNull()) gl->MakeCurrent();
+    const bool decalsChanged = (job->options.look != PhotoOptions::Look::Default) != cinematicPreview.has_value();
+    if (job->style != style || job->crispEdges != crispEdges || (decalsChanged && !look.pictures.empty())) {
         style = job->style;
+        crispEdges = job->crispEdges;
         ApplyStyleAll();
     }
     photoEndLive = job->live;
-    photoDone = std::move(job->result);
+    if (job->state == PhotoState::Done) photoDone = std::move(job->result);
     photoState = job->state;
     dirty = true;
 }
@@ -1944,18 +2049,13 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
     job.view->ChangeRenderingParams().TransparencyMethod = view->RenderingParams().TransparencyMethod;
     // The floor: in the picture when asked and the background is not clear.
     if (!floor.IsNull()) context->SetViewAffinity(floor, job.view, o.floor && o.background != Bg::Transparent);
-    const auto background = [&](Color top, Color bottom) {
-        job.view->SetBgGradientColors(ToQuantity(top), ToQuantity(bottom), Aspect_GradientFillMethod_Vertical, false);
-    };
     const int tiles = job.tilesX * job.tilesY;
     try {
         do {
             // Over black, then over white: what changes is the background,
             // by how much tells how see-through a pixel is (exact at smoothed
             // edges too).
-            if (o.background == Bg::Transparent) background(job.pass == 0 ? Color::Hex(0x000000) : Color::Hex(0xFFFFFF), job.pass == 0 ? Color::Hex(0x000000) : Color::Hex(0xFFFFFF));
-            else if (o.background == Bg::Dark) background(Color::Hex(0x3A3F47), Color::Hex(0x15171B));
-            else background(Color::Hex(0xF8F9FB), Color::Hex(0xD3DBE5));
+            PhotoBackground(job.view, o.background, job.pass == 1);
 
             const int tx = job.tile % job.tilesX, ty = job.tile / job.tilesX;
             Graphic3d_CameraTile tile;
@@ -1963,14 +2063,18 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
             tile.TileSize = Graphic3d_Vec2i(job.tileSize, job.tileSize);
             tile.Offset = Graphic3d_Vec2i(tx * job.tileSize, ty * job.tileSize);
             const Graphic3d_CameraTile cropped = tile.Cropped();
-            Image_AlienPixMap& picture = job.pictures[job.pass];
+            const auto width = static_cast<std::size_t>(cropped.TileSize.x());
+            const auto height = static_cast<std::size_t>(cropped.TileSize.y());
+            const auto stride = static_cast<std::size_t>(o.width) * 4;
+            const auto top = static_cast<std::size_t>(o.height - cropped.Offset.y() - cropped.TileSize.y());
+            auto* output = job.result->rgba.data() + top * stride + static_cast<std::size_t>(cropped.Offset.x()) * 4;
             Image_PixMap part;
-            part.SetTopDown(picture.IsTopDown());
-            const int bottom = picture.IsTopDown() ? o.height - (cropped.Offset.y() + cropped.TileSize.y()) : cropped.Offset.y();
-            part.InitWrapper(picture.Format(),
-                             picture.ChangeData() + picture.SizeRowBytes() * static_cast<std::size_t>(bottom) +
-                                 picture.SizePixelBytes() * static_cast<std::size_t>(cropped.Offset.x()),
-                             static_cast<std::size_t>(cropped.TileSize.x()), static_cast<std::size_t>(cropped.TileSize.y()), picture.SizeRowBytes());
+            part.SetTopDown(true);
+            if (!part.InitWrapper(Image_Format_RGBA, job.pass == 0 ? output : job.whiteTile.data(),
+                                  width, height, job.pass == 0 ? stride : width * 4)) {
+                job.state = PhotoState::Failed;
+                return;
+            }
             job.view->Camera()->SetTile(cropped);
             cview->FBOChangeViewport(job.fbo, cropped.TileSize.x(), cropped.TileSize.y());
             SetSilhouetteWidth(kSilhouetteWidth * std::min(cropped.TileSize.x(), cropped.TileSize.y()) / std::min(o.width, o.height));
@@ -1980,9 +2084,13 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
                 job.state = PhotoState::Failed;
                 return;
             }
-            if (++job.tile == tiles) {
-                job.tile = 0;
-                if (++job.pass == job.passes) break;
+            if (++job.pass == job.passes) {
+                for (std::size_t row = 0; row < height; ++row) {
+                    const auto* white = job.passes == 2 ? job.whiteTile.data() + row * width * 4 : nullptr;
+                    FinishPhotoRow(output + row * stride, white, width);
+                }
+                job.pass = 0;
+                if (++job.tile == tiles) break;
             }
         } while (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() < budgetMs);
     } catch (const Standard_Failure& e) {
@@ -1991,23 +2099,7 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
         job.state = PhotoState::Failed;
         return;
     }
-    if (job.pass < job.passes) return;
-
-    std::optional<Image> out = ToImage(job.pictures[0]);
-    if (out && o.background == Bg::Transparent) {
-        const std::optional<Image> white = ToImage(job.pictures[1]);
-        if (!white || white->rgba.size() != out->rgba.size()) out.reset();
-        else
-            for (std::size_t i = 0; i < out->rgba.size(); i += 4) {
-                const int diff = (white->rgba[i] - out->rgba[i] + white->rgba[i + 1] - out->rgba[i + 1] + white->rgba[i + 2] - out->rgba[i + 2]) / 3;
-                const int alpha = std::clamp(255 - diff, 0, 255);
-                for (int k = 0; k < 3; ++k)
-                    out->rgba[i + k] = alpha > 0 ? static_cast<std::uint8_t>(std::min(255, out->rgba[i + k] * 255 / alpha)) : 0;
-                out->rgba[i + 3] = static_cast<std::uint8_t>(alpha);
-            }
-    }
-    job.result = std::move(out);
-    job.state = job.result ? PhotoState::Done : PhotoState::Failed;
+    if (job.tile == tiles) job.state = PhotoState::Done;
 }
 
 Viewport::PhotoState Viewport::PhotoStatus() const {
@@ -2018,7 +2110,7 @@ double Viewport::PhotoProgress() const {
     const auto& job = myImpl->photo;
     if (!job) return myImpl->photoState == PhotoState::Done ? 1.0 : 0.0;
     const double tiles = job->tilesX * job->tilesY;
-    return std::clamp((job->pass * tiles + job->tile) / (job->passes * tiles), 0.0, 1.0);
+    return std::clamp((job->tile * job->passes + job->pass) / (job->passes * tiles), 0.0, 1.0);
 }
 
 std::optional<Image> Viewport::TakePhoto() {
@@ -2049,8 +2141,13 @@ void Viewport::FinishPhoto() {
 
 std::optional<Image> Viewport::Photo(const PhotoOptions& o) {
     Impl& m = *myImpl;
-    if (!BeginPhoto(o)) return std::nullopt;
-    while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    try {
+        if (!BeginPhoto(o)) return std::nullopt;
+        while (m.photo && m.photo->state == PhotoState::Running) m.StepPhoto(1e9);
+    } catch (...) {
+        if (o.look != PhotoOptions::Look::Default && m.photo) CancelPhoto();
+        throw;
+    }
     FinishPhoto();
     return TakePhoto();
 }

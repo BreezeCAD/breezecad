@@ -83,6 +83,13 @@ Settings FromJson(const nlohmann::json& j) {
     s.liveView        = j.value("liveView", s.liveView);
     s.previewResult   = j.value("previewResult", s.previewResult);
     s.crispEdges      = j.value("crispEdges", s.crispEdges);
+    s.cinematicBackground = std::clamp(j.value("cinematicBackground", s.cinematicBackground), 0, 2);
+    s.cinematicFloor = j.value("cinematicFloor", s.cinematicFloor);
+    s.cinematicEdges = j.value("cinematicEdges", s.cinematicEdges);
+    s.cinematicSize = std::clamp(j.value("cinematicSize", s.cinematicSize), 0, 4);
+    s.cinematicWidth = std::clamp(j.value("cinematicWidth", s.cinematicWidth), 16, 8192);
+    s.cinematicHeight = std::clamp(j.value("cinematicHeight", s.cinematicHeight), 16, 8192);
+    s.cinematicLight = std::clamp(j.value("cinematicLight", s.cinematicLight), 0, 1);
     s.textureQuality  = std::clamp(j.value("textureQuality", s.textureQuality), 0, 2);
     s.showAllConstraints = j.value("showAllConstraints", s.showAllConstraints);
     s.sketchRegionFill = j.value("sketchRegionFill", s.sketchRegionFill);
@@ -254,6 +261,13 @@ nlohmann::json Settings::ToJson() const {
         {"liveView", liveView},
         {"previewResult", previewResult},
         {"crispEdges", crispEdges},
+        {"cinematicBackground", cinematicBackground},
+        {"cinematicFloor", cinematicFloor},
+        {"cinematicEdges", cinematicEdges},
+        {"cinematicSize", cinematicSize},
+        {"cinematicWidth", cinematicWidth},
+        {"cinematicHeight", cinematicHeight},
+        {"cinematicLight", cinematicLight},
         {"textureQuality", textureQuality},
         {"backgroundRebuild", backgroundRebuild},
         {"parallelPartLoad", parallelPartLoad},

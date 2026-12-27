@@ -171,10 +171,26 @@ public:
         int  width = 1920, height = 1080;
         bool floor = true;      ///< the floor with the bodies' shadow (not on a transparent background)
         bool edges = true;
+        enum class Look : unsigned char { Default, GlassLite, Cinematic } look = Look::Default;
     };
     /// The whole picture at once (view.render for modules and MCP; the
     /// window waits).
     std::optional<Image> Photo(const PhotoOptions& options);
+
+    /// View-local lighting, backdrop and floor. Clear on leaving the panel.
+    void SetCinematicPreview(std::optional<PhotoOptions> options);
+    static constexpr bool FitsPhotoMemory(const PhotoOptions& options) {
+        constexpr unsigned long long budget = 640ull * 1024 * 1024;
+        // The encoder runs after the single 512² white tile is released.
+        // Allow for the RGBA frame, PNG buffer growth and encoder scratch.
+        constexpr unsigned long long encoderScratch = 4ull * 1024 * 1024;
+        if (options.width < 16 || options.width > 8192 || options.height < 16 || options.height > 8192)
+            return false;
+        const auto width = static_cast<unsigned long long>(options.width);
+        const auto height = static_cast<unsigned long long>(options.height);
+        const auto rowBytes = width * 4 + 1;
+        return 5 * rowBytes * height + encoderScratch <= budget;
+    }
 
     /// The same in parts, for the «Кадр» panel: each Render() draws a few
     /// tiles of the picture (~12 ms), so the window keeps answering. The

@@ -391,6 +391,9 @@ void RegisterActions(AppContext& app) {
                if (Session* s = app.Doc()) app.ops.photo.Start(app, *s);
            },
            0, N_("рендер картинка фото скриншот png визуализация")});
+    a.Add({"view.cinematic", N_("Cinematic"), "view-render", 0, N_("Подготовить кадр Cinematic"),
+           [&app] { return app.Doc() && !app.workspace.ShowsHome() && !app.Doc()->model.Bodies().empty(); },
+           [&app] { if (Session* s = app.Doc()) app.ops.photo.Start(app, *s, true); }});
     a.Add({"view.live", N_("Живой вид"), "view-live", 0,
            N_("Тень на полу, мягкий свет и контур детали. На слабом компьютере выключается сам (Настройки → Графика)"),
            [&app] { return app.settings.graphics < 2; },

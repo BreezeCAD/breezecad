@@ -284,6 +284,16 @@ struct AppContext {
 
     Session* Doc() { return workspace.Active(); }
 
+    /// The displayed model's appearance, shared by the viewport and captures.
+    void SyncViewportLook(Session& session) {
+        if (session.assembly) {
+            const doc::Look& look = session.assembly->ShownLook();
+            viewport.SetLook(look, &session, session.assembly->ShownLookRevision());
+        } else {
+            viewport.SetLook(session.doc.look, &session, session.doc.LookRevision());
+        }
+    }
+
     /// Runs `f` after the frame, when no panel is iterating the document.
     void Later(std::function<void()> f) { deferred.push_back(std::move(f)); }
 };

@@ -6,6 +6,7 @@
 
 #include "app/features/OperationEditor.h"
 #include "core/I18n.h"
+#include "render/Viewport.h"
 
 #include <filesystem>
 
@@ -13,7 +14,13 @@ namespace bz::app {
 
 class PhotoEditor final : public OperationEditor {
 public:
-    void Start(AppContext& app, Session& session);
+    void Start(AppContext& app, Session& session, bool cinematic = false);
+    bool Cinematic() const { return myOpen && myCinematic; }
+    bool DrawsPlanes() const override { return Cinematic(); }
+    bool DrawsPoints() const override { return Cinematic(); }
+    render::Viewport::PhotoOptions Options() const;
+    bool StudioLighting() const { return myLight == 0; }
+    bool ShowEdges() const { return myEdges; }
 
     bool        IsOpen() const override { return myOpen; }
     ObjectId    EditedFeature() const override { return {}; }
@@ -28,7 +35,7 @@ public:
     bool        StepBack(AppContext& app, Session& session) override;
     void        DrawPanel(AppContext& app, Session& session) override;
     void        DrawInViewport(AppContext& app, Session& session, const ViewportFrame& vf) override;
-    const char* Title() const override { return Tr("Кадр"); }
+    const char* Title() const override { return myCinematic ? Tr("Cinematic") : Tr("Кадр"); }
     const char* Icon() const override { return "view-render"; }
     std::string Hint() const override;
 
@@ -47,6 +54,14 @@ private:
     void Poll(AppContext& app);
 
     bool myOpen = false;
+    bool myCinematic = false;
+    int myCinematicSize = 0;
+    int myCustomWidth = 1920;
+    int myCustomHeight = 1080;
+    int myLight = 0;
+    int myRegularBackground = 0;
+    bool myRegularEdges = true;
+    bool myRegularFloor = true;
     int  myBackground = 0;   ///< PhotoOptions::Background
     bool myFloor = true;
     bool myEdges = true;

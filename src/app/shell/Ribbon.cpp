@@ -512,7 +512,8 @@ void ViewRibbonImpl(AppContext& app, RibbonSink& r) {
     r.EndGroup();
 
     r.BeginGroup(N_("Кадр"));
-    r.Large("view.render", Tr("Сделать\nкадр"), app.ops.photo.IsOpen());
+    r.Large("view.render", Tr("Сделать\nкадр"), app.ops.photo.IsOpen() && !app.ops.photo.Cinematic());
+    r.Large("view.cinematic", Tr("Cinematic"), app.ops.photo.Cinematic());
     r.EndGroup();
 
     r.BeginGroup(N_("Ориентация"));

@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.run_attempt == 1 && github.event.before == '5d0d5812715659fd0fd55c8ac98fd26934e23301'
+    if: github.run_attempt == 1 && github.event.before == '7118672d447d66ccd5a61294daa34a14665ad51f'
     runs-on: windows-latest
     timeout-minutes: 210
     defaults:
@@ -50,8 +50,8 @@ jobs:
           test "$(git -C base-stock rev-parse 'HEAD^{tree}')" = dc061d25bb8c6ab65e0c49b07253635efab83695
           test "$(git -C base-cinematic rev-parse 'HEAD^{tree}')" = a573e11e59fde08f182581426963d33108332169
           # Exact incremental Git bundles contain only the reviewed host changes.
-          echo "3981d160e3d7a8b4aa15b03775652fb3331c5be05dad442de0bf5c7ccc6421bd  inputs/.github/qa-windows/stock.bundle" | sha256sum -c -
-          echo "71cd8dce27bc30ad674ad18595b6606d8d753b717330c146e2cac8024660fcd4  inputs/.github/qa-windows/cinematic.bundle" | sha256sum -c -
+          echo "f7f745350795c72e1d1f2de587da99ec8fd1e51785215282ca78a4c1aa7015fa  inputs/.github/qa-windows/stock.bundle" | sha256sum -c -
+          echo "e92de1aee1373f4e8f38a94eaab0c7bfdae9c5bf43c10a1619cf7d13b0be1376  inputs/.github/qa-windows/cinematic.bundle" | sha256sum -c -
           checkout_source() {
             local variant=$1 ref=$2 sha=$3 tree=$4
             local bundle="../inputs/.github/qa-windows/$variant.bundle"
@@ -71,10 +71,11 @@ jobs:
             git -C "$variant" ls-files --eol src/render/Viewport.cpp scripts/deps/build-occt.sh
             echo "$variant checkout=$sha tree=$tree"
           }
-          checkout_source stock HEAD 41d64616a934b97b6216484147e8003db4199d1a 9c1ea0885b96a991fe9ff1cccd6368dbf38f516d
-          checkout_source cinematic refs/heads/fix/studio-qa-minimal 7b92bbb20657052afe28906065e46abe4fd0ba7e f970e6f7348fa5e4f57fd16023d6a64cf0d1b4b1
+          checkout_source stock HEAD 0856280eb11ed6cf1f9ee6594f9956021d6923dd 66ab76941f93d0e162838626c434ddb2f3b455af
+          checkout_source cinematic HEAD 285b88b5cf1f79d1248e4e09572b8a23b4c57ca2 d7d4cd7e7539dabdd5649891a1618696dabc4ff8
           occt_script=$(git -C stock rev-parse --verify HEAD:scripts/deps/build-occt.sh)
           test "$occt_script" = "$(git -C cinematic rev-parse --verify HEAD:scripts/deps/build-occt.sh)"
+          test "$occt_script" = 4ce8764cb7aa4c007dfeab3f8913e434dd5c864e
           echo "OCCT_PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/.deps/occt" >> "$GITHUB_ENV"
           echo "key=occt-windows-ucrt64-gcc$(gcc -dumpfullversion)-${{ hashFiles('base-stock/scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
@@ -116,11 +117,11 @@ jobs:
             echo "variant=$variant"
             if [[ "$variant" == stock ]]; then
               echo "base=d0220b54c4e84ba9059c951231adf3a3fbf84e54"
-              echo "stock=41d64616a934b97b6216484147e8003db4199d1a"
+              echo "stock=0856280eb11ed6cf1f9ee6594f9956021d6923dd"
             fi
             echo "source=$source_sha"
             if [[ "$variant" == cinematic ]]; then
-              echo "cinematic=7b92bbb20657052afe28906065e46abe4fd0ba7e"
+              echo "cinematic=285b88b5cf1f79d1248e4e09572b8a23b4c57ca2"
               echo "base=65e1d363440c01bad79bc70b1d102580013c5600"
               echo "host_fix=2fd44b8d4a842808146b9aa6dd112b9e4f56d249"
             fi
@@ -142,21 +143,21 @@ jobs:
           bash -n qa-build.sh
       - name: Stock only • build, full tests and package
         id: stock
-        run: bash qa-build.sh stock 41d64616a934b97b6216484147e8003db4199d1a
+        run: bash qa-build.sh stock 0856280eb11ed6cf1f9ee6594f9956021d6923dd
       - uses: actions/upload-artifact@v4
         with:
-          name: BreezeCAD-stock-41d64616-win64
+          name: BreezeCAD-stock-0856280e-win64
           path: packages/stock/
           if-no-files-found: error
           retention-days: 7
       - name: Cinematic with stock • build, full tests and package
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         id: cinematic
-        run: bash qa-build.sh cinematic 7b92bbb20657052afe28906065e46abe4fd0ba7e
+        run: bash qa-build.sh cinematic 285b88b5cf1f79d1248e4e09572b8a23b4c57ca2
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.cinematic.outcome == 'success' }}
         with:
-          name: BreezeCAD-cinematic-7b92bbb2-win64
+          name: BreezeCAD-cinematic-285b88b5-win64
           path: packages/cinematic/
           if-no-files-found: error
           retention-days: 7

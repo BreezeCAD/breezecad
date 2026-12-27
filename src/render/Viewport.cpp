@@ -340,13 +340,23 @@ void main() {
   vec3  t = (occWorldViewMatrixInverse * vec4(refract(-v, n, 0.63), 0.0)).xyz;
   float transmitted = smoothstep(-0.8, 0.6, t.z);
   colour = mix(colour, base.rgb * mix(0.65, 1.0, transmitted), 0.18);
-  colour = mix(colour, sky, 0.3 + 0.6 * fresnel);
-  float alpha = mix(max(base.a, 0.32), 1.0, fresnel * 0.7);
+  // Keep the transmitted wall readable against a light backdrop; reflections and alpha stay independent.
+  colour = mix(colour * 0.88, sky, 0.3 + 0.6 * fresnel);
+  float alpha = mix(base.a, 1.0, fresnel * 0.7);
   if (!front) alpha *= 0.6;
   vec3 glint = specular * 1.6;
   colour += glint;
   alpha = max(alpha, clamp(max(glint.r, max(glint.g, glint.b)), 0.0, 0.9));
-  occSetFragColor(vec4(colour, alpha));
+  vec4 surface = vec4(colour, alpha);
+#if defined(OCC_WRITE_WEIGHT_OIT_COVERAGE)
+  // OCCT can fall back to one colour target when the OIT framebuffer is unavailable.
+  // The shader still has its OIT variant, but ordinary blending needs straight RGBA.
+  if (occOitOutput == 0) {
+    occFragColor = surface;
+    return;
+  }
+#endif
+  occSetFragColor(surface);
 }
 )glsl";
 

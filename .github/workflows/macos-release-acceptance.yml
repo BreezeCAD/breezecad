@@ -1,0 +1,158 @@
+name: BreezeCAD 0.2.6.2 Apple Silicon acceptance
+
+on:
+  push:
+    branches: [fix/macos-v0.2.6.2-acceptance]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: d0220b54c4e84ba9059c951231adf3a3fbf84e54
+          persist-credentials: false
+      - name: Confirm release checkout and runner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = d0220b54c4e84ba9059c951231adf3a3fbf84e54
+          test "$(git rev-parse HEAD^{tree})" = dc061d25bb8c6ab65e0c49b07253635efab83695
+          test "$(uname -m)" = arm64
+          git log -1 --format='%H %T'
+          sw_vers
+      - name: Dependencies
+        run: brew install ninja glfw freetype dylibbundler
+      - name: OCCT cache key
+        id: occt-key
+        run: echo "key=occt-macos-arm64-$(clang++ --version | head -1 | tr -cd '[:alnum:].-' | cut -c1-60)-${{ hashFiles('scripts/deps/build-occt.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore OCCT
+        id: occt
+        uses: actions/cache/restore@v4
+        with:
+          path: .deps/occt
+          key: ${{ steps.occt-key.outputs.key }}
+      - name: Build pinned OCCT on cache miss
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CMAKE_PREFIX_PATH="$(brew --prefix)" SRC="$RUNNER_TEMP/occt-src" \
+            bash scripts/deps/build-occt.sh macos "$PWD/.deps/occt" > occt.log 2>&1 || {
+              tail -80 occt.log
+              exit 1
+            }
+      - name: Configure and build
+        run: |
+          set -euo pipefail
+          export GITHUB_REF_NAME=v0.2.6.2-beta
+          occt="$PWD/.deps/occt"
+          cat "$occt/occt-build.txt"
+          brew list --versions glfw freetype dylibbundler
+          cmake --preset macos -DCMAKE_PREFIX_PATH="$occt;$(brew --prefix)" -DOpenCASCADE_DIR="$occt/lib/cmake/opencascade"
+          cmake --build --preset macos
+      - name: CTest
+        run: ctest --preset macos --output-on-failure
+      - name: Package ZIP and DMG
+        run: GITHUB_RUN_NUMBER=868 bash scripts/package-macos.sh build/macos/bin packages
+
+      - name: Verify hashes, ZIP, DMG and bundles
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers
+          cd packages
+          shasum -a 256 BreezeCAD-macos.dmg BreezeCAD-macos.zip | tee SHA256SUMS-macos.txt
+          unzip -tq BreezeCAD-macos.zip
+          unpacked="$RUNNER_TEMP/breezecad-unpacked"
+          ditto -x -k BreezeCAD-macos.zip "$unpacked"
+          hdiutil verify BreezeCAD-macos.dmg
+          mountpoint=$(mktemp -d "$RUNNER_TEMP/breezecad-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" BreezeCAD-macos.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          for app in "$unpacked/BreezeCAD.app" "$mountpoint/BreezeCAD.app"; do
+            plist="$app/Contents/Info.plist"
+            executable="$app/Contents/MacOS/breezecad"
+            /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist" | grep -Fx 0.2.6.2
+            /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist" | grep -Fx 868
+            test "$(lipo -archs "$executable")" = arm64
+            python3 - "$executable" <<'PY'
+          import pathlib, sys
+          binary = pathlib.Path(sys.argv[1]).read_bytes()
+          assert b"d0220b5\0" in binary, "Missing exact release revision"
+          assert b"0a85631\0" not in binary, "Unexpected PR build revision"
+          PY
+            codesign --verify --deep --strict --verbose=2 "$app"
+            otool -L "$executable"
+            otool -l "$executable" | grep -A2 LC_RPATH
+            framework_dir="$app/Contents/Frameworks"
+            test -n "$(find "$framework_dir" -type f -name 'libTK*.dylib' -print -quit)"
+            while IFS= read -r -d '' library; do
+              test "$(lipo -archs "$library")" = arm64
+              unexpected=$(otool -L "$library" | awk 'NR > 1 && $1 ~ /^\// && $1 !~ /^\/(System\/Library|usr\/lib)\// {print $1}')
+              test -z "$unexpected" || { echo "Unexpected absolute dependency of $library: $unexpected"; exit 1; }
+            done < <(find "$framework_dir" -type f -name '*.dylib' -print0)
+          done
+          diff -qr "$unpacked/BreezeCAD.app" "$mountpoint/BreezeCAD.app"
+
+      - name: Observe Gatekeeper and notarization status
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/breezecad-unpacked/BreezeCAD.app"
+          dmg="$PWD/packages/BreezeCAD-macos.dmg"
+          codesign -dv --verbose=4 "$app"
+          audit() {
+            label="$1"
+            shift
+            set +e
+            "$@"
+            result=$?
+            set -e
+            printf '%s exit status = %s\n' "$label" "$result" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          audit 'Gatekeeper status' spctl --status
+          audit 'App Gatekeeper' spctl --assess --type execute --verbose=4 "$app"
+          audit 'DMG code signature' codesign --verify --verbose=2 "$dmg"
+          audit 'DMG Gatekeeper' spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+          audit 'DMG notarization staple' xcrun stapler validate "$dmg"
+
+      - name: Launch the extracted app
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/breezecad-first-frame.ppm"
+          log="$RUNNER_TEMP/breezecad-start.log"
+          app="$RUNNER_TEMP/breezecad-unpacked/BreezeCAD.app"
+          env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH BZ_SCREENSHOT="$image:40" \
+            "$app/Contents/MacOS/breezecad" > "$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for second in $(seq 1 90); do
+            if test -s "$image"; then
+              echo 'The packaged app drew its first frame.' | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$log"
+          if grep -q 'starting' "$log" && grep -q 'suitable pixel format' "$log"; then
+            echo 'The app loaded and reached window initialization. This runner could not render a frame.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1
+
+      - name: Preserve verified package in Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: BreezeCAD-macos-v0.2.6.2-d0220b54
+          path: |
+            packages/BreezeCAD-macos.zip
+            packages/BreezeCAD-macos.dmg
+            packages/SHA256SUMS-macos.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

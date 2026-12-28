@@ -83,6 +83,10 @@ bool GatherAssemblyParts(assembly::Assembly& assembly, const std::filesystem::pa
 /// Save an existing assembly to another directory, then adopt the copied paths.
 Status SaveAssemblyCopy(Session& assembly, const std::filesystem::path& target, std::string_view generator,
                         std::span<const std::uint8_t> preview, Notifications& notes);
+/// First or in-place desktop save: stage the complete set; publish BZA last.
+Status SaveAssemblyTransaction(Session& assembly, const std::filesystem::path& target, std::string_view generator,
+                               std::span<const std::uint8_t> preview, Notifications& notes,
+                               const std::function<bool(const std::filesystem::path&)>& protectedPart);
 #endif
 
 /// Why a matching part held by this assembly cannot be opened or replaced in another tab.

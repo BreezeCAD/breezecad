@@ -7,6 +7,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fstream>
+#include <spawn.h>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <vector>
+extern char** environ;
 #endif
 
 using namespace bz::render;
@@ -46,37 +52,61 @@ TEST_CASE("photo buffers cap dimensions and allocate only active passes") {
 # endif
 #endif
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__SANITIZE_ADDRESS__) && !defined(BZ_PHOTO_ASAN)
-TEST_CASE("4K photo buffer allocation rejects isolated memory shortage and supports retry") {
-    struct LimitCase {unsigned allowance; bool transparent;};
-    for (auto [allowance,transparent]:{LimitCase{24,false},LimitCase{40,false},LimitCase{24,true},LimitCase{40,true},LimitCase{75,true}}) {
-        const auto pid=fork(); REQUIRE(pid>=0);
-        if(pid==0) {
-            std::signal(SIGALRM,SIG_DFL); alarm(15);
-            // Reduce only the child VM allowance; never consume all system RAM.
-            std::ifstream stat("/proc/self/statm"); unsigned long pages=0; stat>>pages;
-            const auto vm=pages*static_cast<unsigned long>(sysconf(_SC_PAGESIZE));
-            rlimit limit{}; if(!vm || getrlimit(RLIMIT_AS,&limit)!=0) _exit(100);
-            const auto saved=limit; limit.rlim_cur=vm+(static_cast<rlim_t>(allowance)<<20);
-            if(setrlimit(RLIMIT_AS,&limit)!=0) _exit(101);
-            PhotoBuffers p;
-            const bool began=p.Prepare(3840,2160,transparent);
-            const bool discarded=p.pictures[0].IsEmpty() && p.pictures[1].IsEmpty() && p.result.rgba.empty();
-            if(setrlimit(RLIMIT_AS,&saved)!=0) _exit(102);
-            const bool retry=p.Prepare(640,480,false) && bool(p.Finish(false));
-            _exit((began?1:0) | (discarded?0:2) | (retry?0:4));
-        }
-        int status=0; REQUIRE(waitpid(pid,&status,0)==pid); REQUIRE(WIFEXITED(status)); CHECK(WEXITSTATUS(status)==0);
-    }
-    // Ordinary 4K CPU buffer control, in a separate short-lived process.
-    const auto pid=fork(); REQUIRE(pid>=0);
-    if(pid==0) {
-        std::signal(SIGALRM,SIG_DFL); alarm(15);
+namespace {
+struct LimitCase {unsigned allowance; bool transparent;};
+constexpr LimitCase limitCases[]={{24,false},{40,false},{24,true},{40,true},{75,true}};
+constexpr char photoChildKey[]="BZ_PHOTO_MEMORY_CHILD";
+constexpr char photoCaseFilter[]="--test-case=4K photo buffer allocation rejects isolated memory shortage and supports retry";
+
+[[noreturn]] void RunPhotoMemoryChild(unsigned index) {
+    std::signal(SIGALRM,SIG_DFL); alarm(15);
+    if(index==std::size(limitCases)) {
+        // Ordinary 4K CPU buffer control in the same fresh-process environment.
         PhotoBuffers p;
         if(!p.Prepare(3840,2160,false)) _exit(1);
         auto image=p.Finish(false);
         _exit(image && image->rgba.size()==3840u*2160u*4u && image->rgba[3]==255 ? 0 : 2);
     }
-    int status=0; REQUIRE(waitpid(pid,&status,0)==pid); REQUIRE(WIFEXITED(status)); CHECK(WEXITSTATUS(status)==0);
+    const auto [allowance,transparent]=limitCases[index];
+    // Limit only the fresh process's VM. fork alone inherits reusable heap
+    // arenas, so a malloc can succeed under RLIMIT_AS without any new mapping.
+    std::ifstream stat("/proc/self/statm"); unsigned long pages=0; stat>>pages;
+    const auto vm=pages*static_cast<unsigned long>(sysconf(_SC_PAGESIZE));
+    rlimit limit{}; if(!vm || getrlimit(RLIMIT_AS,&limit)!=0) _exit(100);
+    const auto saved=limit; limit.rlim_cur=vm+(static_cast<rlim_t>(allowance)<<20);
+    if(setrlimit(RLIMIT_AS,&limit)!=0) _exit(101);
+    PhotoBuffers p;
+    const bool began=p.Prepare(3840,2160,transparent);
+    const bool discarded=p.pictures[0].IsEmpty() && p.pictures[1].IsEmpty() && p.result.rgba.empty();
+    if(setrlimit(RLIMIT_AS,&saved)!=0) _exit(102);
+    const bool retry=p.Prepare(640,480,false) && bool(p.Finish(false));
+    _exit((began?1:0) | (discarded?0:2) | (retry?0:4));
+}
+}
+TEST_CASE("4K photo buffer allocation rejects isolated memory shortage and supports retry") {
+    if(const char* child=std::getenv(photoChildKey)) {
+        // Only a single selected test runs in the re-executed child.
+        if(child[0]<'0' || child[0]>'5' || child[1]!='\0') _exit(103);
+        RunPhotoMemoryChild(static_cast<unsigned>(child[0]-'0'));
+    }
+    for(unsigned index=0;index<=std::size(limitCases);++index) {
+        // Re-exec rather than fork-only: clear allocator state left by other
+        // tests while retaining the real OCCT image/buffer allocation path.
+        const std::string prefix=std::string(photoChildKey)+"=";
+        std::string marker=prefix+std::to_string(index);
+        std::vector<char*> env;
+        for(char** item=environ;*item;++item)
+            if(!std::string_view(*item).starts_with(prefix)) env.push_back(*item);
+        env.push_back(marker.data()); env.push_back(nullptr);
+        char executable[]="/proc/self/exe";
+        std::string filter=photoCaseFilter;
+        char* argv[]={executable,filter.data(),nullptr};
+        pid_t pid{};
+        CAPTURE(index);
+        REQUIRE(posix_spawn(&pid,executable,nullptr,nullptr,argv,env.data())==0);
+        int status=0; REQUIRE(waitpid(pid,&status,0)==pid);
+        REQUIRE(WIFEXITED(status)); CHECK(WEXITSTATUS(status)==0);
+    }
 }
 #endif
 

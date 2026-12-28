@@ -3,6 +3,7 @@
 #include "core/PathText.h"
 
 #include <portable-file-dialogs.h>
+#include <cstdio>
 
 namespace bz::platform {
 namespace {
@@ -18,6 +19,10 @@ std::vector<std::string> Flatten(const std::vector<FileFilter>& filters) {
 
 } // namespace
 
+void ShowBlockingError(const std::string& title,const std::string& message) {
+    if(pfd::settings::available())pfd::message(title,message,pfd::choice::ok,pfd::icon::error).result();
+    else std::fprintf(stderr,"%s: %s\n",title.c_str(),message.c_str());
+}
 std::string FileDialogProblem() {
     if (pfd::settings::available()) return {};
     return "Не удалось показать окно выбора файла: установите программу zenity или kdialog";

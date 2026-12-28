@@ -16,6 +16,9 @@ struct FileFilter {
 /// Empty when native file dialogs work. On Linux they need zenity or
 /// kdialog; without them this returns a message for the user.
 std::string FileDialogProblem();
+#if !defined(BZ_MOBILE)
+void ShowBlockingError(const std::string& title,const std::string& message);
+#endif
 
 /// Native "Open" dialog. nullopt when cancelled.
 std::optional<std::filesystem::path> ShowOpenDialog(const std::string& title, const std::vector<FileFilter>& filters,

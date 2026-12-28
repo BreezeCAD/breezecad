@@ -21,6 +21,10 @@ enum class ExportFormat : unsigned char { Step, Stl, ThreeMf, Pdf, Dxf };
 
 /// The open documents and the file operations on them.
 class Workspace {
+#if !defined(BZ_MOBILE)
+    // Declared first so this lease outlives sessions and their lazy readers.
+    std::shared_ptr<void> myRecoveryLease;
+#endif
 public:
     std::vector<std::unique_ptr<Session>> sessions;
     /// Why the last Open failed (empty: it did not), for callers that report it themselves.
@@ -59,6 +63,9 @@ public:
     /// last one a document was saved to, else Documents.
     static std::filesystem::path SaveFolder(const Session& session, const Settings& settings);
 
+#if !defined(BZ_MOBILE)
+    Status AcquireRecoveryLease();
+#endif
     /// Opens a .bzc file (or activates it when already open).
     bool Open(const std::filesystem::path& file, Notifications& notes, Settings& settings);
 

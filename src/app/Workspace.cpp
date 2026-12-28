@@ -14,6 +14,7 @@
 #include "core/Version.h"
 #include "core/PathText.h"
 #include "assembly/AssemblyFile.h"
+#include "assembly/SaveTransaction.h"
 #include "document/BzcFile.h"
 #include "document/DocumentTypes.h"
 #include "document/ThreadFeature.h"
@@ -153,8 +154,20 @@ Session& Workspace::NewDrawing() {
     return *sessions.back();
 }
 
+#if !defined(BZ_MOBILE)
+Status Workspace::AcquireRecoveryLease(){
+    if(!myRecoveryLease)myRecoveryLease=assembly::AcquireAssemblyProfileLease(platform::ConfigDir());
+    if(!myRecoveryLease)return Error{N_("Другой BreezeCAD уже использует этот профиль. Закройте его до работы со сборками.")};
+    return assembly::RecoverAssemblySave(platform::ConfigDir());
+}
+#endif
 Expected<std::unique_ptr<Session>> Workspace::LoadSession(const std::filesystem::path& file,
                                                           std::vector<std::string>* warnings) {
+#if !defined(BZ_MOBILE)
+    auto lease=assembly::AcquireAssemblyProfileLease(platform::ConfigDir());
+    if(!lease)return Error{N_("Другой BreezeCAD уже использует этот профиль.")};
+    if(const Status recovery=assembly::RecoverAssemblySave(platform::ConfigDir());!recovery)return recovery.GetError();
+#endif
     Expected<std::string> type = doc::ReadDocumentType(file);
     if (!type) return type.GetError();
     const doc::DocumentTypeInfo* info = doc::DocumentTypeRegistry::Default().Find(*type);
@@ -184,6 +197,11 @@ Expected<std::unique_ptr<Session>> Workspace::LoadSession(const std::filesystem:
 }
 
 bool Workspace::Open(const std::filesystem::path& file, Notifications& notes, Settings& settings) {
+#if !defined(BZ_MOBILE)
+    if(const Status recovery=AcquireRecoveryLease();!recovery){
+        lastOpenError=Tr(recovery.GetError().message);notes.Error(lastOpenError);return false;
+    }
+#endif
     for (std::size_t i = 0; i < sessions.size(); ++i) {
         if (!sessions[i]->path.empty() && SameFile(sessions[i]->path, file)) {
             Activate(static_cast<int>(i));
@@ -270,6 +288,13 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
                        std::string* error, const std::filesystem::path& selected) {
     // A part edited in an assembly: the assembly is saved, the part with it.
     if (session.host) return SaveTo(*session.host, session.host->path.empty() ? requested : session.host->path, notes, settings, error);
+#if !defined(BZ_MOBILE)
+    if(const Status recovery=AcquireRecoveryLease();!recovery){
+        if(error)*error=recovery.GetError().message;
+        notes.Error(Tr(recovery.GetError().message));
+        return false;
+    }
+#endif
     // Check without releasing any in-memory parts: a failed save must preserve undo.
     const auto isProtectedTarget = [&](const std::filesystem::path& file) {
         const auto namesPart = [&](const std::filesystem::path& part) {
@@ -340,6 +365,28 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
             return false;
         }
         session.path = target;
+        return finishSave();
+    }
+    if(session.assembly){
+        const auto otherPart=[&](const std::filesystem::path& part){
+            for(const auto& other:sessions){
+                if(other.get()==&session)continue;
+                if(other->path==part||SameFile(other->path,part))return true;
+                if(!other->assembly)continue;
+                for(const auto& e:other->assembly->parts)
+                    if(e.file==part||SameFile(e.file,part))return true;
+                for(const auto& c:other->assembly->assembly.components){
+                    const auto p=assembly::ResolvePartPath(other->path,c.path);
+                    if(p==part||SameFile(p,part))return true;
+                }
+            }
+            return false;
+        };
+        std::vector<std::uint8_t> preview;
+        if(previewMaker&&ActiveTab()==&session)preview=previewMaker();
+        const Status status=SaveAssemblyTransaction(session,target,kGenerator,preview,notes,otherPart);
+        if(!status){if(error)*error=status.GetError().message;notes.Error(Tr(status.GetError().message));return false;}
+        session.path=target;
         return finishSave();
     }
 #endif
@@ -450,6 +497,13 @@ bool Workspace::Export(Session& session, ExportFormat format, Notifications& not
 
 bool Workspace::ExportTo(Session& session, ExportFormat format, const std::filesystem::path& target, Notifications& notes,
                          std::string* error) {
+#if !defined(BZ_MOBILE)
+    if(const Status recovery=AcquireRecoveryLease();!recovery){
+        if(error)*error=recovery.GetError().message;
+        notes.Error(Tr(recovery.GetError().message));
+        return false;
+    }
+#endif
     if (const std::string empty = NothingToExport(session, format); !empty.empty()) {
         if (error) *error = empty;
         notes.Info(Tr(empty));

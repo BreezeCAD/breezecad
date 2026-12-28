@@ -18,13 +18,18 @@ struct RecoverableDocument {
         std::filesystem::path file;      ///< where it is written on save
         std::filesystem::path copy;      ///< its copy in the autosave folder
         bool                  created = false;
+        bool operator==(const Part&) const = default;
     };
     std::vector<Part> parts;
     bool metadataMissing = false;
     bool partial = false;
+    bool sourceChanged = false; ///< original or edited part no longer matches the saved base
+    std::string snapshot;       ///< fingerprint of the selection as seen by the recovery screen
+    bool operator==(const RecoverableDocument&) const = default;
 };
 
 using RecoveryWriter=std::function<Expected<RecoverableDocument>(const std::filesystem::path&)>;
 Status CommitRecovery(const std::filesystem::path& folder,const RecoveryWriter& write);
 std::optional<RecoverableDocument> FindRecovery(const std::filesystem::path& folder);
+bool RevalidateRecovery(const RecoverableDocument& selected);
 } // namespace bz::app

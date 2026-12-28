@@ -7,6 +7,8 @@
 #include "document/DocumentTypes.h"
 #include "document/JsonIO.h"
 #include "drawing/Drawing.h"
+#include <miniz.h>
+#include <array>
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -69,9 +71,80 @@ bool SafePartPath(const fs::path& base,const fs::path& relative) {
     }
     return true;
 }
+// Accidental corruption/mismatched snapshots, not authentication. Read in
+// bounded chunks: large CAD projects must not require another full file copy.
+std::optional<Json> Fingerprint(const fs::path& file) {
+    std::error_code ec;
+    if (fs::symlink_status(file,ec).type()!=fs::file_type::regular || ec) return {};
+    std::ifstream in(file,std::ios::binary);
+    if(!in)return {};
+    std::array<unsigned char,65536> buffer{};
+    std::uint64_t size=0;
+    mz_ulong crc=MZ_CRC32_INIT;
+    while(in) {
+        in.read(reinterpret_cast<char*>(buffer.data()),static_cast<std::streamsize>(buffer.size()));
+        const auto count=static_cast<std::size_t>(in.gcount());
+        crc=mz_crc32(crc,buffer.data(),count);size+=count;
+    }
+    if(!in.eof() || in.bad())return {};
+    return Json{{"size",size},{"crc32",static_cast<std::uint32_t>(crc)}};
+}
+// Record the on-disk base which this autosave may replace. Unknown sources
+// (including symlinks and inaccessible paths) are never verified as unchanged.
+Json SourceState(const fs::path& path) {
+    if(path.empty())return Json{{"unbound",true}};
+    if(!path.is_absolute())return nullptr;
+    std::error_code ec;
+    const auto type=fs::symlink_status(path,ec).type();
+    if(type==fs::file_type::not_found && (!ec || ec==std::errc::no_such_file_or_directory))
+        return Json{{"absent",true}};
+    if(auto fingerprint=Fingerprint(path))return *fingerprint;
+    return nullptr;
+}
+Json SourceStates(const RecoverableDocument& rec) {
+    Json parts=Json::array();
+    for(const auto& part:rec.parts)parts.push_back(SourceState(part.file));
+    return Json{{"original",SourceState(rec.original)},{"parts",parts}};
+}
+bool KnownSourceStates(const Json& state) {
+    return !state["original"].is_null() &&
+        std::ranges::none_of(state["parts"],[](const Json& part){return part.is_null();});
+}
+bool Stamp(RecoverableDocument& rec, const fs::path& metadata={}) {
+    const auto main=Fingerprint(rec.copy);if(!main)return false;
+    Json stamp{{"main",*main},{"parts",Json::array()}};
+    if(!metadata.empty()){
+        const auto info=Fingerprint(metadata);if(!info)return false;stamp["info"]=*info;
+    }
+    for(const auto& part:rec.parts){auto fingerprint=Fingerprint(part.copy);if(!fingerprint)return false;stamp["parts"].push_back(*fingerprint);}
+    rec.snapshot=stamp.dump();return true;
+}
+bool MatchesFingerprint(const fs::path& file,const Json& fingerprint) {
+    const auto actual=Fingerprint(file);
+    return actual && *actual==fingerprint;
+}
+bool ReadRegularJson(const fs::path& file,Json& json) {
+    std::error_code ec;
+    if(fs::symlink_status(file,ec).type()!=fs::file_type::regular || ec)return false;
+    std::ifstream in(file,std::ios::binary);
+    if(!in)return false;
+    json=Json::parse(in,nullptr,false);return json.is_object();
+}
 std::optional<RecoverableDocument> ReadRecord(const fs::path& folder,const fs::path& base,bool legacy) {
-    std::ifstream in(base/"info.json"); if(!in)return {};
-    const Json info=Json::parse(in,nullptr,false);if(!info.is_object())return {};
+    Json info;
+    if(!ReadRegularJson(base/"info.json",info))return {};
+    Json seal;
+    // Old generations had no seal; keep their existing compatibility checks.
+    // Once a new-format marker is present, losing either side is not safe.
+    std::error_code ec;
+    const auto sealType=fs::symlink_status(base/"integrity.json",ec).type();
+    const bool sealed=info.contains("integrityVersion") || sealType!=fs::file_type::not_found;
+    if(sealed) {
+        if(legacy || !info.contains("integrityVersion") || info["integrityVersion"]!=1 ||
+           !ReadRegularJson(base/"integrity.json",seal) || !seal.contains("info") ||
+           !seal.contains("main") || !seal.contains("parts") || !seal["parts"].is_array() ||
+           !MatchesFingerprint(base/"info.json",seal["info"]))return {};
+    }
     std::string original,title,savedAt;
     using doc::json_io::ReadMember;
     if(!info.contains("original")||!info.contains("title")||!info.contains("savedAt")||!ReadMember(info,"original",original)||!ReadMember(info,"title",title)||!ReadMember(info,"savedAt",savedAt))return {};
@@ -79,18 +152,33 @@ std::optional<RecoverableDocument> ReadRecord(const fs::path& folder,const fs::p
     RecoverableDocument rec;rec.folder=folder;rec.title=title;rec.original=PathFromUtf8(original);rec.savedAt=savedAt;
     if(legacy){int slot=0;if(!ReadMember(info,"slot",slot)||slot<1||slot>3)return {};rec.copy=base/std::format("copy{}.bzc",slot);}
     else rec.copy=base/"copy.bzc";
-    if(!ValidFile(rec.copy,false,&rec.partial))return {};
+    if(!ValidFile(rec.copy,false,&rec.partial) || (sealed && !MatchesFingerprint(rec.copy,seal["main"])))return {};
+    RecoverableDocument sourceTargets;sourceTargets.original=rec.original;
     if(const auto parts=info.find("parts");parts!=info.end()){
-        if(!parts->is_array())return {};
+        if(!parts->is_array() || (sealed && seal["parts"].size()!=parts->size()))return {};
+        std::size_t index=0;
         for(const auto& part:*parts){
+            const auto partIndex=index++;
+
             std::string file,copy;bool created=false;
             if(!part.is_object()||!part.contains("file")||!part.contains("copy")||!part.contains("created")||!ReadMember(part,"file",file)||!ReadMember(part,"copy",copy)||!ReadMember(part,"created",created)||file.empty()) {rec.partial=true;continue;}
+            sourceTargets.parts.push_back({PathFromUtf8(file),{},created});
             const auto relative=PathFromUtf8(copy);
-            if(!SafePartPath(base,relative) || !ValidFile(base/relative,true,&rec.partial)){rec.partial=true;continue;}
+            if(!SafePartPath(base,relative) || !ValidFile(base/relative,true,&rec.partial) ||
+               (sealed && !MatchesFingerprint(base/relative,seal["parts"][partIndex]))){rec.partial=true;continue;}
             if(std::ranges::any_of(rec.parts,[&](const auto& p){return p.file==PathFromUtf8(file)||p.copy==base/relative;})){rec.partial=true;continue;}
             rec.parts.push_back({PathFromUtf8(file),base/relative,created});
         }
     }else rec.partial=true; // old metadata may omit edited assembly parts
+    if(!Stamp(rec,base/"info.json"))return {};
+    // New seals include the original version as well as payloads. A complete
+    // older autosave must never replace a newer completed ordinary save.
+    if(!sourceTargets.original.empty() || !sourceTargets.parts.empty()) {
+        const auto sources=SourceStates(sourceTargets);
+        rec.sourceChanged=!info.contains("sources") || !sealed ||
+            !KnownSourceStates(sources) || sources!=info["sources"];
+        if(rec.sourceChanged)rec.partial=true;
+    }
     return rec;
 }
 struct Stage {fs::path path; ~Stage(){if(!path.empty()){std::error_code ec;fs::remove_all(path,ec);}}};
@@ -107,14 +195,22 @@ Status CommitRecovery(const fs::path& folder,const RecoveryWriter& write) {
     Stage cleanup{temp};
     auto recorded=write(temp); if(!recorded)return recorded.GetError();
     if(recorded->copy!=temp/"copy.bzc" || !ValidFile(recorded->copy))return Error{"Не удалось проверить автосохранённый документ"};
-    Json parts=Json::array();
+    Json parts=Json::array(), fingerprints=Json::array();
     for(const auto& part:recorded->parts){
         const auto relative=part.copy.lexically_relative(temp);
         if(!SafePartPath(temp,relative)||!ValidFile(part.copy,true))return Error{"Не удалось проверить автосохранённую деталь"};
+        const auto fingerprint=Fingerprint(part.copy);
+        if(!fingerprint)return Error{"Не удалось проверить автосохранённую деталь"};
+        fingerprints.push_back(*fingerprint);
         parts.push_back({{"file",ToUtf8(part.file)},{"copy",ToUtf8(relative)},{"created",part.created}});
     }
-    const Json info{{"title",recorded->title},{"original",ToUtf8(recorded->original)},{"savedAt",recorded->savedAt},{"parts",parts}};
+    const Json info{{"title",recorded->title},{"original",ToUtf8(recorded->original)},{"savedAt",recorded->savedAt},{"parts",parts},{"integrityVersion",1},{"sources",SourceStates(*recorded)}};
     if(ReplaceLocalFile(temp/"info.json",info.dump(1))!=LocalWriteResult::Ok)return Error{"Не удалось записать сведения об автосохранении"};
+    const auto metaFingerprint=Fingerprint(temp/"info.json"), mainFingerprint=Fingerprint(recorded->copy);
+    if(!metaFingerprint || !mainFingerprint)return Error{"Не удалось проверить целостность автосохранения"};
+    const Json seal{{"info",*metaFingerprint},{"main",*mainFingerprint},{"parts",fingerprints}};
+    if(ReplaceLocalFile(temp/"integrity.json",seal.dump(1))!=LocalWriteResult::Ok)
+        return Error{"Не удалось записать контрольные суммы автосохранения"};
     if(fs::exists(final,ec)||ec)return Error{"Папка автосохранения занята"};
     fs::rename(temp,final,ec); if(ec)return Error{"Не удалось принять новое поколение автосохранения"};
     cleanup.path.clear();
@@ -159,8 +255,13 @@ std::optional<RecoverableDocument> FindRecovery(const fs::path& folder) {
     std::ranges::sort(legacy,[](const auto&a,const auto&b){return a.first>b.first;});
     for(auto&[time,path]:legacy)raw.push_back(path);
     for(const auto& file:raw)if(ValidFile(file)){
-        RecoverableDocument rec;rec.folder=folder;rec.copy=file;rec.title="Восстановленная копия";rec.metadataMissing=true;rec.partial=true;return rec;
+        RecoverableDocument rec;rec.folder=folder;rec.copy=file;rec.title="Восстановленная копия";rec.metadataMissing=true;rec.partial=true;if(Stamp(rec))return rec;
     }
     return {};
+}
+bool RevalidateRecovery(const RecoverableDocument& selected) {
+    if(selected.snapshot.empty())return false;
+    const auto current=FindRecovery(selected.folder);
+    return current && *current==selected;
 }
 } // namespace bz::app

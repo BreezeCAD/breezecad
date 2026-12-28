@@ -1,4 +1,5 @@
 #include "app/Application.h"
+#include "platform/FileDialogs.h"
 #include "app/DesktopScale.h"
 #include "app/BetaTesting.h"
 #include "app/CrashGuard.h"
@@ -161,18 +162,25 @@ Application::~Application() {
         ImGui::DestroyContext();
     }
     std::error_code ec;
-    std::filesystem::remove(platform::ConfigDir() / "running.lock", ec);
+    if(myOwnsRunningLock)std::filesystem::remove(platform::ConfigDir() / "running.lock", ec);
 }
 
 bool Application::Init(const std::vector<std::filesystem::path>& files) {
     const std::filesystem::path config = platform::ConfigDir();
+#if !defined(BZ_MOBILE)
+    const Status assemblyRecovery=myWorkspace.AcquireRecoveryLease();
+    if(!assemblyRecovery){
+        platform::ShowBlockingError("BreezeCAD", Tr(assemblyRecovery.GetError().message));
+        return false;
+    }
+#endif
     // The testers' build logs into its session folder (packed into reports).
     log::OpenFile(beta::SessionDir().empty() ? config / "logs" / "breezecad.log" : beta::SessionDir() / "output.log");
     log::Info("BreezeCAD {} starting", VersionLine());
 
     // A lock file left from the last run means it did not exit normally.
     myShell.crashedLastTime = std::filesystem::exists(config / "running.lock");
-    std::ofstream(config / "running.lock") << "running";
+    {std::ofstream running(config / "running.lock");running<<"running";myOwnsRunningLock=static_cast<bool>(running);}
 
     mySettings = Settings::Load(config / "settings.json");
     if (!mySettings.loadProblem.empty()) myNotes.Error(Tr(mySettings.loadProblem));

@@ -100,6 +100,7 @@ private:
     std::string      myBackgroundApplied;        ///< Settings::background (and picture) in use
     double           mySystemThemeCheck = 0.0;
 
+    bool             myOwnsRunningLock = false;
     Workspace        myWorkspace;
     Session*         myActiveSession = nullptr;   ///< the document the open tools belong to (see Frame)
     ActionRegistry   myActions;

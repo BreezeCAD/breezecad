@@ -108,6 +108,9 @@ add_executable(bz_tests
     sketch/SolverTests.cpp
     sketch/StressTests.cpp
     sketch/TrimTests.cpp)
+if(NOT ANDROID AND NOT IOS)
+    target_sources(bz_tests PRIVATE assembly/SaveTransactionTests.cpp)
+endif()
 target_link_libraries(bz_tests PRIVATE bz::miniz bz::core bz::sketch bz::document bz::drawing bz::assembly bz::kernel bz::sheetmetal bz::modules bz::doctest bz::json)
 add_dependencies(bz_tests bz_example_module bz_example_module_fail)
 target_link_libraries(bz_tests PRIVATE bz::occt_exchange)   # ImportTests write their own STEP files

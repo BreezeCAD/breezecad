@@ -253,6 +253,13 @@ void RequestClose(AppContext& app, int index) {
 }
 
 void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
+    const auto refreshIfChanged = [&] {
+        if (RevalidateRecovery(rec)) return false;
+        app.shell.recoverable = app.autosave.FindRecoverable();
+        app.notes.Error(Tr("Резервная копия изменилась. Список обновлён; выберите копию снова."));
+        return true;
+    };
+    if (refreshIfChanged()) return;
     // The original open in a tab already: two tabs on one file would replace
     // each other's work on save.
     for (const auto& open : app.workspace.sessions)
@@ -266,10 +273,13 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
         app.notes.Error(Trf("Копию не удалось открыть: {}", Tr(loaded.GetError().message)));
         return;
     }
-    EndEditing(app);
-    app.workspace.sessions.push_back(std::move(*loaded));
-    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
-    Session& s = *app.workspace.sessions.back();
+    // Keep recovery private until every payload is loaded and the selection
+    // is checked again. Later source changes must not bind a stale copy.
+    Session& s = **loaded;
+    if (s.assembly && rec.sourceChanged) {
+        app.notes.Error(Tr("Исходные файлы сборки изменились или не проверены. Резервные копии сохранены; автоматическое восстановление отменено."));
+        return;
+    }
     // The copy's components refer to their parts from the autosave folder:
     // from the original's place again (else none of them was found).
     if (s.assembly) assembly::RebasePaths(s.assembly->assembly, rec.copy, rec.original);
@@ -309,6 +319,10 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
         s.path.clear();
         app.notes.Info(Tr("Открыта резервная копия с неполными сведениями; исходные копии сохранены. Проверьте документ и ссылки и сохраните отдельно."));
     }
+    if (refreshIfChanged()) return;
+    EndEditing(app);
+    app.workspace.sessions.push_back(std::move(*loaded));
+    app.workspace.Activate(static_cast<int>(app.workspace.sessions.size()) - 1);
     s.autosavedRevision=~std::uint64_t{0};
     std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == rec.folder; });
     app.notes.Success(Trf("Восстановлено: {}. Сохраните документ.", rec.title));

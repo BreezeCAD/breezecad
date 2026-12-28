@@ -6,6 +6,8 @@
 #include "app/sketch/SketchEditor.h"
 #include "app/viewport/ViewPrompt.h"
 #include "assembly/AssemblyFile.h"
+#include "assembly/SaveTransaction.h"
+#include "assembly/Handoff.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Monitor.h"
@@ -23,6 +25,8 @@
 #include <algorithm>
 #include <format>
 #include <map>
+#include <fstream>
+#include <set>
 
 namespace bz::app {
 namespace {
@@ -762,6 +766,136 @@ Status SaveAssemblyCopy(Session& as, const fs::path& target, std::string_view ge
     ReportCopiedParts(gathered, target, notes);
     return Status::Ok();
 }
+Status SaveAssemblyTransaction(Session& as, const fs::path& target, std::string_view generator,
+                               std::span<const std::uint8_t> preview, Notifications& notes,
+                               const std::function<bool(const fs::path&)>& protectedPart) {
+    using assembly::handoff::Sha256Hex;
+    const auto refuse=[] {return Status{Error{N_("Не удалось подготовить безопасное сохранение сборки")}};};
+    const auto read=[](const fs::path& p)->std::optional<std::string>{
+        std::error_code e;
+        if(!fs::is_regular_file(fs::symlink_status(p,e))||e||fs::hard_link_count(p,e)!=1||e)return {};
+        std::ifstream in(p,std::ios::binary);if(!in)return {};
+        std::string bytes((std::istreambuf_iterator<char>(in)),{});if(in.bad())return {};
+        return bytes;
+    };
+    const auto oldHash=[&](const fs::path& p)->std::optional<std::string>{
+        if(AssemblySaveFiles::IsFree(p))return std::string{};
+        if(auto bytes=read(p))return Sha256Hex(*bytes);
+        return {};
+    };
+    const auto profile=platform::ConfigDir();
+    if(const Status status=assembly::RecoverAssemblySave(profile);!status)return status;
+    const AssemblySaveTarget save{as.path,target,as.ContextName(),ToUtf8(target.stem()),generator,kernel::GeometryKernelVersion()};
+    AssemblyState& st=*as.assembly;
+    assembly::Assembly prepared=st.assembly;
+    std::error_code ec;
+    // Private temporary stage: no source or target file is touched.
+    const auto prep=profile/PathFromUtf8("assembly-prep-"+assembly::handoff::RandomHex(16));
+    if(!fs::create_directory(prep,ec)||ec)return refuse();
+    struct PrepCleanup{fs::path path;~PrepCleanup(){std::error_code e;fs::remove_all(path,e);}} cleanup{prep};
+    std::vector<assembly::SaveImage> files;
+    std::map<fs::path,doc::Document> rebuilt;
+    std::vector<std::pair<fs::path,std::string>> scratch;
+    const auto expectedMain=oldHash(target);
+    if(!expectedMain)return refuse();
+    std::map<fs::path,fs::path> paths;
+    std::set<fs::path> outputs;
+    const auto normalized=[](const fs::path& p) {
+        std::error_code e;auto a=fs::absolute(p,e);return e?p.lexically_normal():a.lexically_normal();
+    };
+    try {
+        for(Component& c:prepared.components){
+            const auto source=assembly::ResolvePartPath(save.source,c.path);
+            auto* edit=st.EditOf(source);
+            const auto key=normalized(edit?edit->file:source);
+            if(auto it=paths.find(key);it!=paths.end()){c.path=assembly::RelativePartPath(target,it->second);continue;}
+            const auto scratchRoot=normalized(platform::AutosaveDir()/"new-parts"/as.autosaveKey);
+            const auto scratchRel=normalized(source).lexically_relative(scratchRoot);
+            const bool ownedScratch=edit&&edit->created&&!scratchRel.empty()&&!scratchRel.is_absolute()&&*scratchRel.begin()!="..";
+            // Scratch is never a final component, even if the user saves
+            // the assembly in a folder that encloses the profile.
+            const bool beside=!ownedScratch&&assembly::LiesWith(target,source,platform::PartsInSubfolders());
+            fs::path destination=normalized(source);
+            if(!beside){
+                auto name=PathFromUtf8(assembly::CopyName(source,target,save.source));
+                destination=normalized(target.parent_path()/name);
+                for(int n=2;!AssemblySaveFiles::IsFree(destination)||outputs.contains(destination);++n)
+                    destination=normalized(target.parent_path()/
+                        PathFromUtf8(ToUtf8(name.stem())+" ("+std::to_string(n)+")"+ToUtf8(name.extension())));
+            }
+            if(destination==normalized(target)||SameFile(destination,target)||!outputs.insert(destination).second)return refuse();
+            // The input file, if it exists, is read verbatim. Missing new
+            // in-memory parts are fine; missing ordinary linked parts are not.
+            auto disk=read(source);
+            if(!disk && !(edit&&edit->created&&edit->session))return refuse();
+            const auto expected=beside?(disk?std::optional<std::string>{Sha256Hex(*disk)}:
+                AssemblySaveFiles::IsFree(source)?std::optional<std::string>{std::string{}}:std::nullopt):oldHash(destination);
+            if(!expected)return refuse();
+            if(edit&&edit->created&&beside&&!expected->empty())return refuse();
+            const doc::Document* part=edit&&edit->session?&edit->session->doc:st.geometry.PartOf(c.id);
+            std::optional<doc::Document> loaded;
+            if(!part&&save.oldContext!=save.newContext&&disk){
+                auto d=doc::LoadBzc(source);if(!d)return d.GetError();loaded.emplace(std::move(*d));part=&*loaded;
+            }
+            const bool rename=part&&save.oldContext!=save.newContext&&UsesPartContext(*part,save.oldContext);
+            const bool rewrite=rename||(edit&&edit->session&&(edit->created||edit->session->IsModified()||!beside));
+            if(rewrite||!beside){
+                if(protectedPart&&protectedPart(destination))return refuse();
+                std::string image;
+                if(rewrite){
+                    if(!part)return refuse();
+                    auto clone=part->Clone();
+                    // Rebuild a detached copy, never changes live history.
+                    kernel::Model model;model.Rebuild(clone);
+                    if(rename)RenamePartContext(clone,save.oldContext,save.newContext);
+                    std::vector<std::uint8_t> partPreview;
+                    if(auto oldPreview=doc::ReadBzcPreview(source))partPreview=std::move(*oldPreview);
+                    const auto stage=prep/PathFromUtf8(std::to_string(files.size())+".bzc");
+                    if(const Status written=doc::SaveBzc(clone,stage,generator,save.kernelVersion,partPreview);!written)return written;
+                    if(!doc::LoadBzc(stage))return refuse();
+                    auto staged=read(stage);if(!staged)return refuse();image=std::move(*staged);
+                    if(edit&&edit->session)rebuilt.emplace(edit->file,std::move(clone));
+                } else {
+                    if(!disk||!doc::LoadBzc(source))return refuse();
+                    image=std::move(*disk);
+                }
+                files.push_back({destination,std::move(image),!expected->empty(),expected});
+            } else if(!doc::LoadBzc(source))return refuse();
+            if(ownedScratch&&disk&&destination!=normalized(source))
+                scratch.emplace_back(source,Sha256Hex(*disk));
+            paths.emplace(key,destination);
+            c.path=assembly::RelativePartPath(target,destination);
+        }
+        const auto stage=prep/"assembly.bza";
+        if(const Status written=assembly::SaveAssembly(prepared,stage,generator,save.kernelVersion,preview);!written)return written;
+        auto reread=assembly::LoadAssembly(stage,nullptr);
+        if(!reread||reread->components.size()!=prepared.components.size())return refuse();
+        for(std::size_t n=0;n<prepared.components.size();++n)
+            if(reread->components[n].path!=prepared.components[n].path)return refuse();
+        auto staged=read(stage);if(!staged)return refuse();
+        files.push_back({target,std::move(*staged),!expectedMain->empty(),expectedMain});
+        if(const Status written=assembly::SaveAssemblyImages(profile,target,files);!written)return written;
+    } catch(...) {return refuse();}
+    // A disk commit is now durable: don't roll back it if adoption errors.
+    try {
+        for(auto& edit:st.parts)if(edit.session){
+            if(auto it=rebuilt.find(edit.file);it!=rebuilt.end()){
+                edit.session->doc.TakeRebuilt(it->second);
+                edit.session->doc.MarkChanged(0); // rebuild displayed model at the new committed state
+            }
+        }
+        AdoptSavedPartPaths(st,prepared,save);
+        for(const auto& [source,hash]:scratch){
+            if(auto disk=read(source);disk&&Sha256Hex(*disk)==hash){
+                std::error_code e;fs::remove(source,e);
+                if(e)log::Warn("Scratch cleanup failed: {}",ToUtf8(source));
+            }
+        }
+    }
+    catch(...){notes.Error(Tr("Сборка сохранена, но требуется повторное открытие"));return Error{N_("Сборка записана; откройте её заново")};}
+    return Status::Ok();
+}
+
 #endif
 
 std::optional<std::string> BusyPartReason(const Session& owner, const AssemblyState::PartEdit& edit,

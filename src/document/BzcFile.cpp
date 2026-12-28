@@ -1,6 +1,7 @@
 #include "document/BzcFile.h"
 
 #include "core/Log.h"
+#include "core/AtomicFile.h"
 
 #include "core/PathText.h"
 #include "document/DocumentTypes.h"
@@ -66,29 +67,6 @@ Expected<std::string> ReadWholeFile(const std::filesystem::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-enum class WriteResult { Ok, CannotCreate, Failed };
-
-/// Writes `bytes` to `file` and waits until they are on the disk (fsync):
-/// a power cut right after "Сохранено" must not leave the new name over an
-/// empty file — the rename after this is what replaces the old document.
-WriteResult WriteDurably(const std::filesystem::path& file, std::string_view bytes) {
-#if defined(_WIN32)
-    std::FILE* f = _wfopen(file.c_str(), L"wb");
-#else
-    std::FILE* f = std::fopen(file.c_str(), "wb");
-#endif
-    if (!f) return WriteResult::CannotCreate;
-    bool ok = bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
-    ok = std::fflush(f) == 0 && ok;
-#if defined(_WIN32)
-    ok = _commit(_fileno(f)) == 0 && ok;
-#else
-    ok = ::fsync(fileno(f)) == 0 && ok;
-#endif
-    ok = std::fclose(f) == 0 && ok;
-    return ok ? WriteResult::Ok : WriteResult::Failed;
-}
-
 /// Extracts one entry of an in-memory ZIP. Empty optional-like error when missing.
 Expected<std::string> ExtractEntry(mz_zip_archive& zip, const char* name) {
     const int index = mz_zip_reader_locate_file(&zip, name, nullptr, 0);
@@ -140,6 +118,8 @@ Expected<Document> DocumentFromJsonUnguarded(std::string_view text, LoadReport* 
     const Json root = Json::parse(text, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return Error{"Содержимое документа повреждено (не JSON)"};
 
+    if (const auto features = root.find("features"); features != root.end() && !features->is_array())
+        return Error{"Список операций повреждён (ожидался массив)"};
     Document doc;
     // Damage in the file costs the damaged entry, not the part: it is
     // skipped (or given defaults) with a warning, the rest opens.
@@ -284,33 +264,16 @@ Status WriteBzcArchive(const std::filesystem::path& path, std::string_view docum
     const std::unique_ptr<void, decltype(&mz_free)> archive(buffer, mz_free);
     const std::string_view bytes(static_cast<const char*>(archive.get()), size);
 
-    std::filesystem::path temp = path;
-    temp += ".saving";
-    std::error_code ec;
-    switch (WriteDurably(temp, bytes)) {
-    case WriteResult::Ok:
-        break;
-    case WriteResult::CannotCreate: {
+    switch (ReplaceLocalFile(path, bytes)) {
+    case LocalWriteResult::Ok: break;
+    case LocalWriteResult::CannotCreate: {
         std::error_code missing;
         const bool exists = path.parent_path().empty() || std::filesystem::is_directory(path.parent_path(), missing);
         const std::string folder = ToUtf8(path.parent_path());
-        return Error{exists ? std::format("Нет доступа к папке: {}", folder) : std::format("Папки нет: {}", folder)};
+        return Error{exists ? std::format("Нет доступа к папке или временный файл уже занят: {}", folder) : std::format("Папки нет: {}", folder)};
     }
-    case WriteResult::Failed:
-        std::filesystem::remove(temp, ec);   // no half-written ".saving" left beside the document
-        return Error{"Не удалось записать файл (диск заполнен?)"};
-    }
-    // The old file is replaced only now, by a whole new one. On Windows an
-    // antivirus or a cloud folder may hold the old one for a moment: tried again.
-    for (int attempt = 0;; ++attempt) {
-        std::filesystem::rename(temp, path, ec);
-        if (!ec || attempt == 4) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (ec) {
-        log::Warn("Saving {}: rename failed: {}", ToUtf8(path), ec.message());
-        std::filesystem::remove(temp, ec);
-        return Error{std::format("Не удалось заменить файл: {}", ToUtf8(path))};
+    case LocalWriteResult::Failed: return Error{"Не удалось записать файл (диск заполнен?)"};
+    case LocalWriteResult::CannotReplace: return Error{std::format("Не удалось заменить файл: {}", ToUtf8(path))};
     }
     return Status::Ok();
 }
@@ -405,6 +368,9 @@ Expected<Document> LoadBzc(const std::filesystem::path& path, LoadReport* report
     if (archive->formatVersion > kBzcFormatVersion && report)
         report->warnings.push_back("Файл создан более новой версией BreezeCAD. Новые возможности могут не открыться.");
 
+    const Json root=Json::parse(archive->documentJson,nullptr,false);
+    if(!root.is_object() || !root.contains("features") || !root["features"].is_array())
+        return Error{"Файл не содержит корректного списка операций"};
     Expected<Document> doc = DocumentFromJson(archive->documentJson, report);
     if (doc) {
         doc->look.pictures = std::move(archive->pictures);

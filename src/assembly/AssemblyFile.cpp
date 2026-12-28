@@ -1,6 +1,7 @@
 #include "assembly/AssemblyFile.h"
 
 #include "core/PathText.h"
+#include "core/AtomicFile.h"
 #include "document/BzcFile.h"
 #include "document/DocumentTypes.h"
 #include "document/JsonIO.h"
@@ -221,6 +222,8 @@ Expected<Assembly> AssemblyFromJsonUnguarded(std::string_view text, std::vector<
     const Json root = Json::parse(text, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return Error{"Содержимое сборки повреждено (не JSON)"};
 
+    if (const auto components = root.find("components"); components != root.end() && !components->is_array())
+        return Error{"Список компонентов сборки повреждён (ожидался массив)"};
     Assembly a;
     if (const auto info = root.find("assembly"); info != root.end() && info->is_object()) {
         if (!ReadMember(*info, "name", a.info.name)) a.info.name.clear();
@@ -413,6 +416,9 @@ Expected<Assembly> LoadAssembly(const std::filesystem::path& path, std::vector<s
         const doc::DocumentTypeInfo* type = doc::DocumentTypeRegistry::Default().Find(archive->documentType);
         return Error{std::format("Это не сборка, а документ «{}»", type ? type->title : archive->documentType)};
     }
+    const Json root=Json::parse(archive->documentJson,nullptr,false);
+    if(!root.is_object() || !root.contains("components") || !root["components"].is_array())
+        return Error{"Файл не содержит корректного списка компонентов"};
     Expected<Assembly> assembly = AssemblyFromJson(archive->documentJson, warnings);
     if (assembly) assembly->look.pictures = std::move(archive->pictures);
     return assembly;
@@ -499,13 +505,14 @@ GatherResult GatherParts(Assembly& assembly, const fs::path& from, const fs::pat
     GatherResult result;
     std::map<std::string, fs::path> copies;   // source (settled) -> its copy; equal components share it
     // Parts already with the assembly: a copy among them with the same content is used again.
+    const auto alreadyPrepared = [&](const fs::path& f){return folder.independentCopy && folder.prepared && folder.prepared(f);};
     std::vector<fs::path> with;
     for (const Component& c : assembly.components)
-        if (const fs::path file = ResolvePartPath(from, c.path); LiesWith(to, file, folder.subfolders)) with.push_back(file);
+        if (const fs::path file = ResolvePartPath(from, c.path); !folder.independentCopy && LiesWith(to, file, folder.subfolders)) with.push_back(file);
 
     for (Component& c : assembly.components) {
         const fs::path source = ResolvePartPath(from, c.path);
-        if (LiesWith(to, source, folder.subfolders)) {
+        if (alreadyPrepared(source) || (!folder.independentCopy && LiesWith(to, source, folder.subfolders))) {
             c.path = RelativePartPath(to, source);
             continue;
         }
@@ -516,6 +523,7 @@ GatherResult GatherParts(Assembly& assembly, const fs::path& from, const fs::pat
         }
         const std::optional<std::string> bytes = Bytes(source);
         if (!bytes || bytes->empty()) {
+            if(folder.independentCopy)result.ok=false;
             // Not there (or empty): nothing to copy. The component keeps
             // pointing where it did; the assembly shows the part missing.
             result.problems.push_back(std::format("Деталь «{}» не найдена и не скопирована к сборке: {}",
@@ -527,7 +535,7 @@ GatherResult GatherParts(Assembly& assembly, const fs::path& from, const fs::pat
         fs::path copy;
         // A copy made at an earlier save ("Вал - Узел.bzc", "Вал - Узел (2).bzc"), unchanged since.
         const std::string copyStem = ToUtf8(PathFromUtf8(name).stem());
-        for (const fs::path& f : with)
+        if(!folder.independentCopy)for (const fs::path& f : with)
             if (const std::string n = ToUtf8(f.stem()); (n == copyStem || n.starts_with(copyStem + " (")) && Bytes(f) == bytes) {
                 copy = f;
                 break;
@@ -535,7 +543,8 @@ GatherResult GatherParts(Assembly& assembly, const fs::path& from, const fs::pat
         if (copy.empty()) {
             copy = folder.newFile ? folder.newFile(name) : fs::path{};
             bool done = !copy.empty();
-            if (done) {
+            if (done && folder.independentCopy) done=WriteExclusiveDurable(copy,*bytes)==LocalWriteResult::Ok;
+            else if (done) {
                 std::ofstream out(copy, std::ios::binary | std::ios::trunc);
                 out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
                 out.close();

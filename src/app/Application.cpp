@@ -153,6 +153,7 @@ Application::~Application() {
     myModules.reset();   // modules shut down while everything they may touch is still there
     modules::SetCommandHandler({});
     if (myUi) {
+        ClearFilePreviews(); // while the GL context still owns these texture IDs
         ImGui_ImplOpenGL3_Shutdown();
 #if !defined(BZ_MOBILE)
         ImGui_ImplGlfw_Shutdown();
@@ -717,6 +718,7 @@ void Application::LeaveSwitchedDocument(AppContext& app) {
         if (Session* owner = alive(open->Owner())) open->Cancel(app, *owner);
         else open->Drop(app);
     }
+    if (myWorkspace.ShowsHome() || now != myActiveSession) CancelDrawingPicks();
     if (now == myActiveSession) return;
     if (myActiveSession) {
         mySketch.LeaveDocument(alive(myActiveSession));
@@ -792,6 +794,7 @@ void Application::Frame() {
 #else
     ImGui_ImplGlfw_NewFrame();
 #endif
+    BeginFilePreviewFrame();
     ImGui::NewFrame();
     if (myShell.waiting.locked) LockInput();
     probe::BeginFrame();
@@ -812,6 +815,7 @@ void Application::Frame() {
     // Every piece of work below is guarded (app/Recovery.h): a failing tool
     // is closed and the documents put back, the program goes on.
     myRecovery.Remember(app);
+    myRecovery.Run(app, "смена документа", [&] { LeaveSwitchedDocument(app); });
     if (myShell.captureShortcut.empty())
         myRecovery.Run(app, "сочетание клавиш", [&] { myActions.HandleShortcuts(myInput.chords); });
     myInput.chords.clear();
@@ -912,7 +916,7 @@ void Application::Frame() {
         prof::Scope scope("commands");
         for (auto& w : work) {
             myRecovery.Remember(app);
-            myRecovery.Run(app, "действие", w);
+            myRecovery.Run(app, "действие", [&] { LeaveSwitchedDocument(app); w(); });
         }
     }
     if (!work.empty()) myFramesToDraw = std::max(myFramesToDraw, 2);

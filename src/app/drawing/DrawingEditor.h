@@ -25,6 +25,8 @@ bool CanDrawingFromModel(AppContext& app);
 
 /// The drawing's commands (drawing.*), with the others in RegisterActions.
 void RegisterDrawingActions(AppContext& app);
+/// Cancel uncommitted dimension/section/balloon picks when leaving a document.
+void CancelDrawingPicks();
 
 /// The ribbon of a drawing: «Виды» (RibbonTab::Model), «Обозначения»
 /// (Sketch), «Оформление» (View).

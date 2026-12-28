@@ -328,10 +328,9 @@ bool Workspace::SaveTo(Session& session, const std::filesystem::path& requested,
         return true;
     };
 #if !defined(BZ_MOBILE)
-    // A Save As to another directory can prepare its copies without changing this session.
+    // Every distinct Save As prepares independent parts, even in the same folder.
     if (session.assembly && !session.path.empty() &&
-        session.path.parent_path().lexically_normal() != target.parent_path().lexically_normal() &&
-        !SameFile(session.path.parent_path(), target.parent_path())) {
+        session.path.lexically_normal() != target.lexically_normal()) {
         std::vector<std::uint8_t> preview;
         if (previewMaker && ActiveTab() == &session) preview = previewMaker();
         const Status status = SaveAssemblyCopy(session, target, kGenerator, preview, notes);

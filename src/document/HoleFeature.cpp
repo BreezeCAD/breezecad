@@ -44,6 +44,7 @@ void HoleFeature::SaveFields(Json& out) const {
     for (Vec2 c : centres) centreList.push_back(json_io::ToJson(c));
     const std::string_view typeId = json_io::IdOf(kTypeIds, type);
     out["face"]         = json_io::ToJson(face);
+    if (targetBody) out["targetBody"] = json_io::ToJson(targetBody);
     out["centres"]      = std::move(centreList);
     out["holeType"]     = typeId;
     out["throughAll"]   = throughAll;
@@ -101,8 +102,10 @@ Status HoleFeature::LoadFields(const Json& in) {
         f.concentric.push_back(a);
     }
     if (in.contains("sketch") && !json_io::ReadMember(in, "sketch", f.sketch)) return Error{"Отверстие: повреждена ссылка на эскиз"};
+    if (!ReadMember(in, "targetBody", f.targetBody)) return Error{"Отверстие: повреждена ссылка на тело"};
     // Only the type's own fields: id, name and suppressed are already read.
     sketch       = f.sketch;
+    targetBody   = f.targetBody;
     face         = f.face;
     centres      = std::move(f.centres);
     concentric   = std::move(f.concentric);

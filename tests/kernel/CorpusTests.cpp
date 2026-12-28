@@ -13,6 +13,8 @@
 // that changes it updates the file on purpose.
 #include "document/BzcFile.h"
 #include "document/Document.h"
+#include "document/Commands.h"
+#include "document/WorkPlaneFeature.h"
 #include "kernel/Model.h"
 #include "kernel/occt/ModelImpl.h"
 
@@ -153,16 +155,46 @@ TEST_CASE("corpus: every reference part builds as it did when its expectation wa
         REQUIRE(d);
         kernel::Model model;
         model.Rebuild(*d);
-        const json actual = Describe(*d, model);
+        json actual = Describe(*d, model);
         std::filesystem::path expectPath = file;
         expectPath.replace_extension(".expect.json");
-        if (write) {
+        const auto historical = std::filesystem::path(BZ_SOURCE_DIR) / "tests/data/corpus/0.2/thread-counterbore.bzc";
+        const bool suppressedPlaneFixture = file == historical;
+        if (write && !suppressedPlaneFixture) {
             std::ofstream(expectPath, std::ios::binary) << actual.dump(1, '\t') << "\n";
             continue;
         }
         std::ifstream in(expectPath, std::ios::binary);
         REQUIRE_MESSAGE(in.good(), "нет эталона: запишите его BZ_CORPUS_WRITE=1");
-        const json expected = json::parse(in);
+        json expected = json::parse(in);
+        if (suppressedPlaneFixture) {
+            // This original public fixture uses suppression as visibility,
+            // which formerly built from a stale saved workplane. Verify the
+            // raw file explicitly refuses, then compare the independently
+            // specified user repair (activate + hide) against the original
+            // golden topology, area, volume and all other operation states.
+            // Never rewrite the fixture or its old golden expectation.
+            const auto* wp = d->FindAs<doc::WorkPlaneFeature>(ObjectId{21});
+            REQUIRE(wp); REQUIRE(wp->suppressed);
+            REQUIRE(d->Find(ObjectId{24})); REQUIRE(d->Find(ObjectId{29}));
+            CHECK(d->Find(ObjectId{24})->status.state == doc::FeatureState::Warning);
+            CHECK(d->Find(ObjectId{24})->status.message.find("подавлена") != std::string::npos);
+            CHECK(d->Find(ObjectId{29})->status.state == doc::FeatureState::Error);
+            CHECK(model.Volume() < expected["bodies"][0]["volume"].get<double>());
+            doc::Document repaired = d->Clone();
+            doc::History repair;
+            auto active = wp->Clone(); active->suppressed = false; active->hidden = true;
+            repair.Execute(repaired, doc::ReplaceFeature(std::move(active), "QA: activate and hide"));
+            kernel::Model after; after.Rebuild(repaired);
+            actual = Describe(repaired, after);
+            bool planeExpected = false;
+            for (auto& f : expected["features"]) if (f["id"] == 21) {
+                CHECK(f["state"] == "?"); // historical Suppressed enum
+                f["state"] = "ok"; // only the expressly repaired workplane changes status
+                planeExpected = true;
+            }
+            REQUIRE(planeExpected);
+        }
         const std::string difference = Compare(expected, actual);
         CHECK_MESSAGE(difference.empty(), difference);
     }

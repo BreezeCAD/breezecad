@@ -260,7 +260,8 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
             app.notes.Error(Trf("«{}» уже открыт: закройте его вкладку и восстановите копию снова", rec.title));
             return;
         }
-    Expected<std::unique_ptr<Session>> loaded = Workspace::LoadSession(rec.copy, nullptr);
+    std::vector<std::string> warnings;
+    Expected<std::unique_ptr<Session>> loaded = Workspace::LoadSession(rec.copy, &warnings);
     if (!loaded) {
         app.notes.Error(Trf("Копию не удалось открыть: {}", Tr(loaded.GetError().message)));
         return;
@@ -277,7 +278,7 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
     int lostParts = 0;
     if (s.assembly)
         for (const RecoverableDocument::Part& p : rec.parts) {
-            Expected<std::unique_ptr<Session>> part = Workspace::LoadSession(p.copy, nullptr);
+            Expected<std::unique_ptr<Session>> part = Workspace::LoadSession(p.copy, &warnings);
             if (!part) {
                 ++lostParts;
                 continue;
@@ -294,8 +295,21 @@ void RecoverDocument(AppContext& app, const RecoverableDocument& rec) {
     s.untitledName = rec.title;
     // The recovered state is not in the original file.
     if (s.assembly) s.assembly->MarkUnsaved();
+    else if (s.drawing) s.drawing->MarkUnsaved();
     else s.history.MarkUnsaved();
-    app.autosave.Remove(rec);
+    // Keep recovery on disk until a successful Save or an explicit discard.
+    // A partial recovery must leave its original folder untouched, even
+    // after the recovered document is saved independently.
+    for(const auto& warning:warnings)app.notes.Info(Tr(warning));
+    if (!rec.metadataMissing && !rec.partial && lostParts==0 && warnings.empty()) s.autosaveKey=ToUtf8(rec.folder.filename());
+    else {
+        // An older/incomplete generation must not silently overwrite the
+        // current original. Keep component identities absolute until Save As.
+        if (s.assembly) assembly::RebasePaths(s.assembly->assembly,s.path,{});
+        s.path.clear();
+        app.notes.Info(Tr("Открыта резервная копия с неполными сведениями; исходные копии сохранены. Проверьте документ и ссылки и сохраните отдельно."));
+    }
+    s.autosavedRevision=~std::uint64_t{0};
     std::erase_if(app.shell.recoverable, [&](const RecoverableDocument& r) { return r.folder == rec.folder; });
     app.notes.Success(Trf("Восстановлено: {}. Сохраните документ.", rec.title));
 }

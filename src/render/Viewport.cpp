@@ -1,5 +1,6 @@
 #include "render/Viewport.h"
 #include "render/ViewportBodies.h"
+#include "render/PhotoBuffers.h"
 
 #include "core/FaultGuard.h"
 #include "core/Log.h"
@@ -1271,7 +1272,7 @@ struct Viewport::Impl::PhotoJob {
     Handle(V3d_View)                view;
     Handle(Aspect_NeutralWindow)    window;
     Handle(Standard_Transient)      fbo;
-    Image_AlienPixMap               pictures[2];   ///< over black and over white for the transparent background
+    PhotoBuffers                    buffers;       ///< checked CPU passes and preallocated result
     int                             passes = 1, pass = 0;
     int                             tile = 0, tilesX = 1, tilesY = 1, tileSize = 512;
     PhotoState                      state = PhotoState::Running;
@@ -1820,85 +1821,75 @@ std::array<double, 4> Viewport::PhotoFrame(double aspect) const {
 }
 
 namespace {
-/// The pixels OCCT dumped, as an RGBA image (rows top to bottom).
-std::optional<Image> ToImage(const Image_AlienPixMap& pixels) {
-    const bool rgba = pixels.Format() == Image_Format_RGBA;
-    const bool bgra = pixels.Format() == Image_Format_BGRA;
-    if (pixels.IsEmpty() || (!rgba && !bgra)) return std::nullopt;
-    Image out;
-    out.width  = static_cast<int>(pixels.SizeX());
-    out.height = static_cast<int>(pixels.SizeY());
-    out.rgba.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4);
-    for (int y = 0; y < out.height; ++y) {
-        const std::uint8_t* from = pixels.Row(static_cast<std::size_t>(y));
-        std::uint8_t* to = &out.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width) * 4];
-        for (int x = 0; x < out.width; ++x, from += 4, to += 4) {
-            to[0] = bgra ? from[2] : from[0];
-            to[1] = from[1];
-            to[2] = bgra ? from[0] : from[2];
-            to[3] = 255;
-        }
-    }
-    return out;
-}
-} // namespace
-
-namespace {
 constexpr int kPhotoTile = 512;   ///< a tile's side: a few milliseconds each on a weak laptop
 }
 
 bool Viewport::BeginPhoto(const PhotoOptions& o) {
     Impl& m = *myImpl;
     CancelPhoto();
-    if (m.GlContext().IsNull()) m.view->Redraw();
-    if (m.GlContext().IsNull() || o.width < 16 || o.height < 16) return false;
+    if (!PhotoBuffers::Accepts(o.width,o.height) || m.view.IsNull()) return false;
     using Bg = PhotoOptions::Background;
-    auto job = std::make_unique<Impl::PhotoJob>();
-    job->options = o;
-    job->style = m.style;
-    job->live = m.live;
-    job->passes = o.background == Bg::Transparent ? 2 : 1;
-    job->tileSize = kPhotoTile;
-    job->tilesX = (o.width + kPhotoTile - 1) / kPhotoTile;
-    job->tilesY = (o.height + kPhotoTile - 1) / kPhotoTile;
+    std::unique_ptr<Impl::PhotoJob> job;
+    try {
+        if (m.GlContext().IsNull()) m.view->Redraw();
+        if (m.GlContext().IsNull()) return false;
+        job = std::make_unique<Impl::PhotoJob>();
+        job->options = o;
+        job->style = m.style;
+        job->live = m.live;
+        job->passes = o.background == Bg::Transparent ? 2 : 1;
+        // Refuse the full-resolution allocations before creating a graphics view or
+        // changing scene style; a failed buffer cannot leave a published photo job.
+        if (!job->buffers.Prepare(o.width,o.height,job->passes==2)) {
+            m.photoState=PhotoState::Failed;
+            return false;
+        }
+        job->tileSize = kPhotoTile;
+        job->tilesX = (o.width + kPhotoTile - 1) / kPhotoTile;
+        job->tilesY = (o.height + kPhotoTile - 1) / kPhotoTile;
 
-    // The picture's own view: the window's camera, scaled so the picture
-    // holds what the frame outlines (OCCT keeps the shorter side's extent:
-    // the scale is that side in millimetres).
-    job->window = new Aspect_NeutralWindow();
-    job->window->SetVirtual(true);
-    job->window->SetSize(std::min(o.width, kPhotoTile), std::min(o.height, kPhotoTile));
-    job->window->SetNativeHandle(m.occtWindow->NativeHandle());
-    job->view = m.viewer->CreateView();
-    job->view->SetImmediateUpdate(false);
-    job->view->SetWindow(job->window, m.renderingContext);
-    job->view->Camera()->Copy(m.view->Camera());
-    const double aspect = static_cast<double>(o.width) / o.height;
-    const auto frame = PhotoFrame(aspect);
-    const double mmPerPixel = m.view->Camera()->Scale() / (m.width >= m.height ? m.height : m.width);
-    job->view->Camera()->SetScale(std::max(1e-3, (aspect >= 1.0 ? frame[3] : frame[2]) * mmPerPixel));
-    job->view->Camera()->SetAspect(aspect);
-    // As the window draws it, with smoother edges: a picture is looked at closely.
-    Graphic3d_RenderingParams& params = job->view->ChangeRenderingParams();
-    params = m.view->RenderingParams();
-    params.NbMsaaSamples = 8;
-    for (int i = 0; i < 2; ++i) {
-        job->pictures[i].SetTopDown(true);
-        job->pictures[i].InitZero(Image_Format_RGBA, static_cast<std::size_t>(o.width), static_cast<std::size_t>(o.height));
+        // The picture's own view: the window's camera, scaled so the picture
+        // holds what the frame outlines (OCCT keeps the shorter side's extent:
+        // the scale is that side in millimetres).
+        job->window = new Aspect_NeutralWindow();
+        job->window->SetVirtual(true);
+        job->window->SetSize(std::min(o.width, kPhotoTile), std::min(o.height, kPhotoTile));
+        job->window->SetNativeHandle(m.occtWindow->NativeHandle());
+        job->view = m.viewer->CreateView();
+        job->view->SetImmediateUpdate(false);
+        job->view->SetWindow(job->window, m.renderingContext);
+        job->view->Camera()->Copy(m.view->Camera());
+        const double aspect = static_cast<double>(o.width) / o.height;
+        const auto frame = PhotoFrame(aspect);
+        const double mmPerPixel = m.view->Camera()->Scale() / (m.width >= m.height ? m.height : m.width);
+        job->view->Camera()->SetScale(std::max(1e-3, (aspect >= 1.0 ? frame[3] : frame[2]) * mmPerPixel));
+        job->view->Camera()->SetAspect(aspect);
+        // As the window draws it, with smoother edges: a picture is looked at closely.
+        Graphic3d_RenderingParams& params = job->view->ChangeRenderingParams();
+        params = m.view->RenderingParams();
+        params.NbMsaaSamples = 8;
+        // The bodies: shaded, with or without the edges (a see-through style
+        // stays so), in «Живой вид» whatever the window's setting.
+        const DisplayStyle shot = m.style == DisplayStyle::Transparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
+        m.photo = std::move(job);
+        if (shot != m.style) {
+            m.style = shot;
+            m.ApplyStyleAll();
+        }
+        SetLive(true);   // after: UpdateTransparency sees the photo's view too
+        m.floorFor.reset();
+        m.UpdateFloor();
+        m.dirty = true;
+        return true;
+    } catch (const Standard_Failure&) {
+        // This includes failures while constructing the staged OCCT view.
+    } catch (const std::bad_alloc&) { }
+    if (job && !job->view.IsNull()) {
+        try { job->view->Remove(); } catch (...) { }
     }
-    // The bodies: shaded, with or without the edges (a see-through style
-    // stays so), in «Живой вид» whatever the window's setting.
-    const DisplayStyle shot = m.style == DisplayStyle::Transparent ? m.style : o.edges ? DisplayStyle::ShadedWithEdges : DisplayStyle::Shaded;
-    if (shot != m.style) {
-        m.style = shot;
-        m.ApplyStyleAll();
-    }
-    m.photo = std::move(job);
-    SetLive(true);   // after: UpdateTransparency sees the photo's view too
-    m.floorFor.reset();
-    m.UpdateFloor();
-    m.dirty = true;
-    return true;
+    if (m.photo) CancelPhoto();
+    m.photoState=PhotoState::Failed;
+    return false;
 }
 
 void Viewport::Impl::EndPhoto() {
@@ -1906,12 +1897,13 @@ void Viewport::Impl::EndPhoto() {
     std::unique_ptr<PhotoJob> job = std::move(photo);
     if (!job->fbo.IsNull()) job->view->View()->FBORelease(job->fbo);
     job->view->Remove();
+    job->buffers.Clear(); // release any incomplete frame before restoring scene style
     if (job->style != style) {
         style = job->style;
         ApplyStyleAll();
     }
     photoEndLive = job->live;
-    photoDone = std::move(job->result);
+    photoDone = job->state==PhotoState::Done ? std::move(job->result) : std::nullopt;
     photoState = job->state;
     dirty = true;
 }
@@ -1922,23 +1914,23 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
     using Bg = PhotoOptions::Background;
     const PhotoOptions& o = job.options;
     const Handle(Graphic3d_CView)& cview = job.view->View();
-    if (job.fbo.IsNull()) {
-        job.fbo = cview->FBOCreate(std::min(o.width, job.tileSize), std::min(o.height, job.tileSize));
-        if (job.fbo.IsNull()) {
-            job.state = PhotoState::Failed;
-            return;
-        }
-        cview->SetFBO(job.fbo);
-    }
-    // See-through bodies sorted as in the window (it may have just turned live).
-    job.view->ChangeRenderingParams().TransparencyMethod = view->RenderingParams().TransparencyMethod;
-    // The floor: in the picture when asked and the background is not clear.
-    if (!floor.IsNull()) context->SetViewAffinity(floor, job.view, o.floor && o.background != Bg::Transparent);
-    const auto background = [&](Color top, Color bottom) {
-        job.view->SetBgGradientColors(ToQuantity(top), ToQuantity(bottom), Aspect_GradientFillMethod_Vertical, false);
-    };
-    const int tiles = job.tilesX * job.tilesY;
     try {
+        if (job.fbo.IsNull()) {
+            job.fbo = cview->FBOCreate(std::min(o.width, job.tileSize), std::min(o.height, job.tileSize));
+            if (job.fbo.IsNull()) {
+                job.state = PhotoState::Failed;
+                return;
+            }
+            cview->SetFBO(job.fbo);
+        }
+        // See-through bodies sorted as in the window (it may have just turned live).
+        job.view->ChangeRenderingParams().TransparencyMethod = view->RenderingParams().TransparencyMethod;
+        // The floor: in the picture when asked and the background is not clear.
+        if (!floor.IsNull()) context->SetViewAffinity(floor, job.view, o.floor && o.background != Bg::Transparent);
+        const auto background = [&](Color top, Color bottom) {
+            job.view->SetBgGradientColors(ToQuantity(top), ToQuantity(bottom), Aspect_GradientFillMethod_Vertical, false);
+        };
+        const int tiles = job.tilesX * job.tilesY;
         do {
             // Over black, then over white: what changes is the background,
             // by how much tells how see-through a pixel is (exact at smoothed
@@ -1953,14 +1945,22 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
             tile.TileSize = Graphic3d_Vec2i(job.tileSize, job.tileSize);
             tile.Offset = Graphic3d_Vec2i(tx * job.tileSize, ty * job.tileSize);
             const Graphic3d_CameraTile cropped = tile.Cropped();
-            Image_AlienPixMap& picture = job.pictures[job.pass];
+            Image_AlienPixMap& picture = job.buffers.pictures[job.pass];
+            if (!PhotoBuffers::ValidMap(picture,o.width,o.height)) { job.state=PhotoState::Failed; return; }
             Image_PixMap part;
             part.SetTopDown(picture.IsTopDown());
             const int bottom = picture.IsTopDown() ? o.height - (cropped.Offset.y() + cropped.TileSize.y()) : cropped.Offset.y();
-            part.InitWrapper(picture.Format(),
+            if (bottom < 0 || cropped.Offset.x() < 0 || cropped.TileSize.x() <= 0 || cropped.TileSize.y() <= 0 ||
+                bottom + cropped.TileSize.y() > o.height || cropped.Offset.x() + cropped.TileSize.x() > o.width) {
+                job.state = PhotoState::Failed;
+                return;
+            }
+            if (!part.InitWrapper(picture.Format(),
                              picture.ChangeData() + picture.SizeRowBytes() * static_cast<std::size_t>(bottom) +
                                  picture.SizePixelBytes() * static_cast<std::size_t>(cropped.Offset.x()),
-                             static_cast<std::size_t>(cropped.TileSize.x()), static_cast<std::size_t>(cropped.TileSize.y()), picture.SizeRowBytes());
+                             static_cast<std::size_t>(cropped.TileSize.x()), static_cast<std::size_t>(cropped.TileSize.y()), picture.SizeRowBytes())) {
+                job.state=PhotoState::Failed; return;
+            }
             job.view->Camera()->SetTile(cropped);
             cview->FBOChangeViewport(job.fbo, cropped.TileSize.x(), cropped.TileSize.y());
             SetSilhouetteWidth(kSilhouetteWidth * std::min(cropped.TileSize.x(), cropped.TileSize.y()) / std::min(o.width, o.height));
@@ -1975,29 +1975,17 @@ void Viewport::Impl::StepPhoto(double budgetMs) {
                 if (++job.pass == job.passes) break;
             }
         } while (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() < budgetMs);
+        if (job.pass < job.passes) return;
+        job.result=job.buffers.Finish(o.background==Bg::Transparent);
+        job.state=job.result ? PhotoState::Done : PhotoState::Failed;
     } catch (const Standard_Failure& e) {
         log::Error("Viewport: photo failed: {}", e.GetMessageString());
         SetSilhouetteWidth(kSilhouetteWidth);
         job.state = PhotoState::Failed;
-        return;
+    } catch (const std::bad_alloc&) {
+        SetSilhouetteWidth(kSilhouetteWidth);
+        job.state=PhotoState::Failed;
     }
-    if (job.pass < job.passes) return;
-
-    std::optional<Image> out = ToImage(job.pictures[0]);
-    if (out && o.background == Bg::Transparent) {
-        const std::optional<Image> white = ToImage(job.pictures[1]);
-        if (!white || white->rgba.size() != out->rgba.size()) out.reset();
-        else
-            for (std::size_t i = 0; i < out->rgba.size(); i += 4) {
-                const int diff = (white->rgba[i] - out->rgba[i] + white->rgba[i + 1] - out->rgba[i + 1] + white->rgba[i + 2] - out->rgba[i + 2]) / 3;
-                const int alpha = std::clamp(255 - diff, 0, 255);
-                for (int k = 0; k < 3; ++k)
-                    out->rgba[i + k] = alpha > 0 ? static_cast<std::uint8_t>(std::min(255, out->rgba[i + k] * 255 / alpha)) : 0;
-                out->rgba[i + 3] = static_cast<std::uint8_t>(alpha);
-            }
-    }
-    job.result = std::move(out);
-    job.state = job.result ? PhotoState::Done : PhotoState::Failed;
 }
 
 Viewport::PhotoState Viewport::PhotoStatus() const {

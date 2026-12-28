@@ -233,6 +233,27 @@ TEST_CASE("a feature below the end marker deleted and brought back stays rolled 
     CHECK(plate.doc.EndMarker() == 1);
 }
 
+TEST_CASE("part metadata counts as content on edit undo redo but does not dirty geometry") {
+    Plate plate;
+    plate.doc.ClearDirty();
+    const auto dirty=plate.doc.DirtyFrom();
+    const auto before=plate.doc.Revision();
+    History history;
+    auto info=plate.doc.info;info.name="Meta";info.material="Алюминий";
+    history.Execute(plate.doc,SetPartInfo(info));
+    CHECK(plate.doc.Revision()>before);
+    CHECK(plate.doc.DirtyFrom()==dirty);
+    const auto changed=plate.doc.Revision();
+    history.Undo(plate.doc);
+    CHECK(plate.doc.Revision()>changed);
+    CHECK(plate.doc.DirtyFrom()==dirty);
+    const auto undone=plate.doc.Revision();
+    history.Redo(plate.doc);
+    CHECK(plate.doc.Revision()>undone);
+    CHECK(plate.doc.DirtyFrom()==dirty);
+    CHECK(plate.doc.info==info);
+}
+
 TEST_CASE("json round trip keeps the recipe") {
     Plate plate;
     plate.doc.units.length = LengthUnit::Inch;

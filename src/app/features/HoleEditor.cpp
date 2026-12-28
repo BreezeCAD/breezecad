@@ -216,6 +216,7 @@ void HoleEditor::ClickCoaxial(AppContext& app, Session& session, doc::HoleFeatur
         onAxis = cylinder->axisPoint;
     } else if (const auto face = app.viewport.PickFace(at); face && !HasFace(f)) {
         f.face = *face;   // the face first; the round edge or cylinder next
+        if (const auto hit = app.viewport.Pick(at)) f.targetBody = hit->body;
         Changed(session);
         return;
     } else {
@@ -224,6 +225,11 @@ void HoleEditor::ClickCoaxial(AppContext& app, Session& session, doc::HoleFeatur
     }
     if (!HasFace(f)) {
         app.notes.Info(Tr("Сначала щёлкните плоскую грань, на которой будет отверстие"));
+        return;
+    }
+    const auto hit = app.viewport.Pick(at);
+    if (hit && f.targetBody && f.targetBody != hit->body) {
+        app.notes.Info(Tr("Все центры отверстия лежат на одной грани. Чтобы выбрать другую, нажмите «Другая грань»"));
         return;
     }
     if (std::abs(axisDir.Normalized().Dot(f.face.normal)) < 0.999) {
@@ -238,6 +244,7 @@ void HoleEditor::ClickCoaxial(AppContext& app, Session& session, doc::HoleFeatur
         const Vec3 d = axisDir.Normalized();
         at3 = *onAxis + d * ((plane.origin - *onAxis).Dot(plane.normal) / d.Dot(plane.normal));
     }
+    if (hit && !f.targetBody) f.targetBody = hit->body;
     axis.centre = f.centres.size();
     f.centres.push_back(plane.ToLocal(at3));
     f.concentric.push_back(axis);
@@ -251,9 +258,10 @@ void HoleEditor::ClickModel(AppContext& app, Session& session, doc::HoleFeature&
         app.notes.Info(Tr("Отверстие ставится на плоскую грань"));
         return;
     }
-    if (!HasFace(f) || (f.centres.empty() && !OnSamePlane(f.face, *hit->plane, hit->point))) {
+    if (!HasFace(f) || (f.centres.empty() && (!OnSamePlane(f.face, *hit->plane, hit->point) || f.targetBody != hit->body))) {
         f.face = {hit->plane->normal, hit->point};
-    } else if (!OnSamePlane(f.face, *hit->plane, hit->point)) {
+        f.targetBody = hit->body;
+    } else if ((f.targetBody && f.targetBody != hit->body) || !OnSamePlane(f.face, *hit->plane, hit->point)) {
         app.notes.Info(Tr("Все центры отверстия лежат на одной грани. Чтобы выбрать другую, нажмите «Другая грань»"));
         return;
     }
@@ -329,6 +337,7 @@ void HoleEditor::DrawFaceSection(AppContext& app, Session& session, doc::HoleFea
         DrawCentres(app, session, f, width);
         if (ui::LinkButton(ui, "##other-face", Tr("Другая грань"))) {
             f.face = {};
+            f.targetBody = {};
             f.centres.clear();
             f.concentric.clear();
             Changed(session);
@@ -355,6 +364,8 @@ void HoleEditor::DrawSketchChoice(AppContext& app, Session& session, doc::HoleFe
         ImGui::PushID(static_cast<int>(sk->id.value));
         if (ImGui::InvisibleButton("##sketch", {width, h}) && !chosen) {
             f.sketch = sk->id;
+            f.targetBody = {};
+            f.face = {};
             Changed(session);
         }
         const bool hot = ImGui::IsItemHovered();

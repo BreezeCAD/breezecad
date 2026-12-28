@@ -1,11 +1,16 @@
 #include "../Fixtures.h"
 #include "document/BzcFile.h"
+#include "document/Commands.h"
+#include "document/WorkPlaneFeature.h"
+#include "document/ExtrudeFeature.h"
+#include "document/SketchFeature.h"
 #include "document/StandardParts.h"
 #include "document/ThreadFeature.h"
 #include "kernel/Model.h"
 #include "kernel/occt/ModelImpl.h"
 
 #include <BRepGProp.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <GProp_GProps.hxx>
 
 #include <doctest.h>
@@ -295,6 +300,33 @@ TEST_CASE("a chosen standard size wins over the shaft, a cosmetic thread cuts no
     CHECK(doc::StandardSizes().size() == 22);
 }
 
+TEST_CASE("an explicit metric bore cannot thread missing stock or a full thin tube wall") {
+    const auto check = [](double bore, double outer, bool cosmetic, bool valid) {
+        doc::Document d;
+        auto& sk = AddSketch(d);
+        AddCircle(d,sk,{0,0},outer);
+        AddCircle(d,sk,{0,0},bore);
+        AddExtrude(d,sk.id,"1.5");
+        kernel::Model model;
+        model.Rebuild(d);
+        const double before=model.Volume();
+        auto& thread=AddThread(d,bore,"0.5");
+        thread.size=3;
+        thread.cosmetic=cosmetic;
+        model.Rebuild(d);
+        REQUIRE(thread.site);
+        CHECK_FALSE(thread.site->external);
+        CHECK(thread.status.state==(valid ? FeatureState::Ok : FeatureState::Error));
+        if (valid && !cosmetic) CHECK(model.Volume()<before-1e-4);
+        else CHECK(model.Volume()==doctest::Approx(before).epsilon(1e-8));
+    };
+    for (bool cosmetic : {false,true}) {
+        check(1.7,3,cosmetic,false); // bore already exceeds nominal major
+        check(1.25,1.4,cosmetic,false); // full exterior cylinder lies within root
+    }
+    check(1.25,1.65,false,true); // ordinary Ø2.5 M3 drill remains supported
+}
+
 TEST_CASE("an internal thread in a hole under a counterbore builds (made on an iPad)") {
     // The part from the iPad: a blind Ø6.6 hole under a Ø11 counterbore, an
     // M8 thread in it. On Windows (OCCT 7.9.3 of MSYS2) a classifier loaded
@@ -304,6 +336,36 @@ TEST_CASE("an internal thread in a hole under a counterbore builds (made on an i
     REQUIRE(d);
     kernel::Model model;
     model.Rebuild(*d);
+    // This historical document suppressed its construction plane as if it
+    // were hidden. That relied on the former stale-plane behaviour (G04).
+    // Do not change the fixture or silently migrate user data: explicitly
+    // repair the copy as the user would (activate, but hide the plane).
+    auto* plane = d->FindAs<doc::WorkPlaneFeature>(ObjectId{21});
+    auto* sketch = d->FindAs<doc::SketchFeature>(ObjectId{24});
+    auto* extrusion = d->FindAs<doc::ExtrudeFeature>(ObjectId{29});
+    REQUIRE(plane); REQUIRE(sketch); REQUIRE(extrusion);
+    CHECK(plane->suppressed);
+    CHECK(sketch->status.state == FeatureState::Warning);
+    CHECK(extrusion->status.state == FeatureState::Error);
+    CHECK(model.Volume() < 14789.1);
+    doc::History repair;
+    auto active = plane->Clone();
+    active->suppressed = false;
+    active->hidden = true;
+    repair.Execute(*d,doc::ReplaceFeature(std::move(active),"QA: hide instead of suppress"));
+    model.Rebuild(*d);
+    CHECK(d->Find(ObjectId{29})->status.state == FeatureState::Ok);
+    CHECK(model.Volume() == doctest::Approx(14789.1).epsilon(1e-4));
+    repair.Undo(*d); model.Rebuild(*d);
+    CHECK(d->Find(ObjectId{29})->status.state == FeatureState::Error);
+    CHECK(model.Volume() < 14789.1);
+    repair.Redo(*d); model.Rebuild(*d);
+    CHECK(d->Find(ObjectId{29})->status.state == FeatureState::Ok);
+    const auto repairedPath=std::filesystem::temp_directory_path()/"bz-counterbore-repair.bzc";
+    REQUIRE(doc::SaveBzc(*d,repairedPath,"QA"));
+    auto repaired=doc::LoadBzc(repairedPath);std::filesystem::remove(repairedPath);REQUIRE(repaired);
+    kernel::Model cold;cold.Rebuild(*repaired);
+    CHECK(cold.Volume()==doctest::Approx(14789.1).epsilon(1e-4));
     const doc::ThreadFeature* thread = nullptr;
     for (const auto& f : d->Features())
         if (const auto* t = dynamic_cast<const doc::ThreadFeature*>(f.get())) thread = t;
@@ -315,6 +377,26 @@ TEST_CASE("an internal thread in a hole under a counterbore builds (made on an i
     CHECK(thread->site->length == doctest::Approx(3.6));
     // The same on every system: Linux 8.0.1 / 7.6.3, macOS and Windows 7.9.3.
     CHECK(model.Volume() == doctest::Approx(14789.1).epsilon(1e-4));
+}
+
+TEST_CASE("an external metric thread cannot grow undersized stock") {
+    for (double size : {8.0, 10.0}) {
+        for (bool cosmetic : {false, true}) {
+            doc::Document d;
+            auto& sk = AddSketch(d);
+            AddCircle(d, sk, {0, 0}, 3);
+            AddExtrude(d, sk.id, "10");
+            auto& thread = AddThread(d, 3, "1.25");
+            thread.size = size;
+            thread.cosmetic = cosmetic;
+            kernel::Model model;
+            model.Rebuild(d);
+            CHECK(thread.status.state == FeatureState::Error);
+            CHECK(model.Volume() == doctest::Approx(90 * kPi).epsilon(1e-9));
+            REQUIRE(model.GetImpl().bodies.size() == 1);
+            CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());
+        }
+    }
 }
 
 TEST_SUITE_END();

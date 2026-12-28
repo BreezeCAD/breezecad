@@ -266,8 +266,8 @@ public:
     explicit SetPartInfoCommand(PartInfo other) : myOther(std::move(other)) {}
 
     std::string Label() const override { return "Свойства детали"; }
-    void Do(Document& doc) override { std::swap(doc.info, myOther); }
-    void Undo(Document& doc) override { std::swap(doc.info, myOther); }
+    void Do(Document& doc) override { std::swap(doc.info, myOther); doc.TouchMetadata(); }
+    void Undo(Document& doc) override { std::swap(doc.info, myOther); doc.TouchMetadata(); }
 
 private:
     PartInfo myOther;

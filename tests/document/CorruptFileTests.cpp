@@ -96,9 +96,9 @@ TEST_CASE("damage inside one operation keeps it as it was and opens the rest of 
 }
 
 TEST_CASE("B-01: an assembly with fields of the wrong type opens without them, never throws") {
+    CHECK_FALSE(assembly::AssemblyFromJson(R"({"components":5})"));
     const char* samples[] = {
         R"({"assembly":{"name":5}})",
-        R"({"components":5})",
     };
     for (const char* json : samples) {
         CAPTURE(json);

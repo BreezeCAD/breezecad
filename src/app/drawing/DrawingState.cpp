@@ -84,4 +84,19 @@ void DrawingState::RebasePaths(drawing::Drawing& d, const std::filesystem::path&
     }
 }
 
+void DrawingState::RebaseSavedPaths(const std::filesystem::path& target) {
+    if (target == savedAt) return;
+    const auto rebase = [&](std::vector<Step>& steps) {
+        for (auto& step : steps) {
+            auto d = drawing::FromJson(step.json);
+            if (!d) continue; // own snapshots, never external input
+            RebasePaths(*d,savedAt,target);
+            step.json=drawing::ToJson(*d);
+        }
+    };
+    RebasePaths(drawing,savedAt,target);
+    rebase(myUndo);rebase(myRedo);
+    savedAt=target;
+}
+
 } // namespace bz::app

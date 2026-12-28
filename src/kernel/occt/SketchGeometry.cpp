@@ -65,7 +65,8 @@ std::vector<TopoDS_Edge> MakeEdges(const doc::SketchFeature& feature) {
         edges.push_back(BRepBuilderAPI_MakeEdge(a, b).Edge());
     }
     for (const auto& c : sk.circles) {
-        if (c.construction || c.radius < 1e-6) continue;
+        if (c.construction) continue;
+        if (!std::isfinite(c.radius) || c.radius < 1e-6) throw Standard_Failure("circle radius is below the geometric tolerance");
         gp_Ax2 ax = axes;
         ax.SetLocation(world(c.center));
         edges.push_back(BRepBuilderAPI_MakeEdge(gp_Circ(ax, c.radius)).Edge());
@@ -76,7 +77,7 @@ std::vector<TopoDS_Edge> MakeEdges(const doc::SketchFeature& feature) {
         const Vec2 s = sk.PositionOf(a.start) - center;
         const Vec2 e = sk.PositionOf(a.end) - center;
         const double r = s.Length();
-        if (r < 1e-6) continue;
+        if (!std::isfinite(r) || r < 1e-6) throw Standard_Failure("arc radius is below the geometric tolerance");
         double a1 = std::atan2(s.y, s.x);
         double a2 = std::atan2(e.y, e.x);
         if (a2 <= a1) a2 += 2.0 * kPi;

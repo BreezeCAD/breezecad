@@ -41,6 +41,8 @@ public:
     std::uint64_t Revision() const { return myRevision; }
     bool IsModified() const { return myRevision != mySavedRevision; }
     void MarkSaved() { mySavedRevision = myRevision; }
+    void MarkUnsaved() { ++myRevision; }
+    void RebaseSavedPaths(const std::filesystem::path& target);
 
     /// The file the model paths are relative to (the drawing's own file);
     /// empty before the first save — then they are full paths.

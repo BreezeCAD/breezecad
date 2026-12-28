@@ -1611,6 +1611,11 @@
     "Повторить операции по кругу вокруг оси": "Repeat features around an axis",
     "Повторить операции рядами вдоль осей": "Repeat features in rows along axes",
     "Повторяющийся сбой: показана главная страница. Документы открыты во вкладках, работа сохранена в автокопии": "Repeated crash: the home page is shown. Documents are open in tabs, work is saved in autosave copies",
+    "Рабочая плоскость эскиза подавлена: включите её; для визуального скрытия используйте «Скрыть»": "The sketch work plane is suppressed: activate it; use Hide to hide it visually",
+    "Отверстие не удалило материал": "The hole removed no material",
+    "Тело отверстия не найдено или подавлено: выберите грань заново": "Hole body missing or suppressed: select its face again",
+    "Тело отверстия не найдено однозначно: выберите грань заново": "Hole body is ambiguous: select its face again",
+    "Не удалось проверить материал под отверстием": "Could not verify material under the hole",
     "Под отверстием нет материала": "No material under the hole",
     "Под углом": "At angle",
     "Подавить": "Suppress",
@@ -2922,13 +2927,17 @@
     "Сначала примите эскиз этой детали": "Accept this part's sketch first",
     "Снять": "Turn off",
     "Снять адаптивность": "Turn off adaptivity",
-    "Снять адаптивность?": "Turn off adaptivity?"
-  },
-  "Глубина выдавливания недоступна": "Extrusion depth is unavailable",
-  "В формуле можно использовать глубину выдавливания только выше по дереву": "A formula can only use the depth of an extrusion above it in the tree",
-  "Фактическая глубина": "Actual depth",
-  "Параметр для формул: {}": "Formula parameter: {}",
-  "Из геометрии": "From geometry",
-  "Фактическая глубина берётся из геометрии": "Actual depth is measured from geometry",
-  "Это не поверхность полного вращения": "This surface does not span a full revolution"
+    "Снять адаптивность?": "Turn off adaptivity?",
+    "Диаметр вала меньше выбранного номинала резьбы": "Shaft diameter is smaller than the selected nominal thread size",
+    "Глубина выдавливания недоступна": "Extrusion depth is unavailable",
+    "В формуле можно использовать глубину выдавливания только выше по дереву": "A formula can only use the depth of an extrusion above it in the tree",
+    "Фактическая глубина": "Actual depth",
+    "Параметр для формул: {}": "Formula parameter: {}",
+    "Из геометрии": "From geometry",
+    "Фактическая глубина берётся из геометрии": "Actual depth is measured from geometry",
+    "Это не поверхность полного вращения": "This surface does not span a full revolution",
+    "Все документы": "All documents",
+    "Отверстие слишком велико для выбранной резьбы": "The hole is too large for the selected thread",
+    "Недостаточная толщина стенки для выбранной резьбы": "Insufficient wall thickness for the selected thread"
+  }
 }

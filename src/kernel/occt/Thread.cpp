@@ -145,6 +145,51 @@ bool Inside(const TopoDS_Shape& body, const Vec3& p, const Vec3& axis, const Vec
     return inside >= 2;
 }
 
+// A full coaxial exterior cylinder of the same solid within the thread's
+// root radius is a provably insufficient tube wall. Restrict this check to
+// the overlapping engaged length and full cylindrical faces: arbitrary
+// prismatic/partial walls need a separate thickness/section check.
+bool ThinCylindricalWall(const TopoDS_Shape& body, const Layout& l) {
+    constexpr double tol = 1e-6;
+    for (TopExp_Explorer solids(body, TopAbs_SOLID); solids.More(); solids.Next()) {
+        const TopoDS_Shape solid = solids.Current();
+        bool containsSite = false;
+        for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next())
+            if (faces.Current().IsSame(l.site.face)) { containsSite = true; break; }
+        if (!containsSite) continue;
+        for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+            const TopoDS_Face face = TopoDS::Face(faces.Current());
+            const BRepAdaptor_Surface surface(face);
+            if (surface.GetType() != GeomAbs_Cylinder) continue;
+            const gp_Cylinder cyl = surface.Cylinder();
+            const double r = cyl.Radius();
+            if (r <= l.site.radius + tol || r > l.crest + l.depth + tol) continue;
+            const gp_Dir d = cyl.Axis().Direction();
+            if (Vec3{d.X(), d.Y(), d.Z()}.Cross(l.axis).Length() > tol) continue;
+            const gp_Pnt o = cyl.Axis().Location();
+            const Vec3 off = Vec3{o.X(), o.Y(), o.Z()} - l.site.axisPoint;
+            if ((off - l.axis * off.Dot(l.axis)).Length() > tol) continue;
+            double u0, u1, v0, v1;
+            BRepTools::UVBounds(face, u0, u1, v0, v1);
+            if (u1-u0 < 2*kPi-tol) continue;
+            BRepGProp_Face props(face);
+            gp_Pnt at;
+            gp_Vec normal;
+            props.Normal((u0+u1)/2, (v0+v1)/2, at, normal);
+            const Vec3 p = Vec3{at.X(), at.Y(), at.Z()} - l.site.axisPoint;
+            if (Vec3{normal.X(), normal.Y(), normal.Z()}.Dot(p-l.axis*p.Dot(l.axis)) <= 0) continue;
+            double lo=1e300, hi=-1e300;
+            for (TopExp_Explorer vertices(face, TopAbs_VERTEX); vertices.More(); vertices.Next()) {
+                const gp_Pnt v = BRep_Tool::Pnt(TopoDS::Vertex(vertices.Current()));
+                const double z=(Vec3{v.X(),v.Y(),v.Z()}-l.site.axisPoint).Dot(l.axis);
+                lo=std::min(lo,z); hi=std::max(hi,z);
+            }
+            if (std::min(hi,l.end)-std::max(lo,l.begin)>tol) return true;
+        }
+    }
+    return false;
+}
+
 Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     if (!f.face) return Error{"Щёлкните цилиндрическую грань: вал или стенку отверстия"};
     for (const Parameter* p : {&f.pitch, &f.length})
@@ -164,8 +209,17 @@ Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     // it, a hole bored out to its minor diameter.
     l.crest = s.radius;
     if (f.size > 0) l.crest = s.external ? f.size / 2 : f.size / 2 - l.depth;
+    // Cutting a thread cannot add the missing crest material. The old
+    // implementation accepted a groove completely outside a smaller shaft.
+    if (s.external && f.size > 0 && s.radius + 1e-6 < l.crest)
+        return Error{"Диаметр вала меньше выбранного номинала резьбы"};
     if (l.crest <= 1e-3) return Error{"Шаг слишком крупный для такого диаметра"};
     if (s.external && l.depth >= l.crest * 0.9) return Error{"Шаг слишком крупный для такого диаметра"};
+    // A standard tap can enlarge a smaller hole but cannot add back absent
+    // material. An ordinary drill above the basic minor diameter remains
+    // allowed; a hole already at/beyond the nominal major cannot be threaded.
+    if (!f.legacyProfile && f.size > 0 && !s.external && s.radius >= f.size / 2 - 1e-6)
+        return Error{"Отверстие слишком велико для выбранной резьбы"};
     const double faceLength = s.hi - s.lo;
     double length = faceLength;
     if (!f.fullLength) {
@@ -214,6 +268,8 @@ Expected<Layout> Plan(const TopoDS_Shape& body, const doc::ThreadFeature& f) {
     if (length >= faceLength - 1e-9) l.end += open(l.end, 1) ? l.pitch : -l.half;
     if (l.end - l.begin < l.pitch) return Error{"Грань слишком короткая для резьбы с таким шагом"};
     if ((l.end - l.begin) / l.pitch > 1000) return Error{"Слишком много витков (больше 1000)"};
+    if (!f.legacyProfile && f.size > 0 && !s.external && ThinCylindricalWall(body, l))
+        return Error{"Недостаточная толщина стенки для выбранной резьбы"};
     return l;
 }
 

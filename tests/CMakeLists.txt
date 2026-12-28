@@ -9,6 +9,10 @@ add_executable(bz_tests
     app/SectionTests.cpp
     app/ExtrudeDirectionTests.cpp
     app/ProjectIntoTests.cpp
+    app/DrawingRecoveryTests.cpp
+    app/RecoveryStoreTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/AutosaveStore.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/drawing/DrawingState.cpp
     # The app is an executable; its OCCT-free pieces are compiled in directly.
     ${PROJECT_SOURCE_DIR}/src/app/Format.cpp
     ${PROJECT_SOURCE_DIR}/src/app/NewTemplates.cpp
@@ -43,10 +47,12 @@ add_executable(bz_tests
     core/ImageTests.cpp
     core/PathTextTests.cpp
     core/SourceRulesTests.cpp
+    app/TransientUiTests.cpp
     document/AppearanceTests.cpp
     document/CorruptFileTests.cpp
     document/DocumentTests.cpp
     document/SaveTests.cpp
+    document/PersistenceSafetyTests.cpp
     document/StandardPacksTests.cpp
     kernel/AssemblyDesignTests.cpp
     kernel/ChangeDialogTests.cpp
@@ -69,6 +75,8 @@ add_executable(bz_tests
     kernel/ExtrudeToCurvedTests.cpp
     kernel/RegressionOpenTests.cpp
     kernel/ModelTests.cpp
+    kernel/GeometrySafetyTests.cpp
+    kernel/MeshExportWriteTests.cpp
     kernel/PatternTests.cpp
     kernel/ProjectionTests.cpp
     kernel/SketchSourceTests.cpp
@@ -107,7 +115,7 @@ if(TARGET bz_render AND NOT ANDROID AND NOT IOS)   # the app's pieces: desktop o
     # The assembly as the program runs it (solving, adaptivity, undo): its
     # state and the part sessions in it, without a window.
     target_sources(bz_tests PRIVATE app/AssemblyAdaptTests.cpp app/ChangeQueueTests.cpp app/DrawingSessionTests.cpp
-        render/FloorShadowTests.cpp
+        render/FloorShadowTests.cpp render/PhotoBuffersTests.cpp
         ${PROJECT_SOURCE_DIR}/src/app/AssemblyState.cpp
         ${PROJECT_SOURCE_DIR}/src/app/Session.cpp
         ${PROJECT_SOURCE_DIR}/src/app/drawing/DrawingState.cpp

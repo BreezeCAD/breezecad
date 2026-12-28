@@ -90,15 +90,53 @@ TEST_CASE("counterbore and countersink") {
 TEST_CASE("the hole follows its face when the part gets thicker") {
     Plate p;
     auto& hole = p.AddHole(HoleType::Simple, false);
+    kernel::Model model;
+    model.Rebuild(p.d);
+    REQUIRE(hole.status.state == FeatureState::Ok);
+    CHECK(hole.targetBody==p.extrude->id);   // unique original face is bound on the first valid build
     p.extrude->distance.expression = "40";
     p.d.MarkChanged(1);
-    kernel::Model model;
     model.Rebuild(p.d);
     REQUIRE(hole.status.state == FeatureState::Ok);
     CHECK(120.0 * 80.0 * 40.0 - model.Volume() == doctest::Approx(kPi * 25 * 10).epsilon(1e-4));
     const auto box = model.BoundingBox();
     REQUIRE(box);
     CHECK(box->max.z == doctest::Approx(40.0).epsilon(1e-3));
+    // A previous reader could save a stale plane after stock grew. The
+    // original location remains within the uniquely identified single stock
+    // and projects to its trimmed top. Preserve the actual legacy geometry.
+    Plate legacy;
+    auto& unbound=legacy.AddHole(HoleType::Simple,false);
+    legacy.extrude->distance.expression="40";legacy.d.MarkChanged(1);
+    kernel::Model before;before.Rebuild(legacy.d);
+    REQUIRE(unbound.status.state==FeatureState::Ok);
+    CHECK(unbound.targetBody==legacy.extrude->id);
+    CHECK(unbound.face.point.z==doctest::Approx(40));
+    CHECK(before.Volume()==doctest::Approx(model.Volume()));
+}
+
+TEST_CASE("legacy hole binding refuses stale exterior or an alternative stock lineage") {
+    // Exterior plane along the same axis is not evidence of ownership.
+    Plate outside;
+    auto& exterior=outside.AddHole(HoleType::Simple,false);
+    exterior.face.point.z=50;
+    kernel::Model m;m.Rebuild(outside.d);
+    CHECK(exterior.status.state==FeatureState::Error);
+    CHECK_FALSE(exterior.targetBody);
+    CHECK(exterior.face.point.z==doctest::Approx(50));
+    CHECK(m.Volume()==doctest::Approx(kBox));
+    // The old hole point is inside the current stock, but a suppressed
+    // second possible stock creator means history cannot identify its owner.
+    Plate ambiguous;
+    auto& profile=AddSketch(ambiguous.d);AddRect(ambiguous.d,profile,{-20,-20},{20,20});
+    auto& other=AddExtrude(ambiguous.d,profile.id,"40");other.suppressed=true;
+    auto& old=ambiguous.AddHole(HoleType::Simple,false);old.face.point.z=20;
+    kernel::Model n;n.Rebuild(ambiguous.d);
+    CHECK(old.status.state==FeatureState::Error);
+    CHECK_FALSE(old.targetBody);
+    CHECK(old.face.point.z==doctest::Approx(20));
+    CHECK(n.Volume()==doctest::Approx(kBox));
+
 }
 
 TEST_CASE("bad hole sizes are errors") {
@@ -183,7 +221,12 @@ TEST_CASE("a hole coaxial with a round edge sits on its axis and follows it") {
     auto& hole = b.AddHole();
     kernel::Model model;
     model.Rebuild(b.d);
-    REQUIRE(hole.status.state == FeatureState::Ok);
+    // The manual centre (0,0) on the z=30 plane is outside the boss.
+    // It used to be a silent no-op, not a successful hole. Selecting the
+    // real coaxial rim below repairs it and must still drill the boss.
+    CHECK(hole.status.state == FeatureState::Error);
+    CHECK(model.Volume() == doctest::Approx(120.0 * 80.0 * 10.0 + kPi * 25.0 * 20.0).epsilon(1e-4));
+    CHECK_FALSE(hole.targetBody);
     // The rim as the kernel describes it (as a click would give it).
     hole.concentric = {doc::HoleAxis{0, TopRim({20, 10}), std::nullopt}};
     b.d.MarkChanged(static_cast<std::size_t>(b.d.IndexOf(hole.id)));
@@ -384,6 +427,8 @@ TEST_CASE("holes from a sketch: at its circles' centres, following the sketch") 
     doc::HoleFeature back;
     REQUIRE(back.LoadFields(j));
     CHECK(back.sketch == sk.id);
+    CHECK(back.targetBody == p.extrude->id);
+    CHECK(back.Dependencies() == std::vector<ObjectId>{sk.id, p.extrude->id});
 }
 
 TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#27)") {
@@ -396,7 +441,9 @@ TEST_CASE("a manual hole group cannot silently drop a drill outside the stock (#
         p.d.MarkChanged(2);
         model.Rebuild(p.d);
         INFO(hole.status.message);
-        CHECK(hole.Dependencies().empty());   // part.tree omits uses for manual centres
+        // A manual hole has no sketch dependency, but once successfully
+        // bound its material owner must be reported even after a later error.
+        CHECK(hole.Dependencies() == (hole.targetBody ? std::vector<ObjectId>{p.extrude->id} : std::vector<ObjectId>{}));
         REQUIRE(hole.centres.size() == 2);
         REQUIRE(model.GetImpl().bodies.size() == 1);
         CHECK(BRepCheck_Analyzer(model.GetImpl().bodies.front().shape).IsValid());

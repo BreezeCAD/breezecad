@@ -73,6 +73,7 @@
 #include <Message_Messenger.hxx>
 #include <Message_Printer.hxx>
 #include <unordered_map>
+#include <unordered_set>
 #include <format>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
@@ -89,6 +90,16 @@ namespace bz::kernel {
 namespace {
 
 using doc::FeatureState;
+// A cached shape alone never proves that an input is still part of the current
+// recipe. Require an existing active predecessor with a usable result.
+bool PriorReady(const doc::Document& doc, ObjectId source, ObjectId consumer, bool allowWarning = false) {
+    const auto* feature = doc.Find(source);
+    const int at = doc.IndexOf(source), end = doc.IndexOf(consumer);
+    return feature && at >= 0 && end >= 0 && at < end && doc.IsActive(static_cast<std::size_t>(at)) &&
+           !feature->suppressed && (feature->status.state == FeatureState::Ok ||
+                                    (allowWarning && feature->status.state == FeatureState::Warning));
+}
+
 
 /// Length that surely crosses every body, for "through all".
 double ThroughAllLength(const std::vector<Body>& bodies, const Frame& frame) {
@@ -144,18 +155,50 @@ bool Meets(const TopoDS_Shape& body, const TopoDS_Shape& tool, bool touching) {
     }
 }
 
+// Material volume exists only in closed solid subshapes. A naked face
+// or a standalone shell can integrate to a nonzero signed volume in OCCT.
+bool ClosedSolid(const TopoDS_Shape& solid) {
+    if (solid.ShapeType() != TopAbs_SOLID) return false;
+    bool shell = false;
+    for (TopExp_Explorer it(solid, TopAbs_SHELL); it.More(); it.Next()) {
+        shell = true;
+        if (!BRep_Tool::IsClosed(it.Current())) return false;
+    }
+    return shell;
+}
+
+bool MaterialBody(const Body& body) {
+    if (body.mesh || body.shape.IsNull()) return false;
+    bool solid = false;
+    for (TopExp_Explorer it(body.shape, TopAbs_SOLID); it.More(); it.Next()) {
+        solid = true;
+        if (!ClosedSolid(it.Current())) return false;
+    }
+    // Mixed solid + bare sheet is not one material Boolean argument.
+    return solid && !TopExp_Explorer(body.shape, TopAbs_FACE, TopAbs_SOLID).More();
+}
+
+void MaterialVolume(const TopoDS_Shape& shape, GProp_GProps& result) {
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
+        if (!ClosedSolid(it.Current())) continue;
+        GProp_GProps part;
+        BRepGProp::VolumeProperties(it.Current(), part, true);
+        result.Add(part);
+    }
+}
+
 /// Indices of the bodies `tool` acts on (see Meets), in body order.
 std::vector<std::size_t> BodiesMet(const std::vector<Body>& bodies, const TopoDS_Shape& tool, bool touching) {
     std::vector<std::size_t> out;
     for (std::size_t i = 0; i < bodies.size(); ++i)
-        if (!bodies[i].mesh && Meets(bodies[i].shape, tool, touching)) out.push_back(i);
+        if (MaterialBody(bodies[i]) && Meets(bodies[i].shape, tool, touching)) out.push_back(i);
     return out;
 }
 
 /// The most recent body an operation on solids can change (not a mesh).
 Body* LastSolid(std::vector<Body>& bodies) {
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it)
-        if (!it->mesh) return &*it;
+        if (MaterialBody(*it)) return &*it;
     return nullptr;
 }
 const Body* LastSolid(const std::vector<Body>& bodies) { return LastSolid(const_cast<std::vector<Body>&>(bodies)); }
@@ -208,7 +251,9 @@ std::optional<double> MeasureExtrusionDepth(const doc::ExtrudeFeature& extrusion
     try {
         TopoDS_Shape measured = tool;
         if (extrusion.extent == doc::ExtentType::ThroughAll) {
-            const TopoDS_Shape material = AllSolids(bodies);
+            std::vector<Body> stock;
+            for (const Body& b : bodies) if (MaterialBody(b)) stock.push_back(b);
+            const TopoDS_Shape material = AllSolids(stock);
             if (material.IsNull()) return std::nullopt;
             const auto overlap = occt::ApplyBoolean(material, tool, doc::BooleanOp::Intersect);
             if (!overlap) return std::nullopt;
@@ -266,7 +311,7 @@ void CombineSolid(ObjectId id, doc::BooleanOp op, const TopoDS_Shape& tool, Mode
         bool reached = false, partial = false;
         std::optional<Vec3> sliver;
         for (Body& body : bodies) {
-            if (body.mesh) continue;   // a mesh is not cut: it stays as a reference
+            if (!MaterialBody(body)) continue;   // open surfaces and meshes are references, not stock
             Bnd_Box box;
             BRepBndLib::Add(body.shape, box);
             if (box.IsVoid() || toolBox.IsVoid()) continue;
@@ -360,12 +405,21 @@ void ApplyLoft(doc::LoftFeature& f, Model::Impl& impl, std::vector<Body>& bodies
     for (ObjectId id : f.sections) {
         const auto* sketch = doc.FindAs<doc::SketchFeature>(id);
         const auto profile = impl.sketches.find(id);
-        if (!sketch || profile == impl.sketches.end() || sketch->status.state == FeatureState::Error) {
+        if (!sketch || profile == impl.sketches.end() || !PriorReady(doc, id, f.id)) {
             f.status = {FeatureState::Error, "Сечение лофта не найдено или содержит ошибки"};
             return;
         }
         const std::vector<TopoDS_Face> faces = occt::SelectFaces(profile->second, {});
         if (faces.size() != 1) {
+            f.status = {FeatureState::Error, std::format("В «{}» должен быть ровно один замкнутый контур", sketch->name)};
+            return;
+        }
+        // A selected annular region is one face but has several boundary wires.
+        // Through-sections builder currently only supports one contour: do not
+        // discard an inner hole and manufacture a solid instead.
+        int wires = 0;
+        for (TopExp_Explorer it(faces.front(), TopAbs_WIRE); it.More(); it.Next()) ++wires;
+        if (wires != 1) {
             f.status = {FeatureState::Error, std::format("В «{}» должен быть ровно один замкнутый контур", sketch->name)};
             return;
         }
@@ -391,7 +445,7 @@ void ApplySketchSolid(const doc::SketchSolidFeature& f, Model::Impl& impl, std::
         status = {FeatureState::Error, "Эскиз операции не найден"};
         return;
     }
-    if (sketch->status.state == FeatureState::Error || sketch->status.state == FeatureState::NotComputed) {
+    if (!PriorReady(doc, f.sketch, f.id)) {
         status = {FeatureState::Error, "Эскиз операции содержит ошибки"};
         return;
     }
@@ -456,7 +510,7 @@ void ApplyEdgeFeature(const doc::EdgeFeature& f, std::vector<Body>& bodies, doc:
     bool targetHasAmbiguousEdges = false;
     double bestMiss = 1e300;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
-        if (it->mesh) continue;
+        if (!MaterialBody(*it)) continue;
         std::vector<TopoDS_Edge> found;
         std::vector<std::size_t> which;
         double miss = 0;
@@ -518,7 +572,7 @@ void ApplyToBody(std::vector<Body>& bodies, doc::FeatureStatus& status, const ch
     }
     double best = 1e300;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it)
-        if (const double m = it->mesh ? 1e300 : miss(it->shape); m < best - 1e-6) {
+        if (const double m = MaterialBody(*it) ? miss(it->shape) : 1e300; m < best - 1e-6) {
             best = m;
             target = &*it;
         }
@@ -546,7 +600,7 @@ void ApplyThread(doc::ThreadFeature& thread, Model::Impl& impl, std::vector<Body
     }
     if (thread.face)
         for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
-            if (it->mesh) continue;
+            if (!MaterialBody(*it)) continue;
             if (const auto site = occt::FindThreadSite(it->shape, *thread.face)) {
                 thread.site = doc::ThreadFeature::Site{site->external, site->nominal, site->length};
                 target = &*it;
@@ -591,7 +645,7 @@ void ApplyCopies(const doc::CopyFeature& f, const std::vector<gp_Trsf>& placemen
     preview = {};
     for (ObjectId source : f.sources) {
         const auto tool = impl.tools.find(source);
-        if (tool == impl.tools.end()) {
+        if (tool == impl.tools.end() || !PriorReady(doc, source, f.id, true)) {
             const doc::Feature* sf = doc.Find(source);
             status = {FeatureState::Error, std::format("«{}» нельзя скопировать: копируются операции без ошибок, которые добавляют или вырезают материал "
                                                        "(выдавливание, вращение, сдвиг, лофт, пружина, отверстие, резьба, массив, зеркало); "
@@ -667,7 +721,7 @@ Expected<std::vector<gp_Trsf>> PatternPlacements(const doc::PatternFeature& f, c
     Vec3 base{}, a = doc::AxisDirection(f.axis);
     if (f.workAxis) {
         const auto* wa = doc.FindAs<doc::WorkAxisFeature>(f.workAxis);
-        if (!wa || !wa->line) return Error{"Рабочая ось массива не построена"};
+        if (!wa || !wa->line || !PriorReady(doc, f.workAxis, f.id)) return Error{"Рабочая ось массива не построена"};
         base = wa->line->first;
         a = wa->line->second;
     }
@@ -683,9 +737,9 @@ Expected<std::vector<gp_Trsf>> PatternPlacements(const doc::PatternFeature& f, c
 }
 
 /// Frame of an origin plane or of a placed work plane; nullopt otherwise.
-std::optional<Frame> PlaneOf(ObjectId id, const doc::Document& doc) {
+std::optional<Frame> PlaneOf(ObjectId id, const doc::Document& doc, ObjectId consumer) {
     if (const auto origin = doc::origin::PlaneFrame(id)) return origin;
-    if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(id); wp && wp->frame) return wp->frame;
+    if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(id); wp && wp->frame && PriorReady(doc, id, consumer)) return wp->frame;
     return std::nullopt;
 }
 
@@ -793,7 +847,7 @@ void PlaceWorkPoint(doc::WorkPointFeature& wp, const doc::Document& doc, const s
                 for (auto it = bodies.rbegin(); it != bodies.rend() && !line; ++it) line = occt::ResolveLine(*wp.edge, it->shape);
             }
             if (!line) return fail("Щёлкните прямое ребро или рабочую ось");
-            const std::optional<Frame> plane = PlaneOf(wp.plane, doc);
+            const std::optional<Frame> plane = PlaneOf(wp.plane, doc, wp.id);
             if (!plane) return fail("Выберите плоскость");
             const double along = line->second.Dot(plane->normal);
             if (std::abs(along) < 1e-9) return fail("Линия параллельна плоскости — пересечения нет");
@@ -834,7 +888,7 @@ void PlaceWorkAxis(doc::WorkAxisFeature& wa, const doc::Document& doc, const std
             break;
         }
         case doc::WorkAxisMethod::Planes: {
-            const std::optional<Frame> a = PlaneOf(wa.plane1, doc), b = PlaneOf(wa.plane2, doc);
+            const std::optional<Frame> a = PlaneOf(wa.plane1, doc, wa.id), b = PlaneOf(wa.plane2, doc, wa.id);
             if (!a || !b) return fail("Выберите две плоскости");
             const Vec3 dir = a->normal.Cross(b->normal);
             const double len2 = dir.Dot(dir);
@@ -868,7 +922,7 @@ void ApplySection(doc::SectionFeature& section, const doc::Document& doc, std::v
             return;
         }
     } else {
-        plane = PlaneOf(section.plane, doc);
+        plane = PlaneOf(section.plane, doc, section.id);
     }
     if (!plane) {
         section.status = {FeatureState::Error, "Выберите плоскость или плоскую грань сечения"};
@@ -903,7 +957,7 @@ void ApplySection(doc::SectionFeature& section, const doc::Document& doc, std::v
 /// The reflection of a mirror, about an origin plane, a work plane or a
 /// flat face of a body.
 Expected<gp_Trsf> MirrorPlacement(const doc::MirrorFeature& f, const doc::Document& doc, const std::vector<Body>& bodies) {
-    std::optional<Frame> plane = f.plane ? PlaneOf(f.plane, doc) : std::nullopt;
+    std::optional<Frame> plane = f.plane ? PlaneOf(f.plane, doc, f.id) : std::nullopt;
     if (!f.plane && f.face.IsSet()) {
         for (auto it = bodies.rbegin(); it != bodies.rend() && !plane; ++it) plane = occt::ResolvePlaneFrame(it->shape, f.face);
         if (!plane) return Error{"Грань плоскости зеркала не найдена: выберите плоскость заново"};
@@ -931,7 +985,7 @@ void PlaceWorkPlane(doc::WorkPlaneFeature& wp, const doc::Document& doc, const s
             return std::nullopt;
         }
         if (const auto originPlane = doc::origin::PlaneFrame(base)) return originPlane;
-        if (const auto* other = doc.FindAs<doc::WorkPlaneFeature>(base); other && other->frame) return other->frame;
+        if (const auto* other = doc.FindAs<doc::WorkPlaneFeature>(base); other && other->frame && PriorReady(doc, base, wp.id)) return other->frame;
         return std::nullopt;
     };
     if (wp.method == WorkPlaneMethod::Tangent) {
@@ -1203,18 +1257,18 @@ bool UpdateProjections(doc::SketchFeature& sk, const std::vector<Body>& bodies, 
 /// Returns false when the face is gone (the sketch then stays where it was).
 bool FollowSupport(doc::SketchFeature& sk, const doc::Document& doc, const std::vector<Body>& bodies) {
     doc::SketchPlacement& p = sk.placement;
-    if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(p.support); wp && wp->frame) {
+    if (const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(p.support)) {
+        if (!wp->frame || !PriorReady(doc, p.support, sk.id)) return false;
         p.frame = *wp->frame;
         return true;
     }
-    if (!p.onFace || !p.face.IsSet()) return true;
+    if (!p.onFace || !p.face.IsSet())
+        return !p.support || doc::origin::PlaneFrame(p.support).has_value();
     // The face was made by `support`: with that feature suppressed or rolled
     // back the face is gone, and a portrait match anywhere else is another
     // face (a sketch on a suppressed boss took the plate's top, 10 mm lower).
-    if (const doc::Feature* support = doc.Find(p.support)) {
-        const int at = doc.IndexOf(p.support);
-        if (support->suppressed || (at >= 0 && !doc.IsActive(static_cast<std::size_t>(at)))) return false;
-    }
+    if (p.support && !doc::origin::PlaneFrame(p.support) &&
+        !PriorReady(doc, p.support, sk.id, true)) return false;
     for (auto it = bodies.rbegin(); it != bodies.rend(); ++it)
         if (const auto plane = occt::ResolvePlaneFrame(it->shape, p.face)) {
             // The face's clean plane (FaceMatch), not the normal stored when
@@ -1392,9 +1446,10 @@ void ApplyFlange(doc::FlangeFeature& f, Model::Impl& impl, std::vector<Body>& bo
 /// it, whichever is nearer (a sketch on the bottom face of a plate faces into it).
 Status HoleCentresFromSketch(const TopoDS_Shape& body, const doc::Document& doc, const Model::Impl& impl, doc::HoleFeature& hole) {
     const auto* sk = doc.FindAs<doc::SketchFeature>(hole.sketch);
-    if (!sk || sk->status.state == FeatureState::Error) return Error{"Эскиз отверстия не найден или с ошибками"};
+    if (!sk || !PriorReady(doc, hole.sketch, hole.id)) return Error{"Эскиз отверстия не найден или с ошибками"};
     const auto solved = impl.sketches.find(hole.sketch);
-    const Frame& frame = solved != impl.sketches.end() ? solved->second.frame : sk->placement.frame;
+    if (solved == impl.sketches.end()) return Error{"Эскиз отверстия не построен"};
+    const Frame& frame = solved->second.frame;
     std::vector<Vec3> world;
     for (const sketch::Circle& c : sk->sketch.circles)
         if (!c.construction) world.push_back(frame.ToWorld(sk->sketch.PositionOf(c.center)));
@@ -1420,6 +1475,129 @@ Status HoleCentresFromSketch(const TopoDS_Shape& body, const doc::Document& doc,
     return Status::Ok();
 }
 
+// A legacy face inside a single extrude-founded lineage may represent a
+// thickness increase made before the owner id was introduced. Restrict this
+// migration to the recipe classes for which the sole material creator is
+// unambiguous: one NewBody extrusion, its successful joins, sketches, planes
+// and already-built holes. Any alternative (even suppressed) or unsupported
+// creator is not a proof of ownership. Geometry must independently support
+// the old point and its normal projection onto one actual trimmed face.
+bool LegacyHoleStock(const doc::Document& doc, const doc::HoleFeature& hole, const Body& body) {
+    bool creator = false;
+    for (const auto& feature : doc.Features()) {
+        if (feature->id == hole.id) break;
+        if (dynamic_cast<const doc::SketchFeature*>(feature.get()) ||
+            dynamic_cast<const doc::WorkPlaneFeature*>(feature.get())) continue;
+        if (!PriorReady(doc, feature->id, hole.id)) return false;
+        if (const auto* ex = dynamic_cast<const doc::ExtrudeFeature*>(feature.get())) {
+            if (ex->operation == doc::BooleanOp::NewBody) {
+                if (creator || ex->id != body.id) return false;
+                creator = true;
+            } else if (!creator || ex->operation != doc::BooleanOp::Join) return false;
+        } else if (!creator || !dynamic_cast<const doc::HoleFeature*>(feature.get())) return false;
+    }
+    if (!creator || !hole.face.IsSet() || hole.face.curved) return false;
+    TopExp_Explorer solids(body.shape, TopAbs_SOLID);
+    if (!solids.More()) return false;
+    const auto solid = solids.Current();
+    solids.Next();
+    if (solids.More()) return false;
+    const Vec3 point = hole.face.point;
+    BRepClass3d_SolidClassifier classifier(solid, gp_Pnt(point.x, point.y, point.z), 1e-7);
+    if (classifier.State() != TopAbs_IN) return false;
+    const auto face = occt::ResolveFace(body.shape, hole.face);
+    const auto plane = occt::ResolvePlaneFrame(body.shape, hole.face);
+    if (!face || !plane) return false;
+    const double growth = (plane->origin - point).Dot(plane->normal);
+    if (!(growth > 1e-6)) return false;
+    const Vec3 projected = point + plane->normal * growth;
+    if (DistanceTo(*face, projected) > 1e-6) return false;
+    // The chosen face must be the first boundary reached outwards, not a
+    // remote coplanar portrait beyond a pocket or another wall.
+    IntCurvesFace_ShapeIntersector ray;
+    ray.Load(solid, 1e-7);
+    const Vec3 n = plane->normal;
+    ray.Perform(gp_Lin(gp_Pnt(point.x, point.y, point.z), gp_Dir(n.x, n.y, n.z)), 1e-7, growth + 1e-6);
+    if (!ray.IsDone() || ray.NbPnt() != 1) return false;
+    return ray.Face(1).IsSame(*face) && std::abs(ray.WParameter(1) - growth) <= 1e-6;
+}
+
+/// A hole follows its own body, not the closest portrait on any other body.
+/// Older files have no owner. Bind only when the original picked point (or
+/// sketch centre/plane) identifies exactly one material body at its current
+/// location; never guess a different, distant face after the owner vanished.
+void ApplyHole(doc::HoleFeature& hole, const doc::Document& doc, Model::Impl& impl, std::vector<Body>& bodies) {
+    const auto fail = [&](std::string message) { hole.status = {FeatureState::Error, std::move(message)}; };
+    Body* target = nullptr;
+    if (hole.targetBody) {
+        if (!PriorReady(doc, hole.targetBody, hole.id, true))
+            return fail("Тело отверстия не найдено или подавлено: выберите грань заново");
+        for (Body& body : bodies) if (MaterialBody(body) && body.id == hole.targetBody) {
+            if (target) return fail("Тело отверстия не найдено однозначно: выберите грань заново");
+            target = &body;
+        }
+    } else {
+        doc::FaceReference reference = hole.face;
+        if (hole.sketch) {
+            const auto* sketch = doc.FindAs<doc::SketchFeature>(hole.sketch);
+            const auto profile = impl.sketches.find(hole.sketch);
+            if (!sketch || !PriorReady(doc, hole.sketch, hole.id) || profile == impl.sketches.end())
+                return fail("Эскиз отверстия не найден или с ошибками");
+            const auto circle = std::ranges::find_if(sketch->sketch.circles, [](const auto& c) { return !c.construction; });
+            if (circle == sketch->sketch.circles.end()) return fail("В эскизе отверстия нет окружностей");
+            const Frame& frame = profile->second.frame;
+            reference = {frame.normal, frame.ToWorld(sketch->sketch.PositionOf(circle->center))};
+        }
+        if (!reference.IsSet()) return fail("Выберите грань для отверстия");
+        constexpr double pickTolerance = 1e-3;   // mm, only for initial legacy binding
+        for (Body& body : bodies) {
+            if (!MaterialBody(body)) continue;
+            double distance = FaceMiss(body.shape, reference);
+            if (hole.sketch) {
+                doc::FaceReference opposite = reference;
+                opposite.normal = -opposite.normal;
+                distance = std::min(distance, FaceMiss(body.shape, opposite));
+            }
+            if (distance > pickTolerance) continue;
+            if (target) return fail("Тело отверстия не найдено однозначно: выберите грань заново");
+            target = &body;
+        }
+    }
+    if (!target && !hole.targetBody && !hole.sketch && bodies.size() == 1 && MaterialBody(bodies.front()) &&
+        LegacyHoleStock(doc, hole, bodies.front())) target = &bodies.front();
+    if (!target) return fail("Тело отверстия не найдено или подавлено: выберите грань заново");
+    // Resolve into a working copy; a failure must never rewrite the saved
+    // reference, the body owner or centre positions.
+    doc::HoleFeature staged = hole;
+    staged.targetBody = target->id;
+    if (staged.sketch) {
+        if (Status s = HoleCentresFromSketch(target->shape, doc, impl, staged); !s) return fail(s.GetError().message);
+    }
+    const Frame previousPlane = doc::PlaneFrame(staged.face);
+    const auto plane = occt::ResolvePlaneFrame(target->shape, staged.face);
+    if (!plane) return fail("Грань отверстия не найдена: модель изменилась слишком сильно");
+    const Vec3 n = staged.face.normal;
+    staged.face.point = staged.face.point + n * (plane->origin - staged.face.point).Dot(n);
+    if (occt::FollowAxes(target->shape, staged, previousPlane) > 0)
+        return fail("Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново");
+    const auto tools = occt::HoleTools(target->shape, staged);
+    if (!tools) return fail(tools.GetError().message);
+    const auto result = occt::ApplyBoolean(target->shape, *tools, doc::BooleanOp::Cut);
+    if (!result) return fail(result.GetError().message);
+    GProp_GProps before, after;
+    MaterialVolume(target->shape, before);
+    MaterialVolume(*result, after);
+    const double removed = before.Mass() - after.Mass();
+    if (!std::isfinite(removed) || removed <= 1e-12) return fail("Отверстие не удалило материал");
+    target->shape = *result;
+    impl.tools[hole.id] = {*tools, doc::BooleanOp::Cut, {}};
+    hole.targetBody = staged.targetBody;
+    hole.face = staged.face;
+    hole.centres = std::move(staged.centres);
+    hole.concentric = std::move(staged.concentric);
+    hole.status = {FeatureState::Ok, {}};
+}
+
 /// «Вырез»: the sketch's contours, on a face of the sheet, through it.
 void ApplySheetCut(doc::SheetCutFeature& f, Model::Impl& impl, std::vector<Body>& bodies, const doc::Document& doc, std::size_t index) {
     std::string error;
@@ -1430,7 +1608,7 @@ void ApplySheetCut(doc::SheetCutFeature& f, Model::Impl& impl, std::vector<Body>
     }
     const auto* sk = doc.FindAs<doc::SketchFeature>(f.sketch);
     const auto profile = impl.sketches.find(f.sketch);
-    if (!sk || profile == impl.sketches.end() || sk->status.state == FeatureState::Error) {
+    if (!sk || profile == impl.sketches.end() || !PriorReady(doc, f.sketch, f.id)) {
         f.status = {FeatureState::Error, "Эскиз выреза не найден или с ошибками"};
         return;
     }
@@ -1522,7 +1700,7 @@ void ApplyImported(doc::ImportFeature& f, Model::Impl& impl, std::vector<Body>& 
     int open = 0;
     for (const TopoDS_Shape& shape : cache.shapes) {
         const bool mesh = occt::IsMesh(shape);
-        if (!mesh && shape.ShapeType() != TopAbs_SOLID) ++open;
+        if (!mesh && !ClosedSolid(shape)) ++open;
         bodies.push_back({f.id, NextBodyName(bodies), shape, mesh});
     }
     f.status = open > 0 ? doc::FeatureStatus{FeatureState::Warning,
@@ -1568,10 +1746,28 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
         const auto* extrusion = dynamic_cast<const doc::ExtrudeFeature*>(feature.get());
         return extrusion && extrusion->UsesComputedDepth();
     });
-    doc::RecomputeModel(doc, !orderedSketches);
+    // Evaluate parameters and suppression without resetting an unchanged
+    // sketch's kernel diagnostics. A cached profile from a broken placement
+    // or projection is not made usable merely by re-solving its 2D equations.
+    doc::RecomputeModel(doc, false);
 
     const std::size_t count = doc.FeatureCount();
     const std::size_t start = FirstToRebuild(doc);
+    if (!orderedSketches)
+        for (std::size_t i = start; i < count; ++i)
+            if (doc.IsActive(i) && !doc.Features()[i]->suppressed)
+                if (auto* sk = dynamic_cast<doc::SketchFeature*>(doc.Features()[i].get())) doc::SolveSketch(*sk);
+    // Retain only cache entries belonging to the unchanged prefix. Deleted,
+    // moved and suppressed suffix ids must never survive into a new recipe.
+    std::unordered_set<ObjectId> prefix;
+    for (std::size_t i = 0; i < start; ++i) if (doc.IsActive(i) && !doc.Features()[i]->suppressed)
+        prefix.insert(doc.Features()[i]->id);
+    const auto prune = [&](auto& map) { std::erase_if(map, [&](const auto& entry) { return !prefix.contains(entry.first); }); };
+    prune(impl.tools); prune(impl.intersections); prune(impl.sketches);
+    prune(impl.copyPreviews); prune(impl.decorations); prune(impl.sheets);
+    // Imported geometry is intentionally cached by immutable data pointer;
+    // keep the entry for a live feature, but not for a deleted id.
+    std::erase_if(impl.imported, [&](const auto& entry) { return !doc.Find(entry.first); });
     impl.cachedOrder.resize(count);
     impl.bodiesAfter.resize(count);
 
@@ -1594,6 +1790,8 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
         doc::Feature& f = *doc.Features()[i];
         impl.cachedOrder[i] = f.id;
         impl.tools.erase(f.id);   // set again below if the operation succeeds
+        impl.sketches.erase(f.id);
+        impl.copyPreviews.erase(f.id);
         impl.intersections.erase(f.id);
         impl.decorations.erase(f.id);
         impl.sheets.erase(f.id);
@@ -1624,8 +1822,12 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                     impl.sketches.erase(sk->id);
                     sk->status = {FeatureState::Error, profile.GetError().message};
                 }
-                if (!placed && sk->status.state == FeatureState::Ok)
-                    sk->status = {FeatureState::Warning, "Грань эскиза не найдена: эскиз остался на прежнем месте"};
+                if (!placed && sk->status.state == FeatureState::Ok) {
+                    const auto* wp = doc.FindAs<doc::WorkPlaneFeature>(sk->placement.support);
+                    sk->status = {FeatureState::Warning, wp && wp->suppressed
+                        ? "Рабочая плоскость эскиза подавлена: включите её; для визуального скрытия используйте «Скрыть»"
+                        : "Грань эскиза не найдена: эскиз остался на прежнем месте"};
+                }
                 if (!projectedFound && sk->status.state == FeatureState::Ok)
                     sk->status = {FeatureState::Warning, "Часть проецированных рёбер не найдена: они остались на прежнем месте"};
                 // Edges of other parts lost in the assembly, or constraints on a
@@ -1639,7 +1841,7 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                      std::optional<TopoDS_Face> until;
                                      if (ex->extent == doc::ExtentType::ToPlane) {
                                          if (ex->toContext) target = ex->toContext->plane;   // another part's face, as last placed
-                                         else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc);
+                                         else if (ex->toPlane) target = PlaneOf(ex->toPlane, doc, ex->id);
                                          else if (ex->toFace.IsSet() && ex->toFace.curved) {
                                              for (auto it = bodies.rbegin(); it != bodies.rend() && !until; ++it)
                                                  until = occt::ResolveAnyFace(it->shape, ex->toFace);
@@ -1674,30 +1876,7 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
                                      return occt::MakeChamfer(body, edges, size, warning);
                                  });
             } else if (auto* hole = dynamic_cast<doc::HoleFeature*>(&f)) {
-                ApplyToBody(bodies, hole->status, "Нет тела, в котором делать отверстие",
-                                [&](const TopoDS_Shape& body) { return FaceMiss(body, hole->face); },
-                                [&](const TopoDS_Shape& body) -> Expected<TopoDS_Shape> {
-                                    // «По эскизу»: the centres of the sketch's circles, on the body's
-                                    // flat face in the sketch's plane (facing either way).
-                                    if (hole->sketch) {
-                                        if (Status s = HoleCentresFromSketch(body, doc, impl, *hole); !s) return s.GetError();
-                                    }
-                                    const Frame previousPlane = doc::PlaneFrame(hole->face);
-                                    // Keep the reference on the face as it is now, so the
-                                    // panel draws the centres where the holes are.
-                                    if (const auto plane = occt::ResolvePlaneFrame(body, hole->face)) {
-                                        const Vec3 n = hole->face.normal;
-                                        hole->face.point = hole->face.point + n * (plane->origin - hole->face.point).Dot(n);
-                                    }
-                                    // Centres held coaxial with a round edge or a cylinder go
-                                    // where that axis is now.
-                                    if (occt::FollowAxes(body, *hole, previousPlane) > 0)
-                                        return Error{"Кромка или цилиндр, с которыми отверстие соосно, не найдены: укажите их заново"};
-                                    const Expected<TopoDS_Shape> tools = occt::HoleTools(body, *hole);
-                                    if (!tools) return tools.GetError();
-                                    impl.tools[hole->id] = {*tools, doc::BooleanOp::Cut, {}};
-                                    return occt::ApplyBoolean(body, *tools, doc::BooleanOp::Cut);
-                                });
+                ApplyHole(*hole, doc, impl, bodies);
             } else if (auto* shell = dynamic_cast<doc::ShellFeature*>(&f)) {
                 if (shell->thickness.HasError()) {
                     shell->status = {FeatureState::Error, shell->thickness.error};
@@ -1748,7 +1927,7 @@ bool Model::RebuildSlice(doc::Document& doc, std::size_t last, Stopped shown, do
             } else if (auto* sweep = dynamic_cast<doc::SweepFeature*>(&f)) {
                 const auto* pathSketch = doc.FindAs<doc::SketchFeature>(sweep->path);
                 const Expected<TopoDS_Wire> path =
-                    pathSketch ? occt::BuildPath(*pathSketch) : Expected<TopoDS_Wire>(Error{"Выберите эскиз траектории"});
+                    (pathSketch && PriorReady(doc, sweep->path, sweep->id)) ? occt::BuildPath(*pathSketch) : Expected<TopoDS_Wire>(Error{"Выберите эскиз траектории"});
                 if (!path)
                     sweep->status = {FeatureState::Error, path.GetError().message};
                 else
@@ -1937,7 +2116,9 @@ void Model::Adopt(Model&& fork, std::size_t start) {
         take(a.decorations, b.decorations);
         take(a.sheets, b.sheets);
     }
-    std::erase_if(a.decorations, [&](const auto& d) { return std::ranges::find(a.cachedOrder, d.first) == a.cachedOrder.end(); });
+    const auto stale = [&](const auto& d) { return std::ranges::find(a.cachedOrder, d.first) == a.cachedOrder.end(); };
+    std::erase_if(a.tools, stale); std::erase_if(a.intersections, stale); std::erase_if(a.sketches, stale);
+    std::erase_if(a.copyPreviews, stale); std::erase_if(a.decorations, stale); std::erase_if(a.sheets, stale);
     a.costMs = std::move(b.costMs);
     if (b.bodiesSet) {   // otherwise the part shown stays as it was
         a.bodies = std::move(b.bodies);
@@ -2126,7 +2307,7 @@ std::optional<MassProperties> Model::Properties() const {
         // BRepGProp overwrites its output, so each body is measured alone
         // and added to the totals.
         GProp_GProps bodyVolume, bodySurface;
-        BRepGProp::VolumeProperties(b.shape, bodyVolume);
+        MaterialVolume(b.shape, bodyVolume);
         BRepGProp::SurfaceProperties(b.shape, bodySurface);
         volume.Add(bodyVolume);
         surface.Add(bodySurface);
@@ -2152,17 +2333,35 @@ const std::vector<Interference>& Model::Interferences() const {
     m.interferences.clear();
     m.overlaps.clear();
     m.interferenceRevision = m.revision;
+    // For collision queries retain every closed material solid, including
+    // assembly components that also contain an unrelated reference surface.
+    // That mixed component is not an eligible Boolean stock argument, but
+    // its actual solid can still collide with another component.
     std::vector<Bnd_Box> boxes(m.bodies.size());
-    for (std::size_t i = 0; i < m.bodies.size(); ++i) BRepBndLib::Add(m.bodies[i].shape, boxes[i]);
+    std::vector<TopoDS_Shape> material(m.bodies.size());
+    for (std::size_t i = 0; i < m.bodies.size(); ++i) {
+        const Body& b = m.bodies[i];
+        if (MaterialBody(b)) material[i] = b.shape;
+        else if (!b.mesh && !b.shape.IsNull()) {
+            BRep_Builder builder;
+            TopoDS_Compound solids;
+            builder.MakeCompound(solids);
+            bool any = false;
+            for (TopExp_Explorer it(b.shape, TopAbs_SOLID); it.More(); it.Next())
+                if (ClosedSolid(it.Current())) { builder.Add(solids, it.Current()); any = true; }
+            if (any) material[i] = solids;
+        }
+        if (!material[i].IsNull()) BRepBndLib::Add(material[i], boxes[i]);
+    }
     for (std::size_t i = 0; i < m.bodies.size(); ++i)
         for (std::size_t j = i + 1; j < m.bodies.size(); ++j) {
-            if (m.bodies[i].mesh || m.bodies[j].mesh) continue;   // a mesh has no inside to share
+            if (material[i].IsNull() || material[j].IsNull()) continue;
             if (boxes[i].IsOut(boxes[j])) continue;
             try {
-                BRepAlgoAPI_Common common(m.bodies[i].shape, m.bodies[j].shape);
+                BRepAlgoAPI_Common common(material[i], material[j]);
                 if (!common.IsDone()) continue;
                 GProp_GProps props;
-                BRepGProp::VolumeProperties(common.Shape(), props);
+                MaterialVolume(common.Shape(), props);
                 if (props.Mass() < 1e-6) continue;   // only touching
                 const gp_Pnt c = props.CentreOfMass();
                 m.interferences.push_back({i, j, props.Mass(), {c.X(), c.Y(), c.Z()}});
@@ -2209,7 +2408,7 @@ double Model::Volume() const {
             continue;
         }
         GProp_GProps props;
-        BRepGProp::VolumeProperties(b.shape, props);
+        MaterialVolume(b.shape, props);
         volume += props.Mass();
     }
     return volume;

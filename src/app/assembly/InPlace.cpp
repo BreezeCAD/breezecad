@@ -10,6 +10,7 @@
 #include "core/Log.h"
 #include "core/Monitor.h"
 #include "core/PathText.h"
+#include "core/AtomicFile.h"
 #include "core/Version.h"
 #include "document/BzcFile.h"
 #include "document/Origin.h"
@@ -577,10 +578,11 @@ public:
         fs::path file = platform::NewFileBeside(myTarget, name);
         // NewFileBeside follows symlinks. A dangling link is still occupied.
         if (file.empty() || !IsFree(file) || !IsFree(TemporarySavePath(file))) return {};
-        myFiles.push_back(file);
         return file;
     }
 
+    void Own(const fs::path& file) { if(!Owns(file))myFiles.push_back(file); }
+    bool Owns(const fs::path& file) const { return std::ranges::any_of(myFiles,[&](const auto& owned){return file==owned || SameFile(file,owned);}); }
     void Commit() { myFiles.clear(); }
 
     static bool IsFree(const fs::path& path) {
@@ -605,8 +607,10 @@ assembly::GatherResult GatherBeside(assembly::Assembly& assembly, const fs::path
     folder.newFile = [&](const std::string& name) {
         return pending ? pending->NewPart(name) : platform::NewFileBeside(target, name);
     };
-    folder.written = platform::FileWritten;
+    folder.written = [pending](const fs::path& file){if(pending)pending->Own(file);return platform::FileWritten(file);};
     folder.subfolders = platform::PartsInSubfolders();
+    folder.independentCopy = pending != nullptr;
+    if(pending)folder.prepared=[pending](const fs::path& file){return pending->Owns(file);};
     auto result = assembly::GatherParts(assembly, from, target, folder);
     for (const std::string& problem : result.problems) notes.Error(Tr(problem));
     if (!result.ok)
@@ -669,8 +673,9 @@ Status WriteAssemblyParts(AssemblyState& st, assembly::Assembly& prepared, const
                 if (needsWrite) edit->session->RebuildNow();
                 entry->second = files.NewPart(assembly::CopyName(source, save.destination, save.source));
                 const fs::path& output = entry->second;
-                if (output.empty())
+                if (output.empty() || WriteExclusiveDurable(output,{})!=LocalWriteResult::Ok)
                     return Error{std::format("Не удалось скопировать деталь «{}» в папку сборки", ToUtf8(source.stem()))};
+                files.Own(output);
                 std::optional<doc::Document> renamed;
                 if (rename) {
                     renamed.emplace(part->Clone());

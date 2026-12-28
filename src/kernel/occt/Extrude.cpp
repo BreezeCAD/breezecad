@@ -21,6 +21,8 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Ax3.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopoDS_Solid.hxx>
 #include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -56,6 +58,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <limits>
 #include <vector>
 
 namespace bz::kernel::occt {
@@ -68,6 +71,21 @@ bool IsEmpty(const TopoDS_Shape& shape) {
 }
 
 TopoDS_Shape Sweep(const TopoDS_Face& face, const gp_Vec& dir, double length, double taper);
+// Exact bounds along a direction, not a dot product of a world-space AABB.
+// Rotate the shape's location into a local plane coordinate system; do not
+// tessellate or copy the BRep to estimate the extremum.
+std::optional<std::pair<double,double>> AxialBounds(const TopoDS_Shape& shape, const gp_Pnt& origin, const gp_Dir& axis) {
+    gp_Trsf local;
+    local.SetTransformation(gp_Ax3(origin, axis));
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(shape.Moved(TopLoc_Location(local)), box, false, false);
+    if (box.IsVoid() || box.IsOpen()) return std::nullopt;
+    double xmin, ymin, zmin, xmax, ymax, zmax;
+    box.Get(xmin,ymin,zmin,xmax,ymax,zmax);
+    if (!std::isfinite(zmin) || !std::isfinite(zmax)) return std::nullopt;
+    return std::pair{zmin,zmax};
+}
+
 
 /// A face with holes, drafted: LocOpe_DPrism drops the holes (the solid came
 /// out filled), so the outline and every hole are swept on their own and the
@@ -302,9 +320,28 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
             dir = gp_Vec(frame.normal.x, frame.normal.y, frame.normal.z) * (gap < 0 ? -1.0 : 1.0);
             length = std::abs(gap);
         } else {
-            length = throughAllLength * 2;
-            slanted = gp_Pln(gp_Pnt(target->origin.x, target->origin.y, target->origin.z),
-                             gp_Dir(target->normal.x, target->normal.y, target->normal.z));
+            // The plane may be much further than any existing body, or behind
+            // the sketch. Compute the signed intersection interval for the
+            // entire selected profile along the extrusion direction.
+            if (std::abs(f.taper.value) >= 1e-9)
+                return Error{"Выдавливание с уклоном до наклонной плоскости пока не поддерживается"};
+            const gp_Pnt origin(target->origin.x,target->origin.y,target->origin.z);
+            const gp_Dir normal(target->normal.x,target->normal.y,target->normal.z);
+            double lo=std::numeric_limits<double>::infinity(), hi=-lo;
+            for (const TopoDS_Face& face : faces) {
+                const auto bounds=AxialBounds(face,origin,normal);
+                if (!bounds) return Error{"Не удалось определить границы сечения до плоскости"};
+                for (double z : {bounds->first,bounds->second}) {
+                    const double gap=-z/across;
+                    lo=std::min(lo,gap);hi=std::max(hi,gap);
+                }
+            }
+            if (!std::isfinite(lo)||!std::isfinite(hi)||(lo<=1e-6&&hi>=-1e-6))
+                return Error{"Наклонная плоскость пересекает или касается сечения: выберите другую плоскость"};
+            const double reach=std::max(std::abs(lo),std::abs(hi));
+            dir=gp_Vec(frame.normal.x,frame.normal.y,frame.normal.z)*(hi<0?-1.0:1.0);
+            length=reach+std::max(1e-4,reach*1e-6);
+            slanted=gp_Pln(origin,normal);
         }
     }
     if (length <= 1e-6) return Error{"Расстояние должно быть больше нуля"};
@@ -328,16 +365,31 @@ Expected<TopoDS_Shape> MakeExtrusion(const std::vector<TopoDS_Face>& faces, cons
                 behind > 0.0 ? TopoDS::Face(BRepBuilderAPI_Transform(face, shift, true).Shape()) : face;
             TopoDS_Shape piece = Sweep(start, dir, length, f.taper.value);
             if (IsEmpty(piece)) return Error{"Не удалось построить выдавливание (уклон слишком большой?)"};
+            GProp_GProps profile;
+            BRepGProp::SurfaceProperties(start,profile);
+            if (std::abs(f.taper.value)>=1e-9) {
+                const auto bounds=AxialBounds(piece,profile.CentreOfMass(),gp_Dir(dir));
+                const double tolerance=std::max(2e-6,length*1e-8);
+                if (!bounds || std::abs(bounds->first)>tolerance || std::abs(bounds->second-length)>tolerance)
+                    return Error{"Уклон замкнул сечение раньше заданного расстояния"};
+            }
+            if (slanted) {
+                const TopoDS_Face plane=BRepBuilderAPI_MakeFace(*slanted).Face();
+                const TopoDS_Solid half=BRepPrimAPI_MakeHalfSpace(plane,profile.CentreOfMass()).Solid();
+                BRepAlgoAPI_Common common(piece,half);
+                if (!common.IsDone() || IsEmpty(common.Shape())) return Error{"Плоскость «до» не пересекает выдавливание"};
+                piece=common.Shape();
+                bool cap=false;
+                for (TopExp_Explorer e(piece,TopAbs_FACE);e.More();e.Next()) {
+                    BRepAdaptor_Surface surf(TopoDS::Face(e.Current()));
+                    if (surf.GetType()!=GeomAbs_Plane) continue;
+                    const gp_Pln actual=surf.Plane();
+                    if (std::abs(actual.Axis().Direction().Dot(slanted->Axis().Direction()))>1.0-1e-9 &&
+                        slanted->Distance(actual.Location())<1e-6) {cap=true;break;}
+                }
+                if (!cap) return Error{"Выдавливание не достигло заданной плоскости"};
+            }
             result = result.IsNull() ? piece : BRepAlgoAPI_Fuse(result, piece).Shape();
-        }
-        if (slanted) {
-            // Keep the part on the sketch's side of the plane.
-            GProp_GProps props;
-            for (const TopoDS_Face& face : faces) BRepGProp::SurfaceProperties(face, props);
-            const TopoDS_Face plane = BRepBuilderAPI_MakeFace(*slanted).Face();
-            const TopoDS_Solid half = BRepPrimAPI_MakeHalfSpace(plane, props.CentreOfMass()).Solid();
-            result = BRepAlgoAPI_Common(result, half).Shape();
-            if (IsEmpty(result)) return Error{"Плоскость «до» не пересекает выдавливание"};
         }
         return Clean(result);
     } catch (const Standard_Failure& failure) {

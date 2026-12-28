@@ -24,6 +24,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <limits>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -38,6 +41,24 @@ namespace {
 struct Triangle {
     std::array<Vec3, 3> v;
 };
+// STEP reference surfaces remain exportable as STEP, but cannot silently be
+// emitted as a printable body. For compound assembly placements, allow mesh
+// faces (triangles) alongside closed solids, not analytic naked faces.
+bool HasUnclosedExactSurface(const Body& body) {
+    if (body.mesh || body.shape.IsNull()) return false;
+    for (TopExp_Explorer solid(body.shape, TopAbs_SOLID); solid.More(); solid.Next()) {
+        bool hasShell = false;
+        for (TopExp_Explorer shell(solid.Current(), TopAbs_SHELL); shell.More(); shell.Next()) {
+            hasShell = true;
+            if (!BRep_Tool::IsClosed(shell.Current())) return true;
+        }
+        if (!hasShell) return true;
+    }
+    for (TopExp_Explorer face(body.shape, TopAbs_FACE, TopAbs_SOLID); face.More(); face.Next())
+        if (!BRep_Tool::Surface(TopoDS::Face(face.Current())).IsNull()) return true;
+    return false;
+}
+
 
 /// All exact bodies as one compound (meshes have no surfaces to write).
 TopoDS_Compound Compound(const std::vector<Body>& bodies) {
@@ -86,10 +107,48 @@ std::vector<Triangle> Triangulate(const std::vector<Body>& bodies, MeshQuality q
 }
 
 Status WriteBytes(const std::filesystem::path& path, std::string_view bytes) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return Error{std::format("Не удалось создать файл: {}", ToUtf8(path))};
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!out) return Error{"Не удалось записать файл (диск заполнен?)"};
+    namespace fs = std::filesystem;
+    if (path.empty() || bytes.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()))
+        return Error{"Не удалось записать файл (диск заполнен?)"};
+    // Never truncate the previous export before the new file is complete. A
+    // private, exclusively-created sibling directory keeps concurrent exports
+    // from reusing a fixed .tmp path and the rename within one filesystem.
+    std::error_code ec;
+    const auto replaceable = [&] {
+        const auto info = fs::symlink_status(path, ec);
+        if (info.type() == fs::file_type::not_found && (!ec || ec == std::errc::no_such_file_or_directory)) return true;
+        return !ec && fs::is_regular_file(info); // no symlink, device, directory or pipe
+    };
+    if (!replaceable()) return Error{std::format("Не удалось заменить файл: {}", ToUtf8(path))};
+    static std::atomic<unsigned long long> serial{0};
+    struct Stage {
+        fs::path dir;
+        ~Stage() {
+            if (dir.empty()) return;
+            std::error_code ignored;
+            fs::remove(dir / "payload", ignored);
+            fs::remove(dir, ignored); // never remove arbitrary files recursively
+        }
+    } stage;
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        const auto candidate = path.parent_path() / std::format(".breeze-export-{}-{}", tick, serial.fetch_add(1, std::memory_order_relaxed));
+        if (fs::create_directory(candidate, ec)) { stage.dir = candidate; break; }
+        if (ec && ec != std::errc::file_exists) break;
+    }
+    if (stage.dir.empty()) return Error{std::format("Не удалось создать файл: {}", ToUtf8(path))};
+    const auto staged = stage.dir / "payload";
+    {
+        std::ofstream out(staged, std::ios::binary | std::ios::trunc);
+        if (!out) return Error{std::format("Не удалось создать файл: {}", ToUtf8(path))};
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        out.close(); // failures may be delayed until flushing or closing
+        if (!out) return Error{"Не удалось записать файл (диск заполнен?)"};
+    }
+    if (!replaceable()) return Error{std::format("Не удалось заменить файл: {}", ToUtf8(path))};
+    fs::rename(staged, path, ec); // never delete the old file on rename failure
+    if (ec) return Error{std::format("Не удалось заменить файл: {}", ToUtf8(path))};
     return Status::Ok();
 }
 
@@ -138,6 +197,8 @@ Status Model::ExportStep(const std::filesystem::path& path) const {
 
 Status Model::ExportStl(const std::filesystem::path& path, MeshQuality quality) const {
     if (myImpl->bodies.empty()) return Error{"Нет тел для экспорта"};
+    if (std::any_of(myImpl->bodies.begin(), myImpl->bodies.end(), HasUnclosedExactSurface))
+        return Error{"Незамкнутые поверхности нельзя экспортировать как печатное тело — используйте STEP"};
     const std::vector<Triangle> triangles = Triangulate(myImpl->bodies, quality);
 
     // Binary STL: 80-byte header, count, then normal + 3 vertices + attribute per triangle.
@@ -156,6 +217,8 @@ Status Model::ExportStl(const std::filesystem::path& path, MeshQuality quality) 
 
 Status Model::Export3mf(const std::filesystem::path& path, MeshQuality quality) const {
     if (myImpl->bodies.empty()) return Error{"Нет тел для экспорта"};
+    if (std::any_of(myImpl->bodies.begin(), myImpl->bodies.end(), HasUnclosedExactSurface))
+        return Error{"Незамкнутые поверхности нельзя экспортировать как печатное тело — используйте STEP"};
 
     // 3MF core: a ZIP with a content-types file, a relationship and the model XML.
     const std::string contentTypes =

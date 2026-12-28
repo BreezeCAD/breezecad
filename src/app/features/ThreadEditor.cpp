@@ -97,7 +97,9 @@ void ThreadEditor::DrawBody(AppContext& app, Session& session, doc::Feature& fea
     }
     if (f.size > 0 && f.site && std::abs(f.site->nominal - f.size) > 1e-6) {
         const std::string note = f.site->external
-                                     ? Trf("Вал под M{}, выбрана M{}: лишнее снаружи срежется, резьба будет M{}.", mm(f.site->nominal), mm(f.size), mm(f.size))
+                                     ? (f.site->nominal < f.size
+                                            ? Tr("Диаметр вала меньше выбранного номинала резьбы")
+                                            : Trf("Вал под M{}, выбрана M{}: лишнее снаружи срежется, резьба будет M{}.", mm(f.site->nominal), mm(f.size), mm(f.size)))
                                      : Trf("Отверстие под M{}, выбрана M{}: оно будет расточено под M{}.", mm(f.site->nominal), mm(f.size), mm(f.size));
         Caption(app, note.c_str(), width);
     }

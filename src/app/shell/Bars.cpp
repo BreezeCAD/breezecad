@@ -7,6 +7,7 @@
 #include "app/drawing/DrawingEditor.h"
 #include "app/features/OperationEditors.h"
 #include "app/shell/Shell.h"
+#include "app/shell/TabWindow.h"
 #include "app/sketch/SketchEditor.h"
 #include "app/sketch/SketchRepair.h"
 #include "app/mobile/TouchText.h"
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <vector>
 
 namespace bz::app {
 
@@ -60,13 +62,24 @@ void DrawProjectTabs(AppContext& app, ImVec2 pos, float width) {
     dl->AddLine({x, pos.y + ui.S(8)}, {x, pos.y + h - ui.S(8)}, ui::ToU32(c.fieldBorder));
     x += ui.S(4);
 
-    for (std::size_t i = 0; i < app.workspace.sessions.size(); ++i) {
+    // Reserve fixed controls at the right edge; a long name or the 24th
+    // document must never push away the list or the new-document button.
+    const float menuX=pos.x+width-ui.S(72), plusX=pos.x+width-ui.S(34);
+    const float available=std::max(0.0f,menuX-ui.S(4)-x);
+    std::vector<float> widths;
+    for (std::size_t i=0;i<app.workspace.sessions.size();++i) {
+        const bool active=static_cast<int>(i)==app.workspace.ActiveIndex() && !app.workspace.ShowsHome();
+        const auto title=app.workspace.sessions[i]->Title();
+        ImFont* font=active?ui.fonts.medium:ui.fonts.body;
+        widths.push_back(font->CalcTextSizeA(ui.S(12),FLT_MAX,0,title.c_str()).x+ui.S(48));
+    }
+    const auto visible=VisibleTabs(widths,available>=ui.S(48)?available:0,ui.S(2),app.workspace.ActiveIndex());
+    for (std::size_t i = visible.first; i < visible.end; ++i) {
         Session& s = *app.workspace.sessions[i];
         const bool active = static_cast<int>(i) == app.workspace.ActiveIndex() && !app.workspace.ShowsHome();
         const std::string title = s.Title();
         ImFont* font = active ? ui.fonts.medium : ui.fonts.body;
-        const float tw = font->CalcTextSizeA(ui.S(12), FLT_MAX, 0, title.c_str()).x;
-        const float w = tw + ui.S(48);
+        const float w=std::min(widths[i],available);
         ImGui::SetCursorScreenPos({x, pos.y});
         ImGui::PushID(static_cast<int>(i));
         // The close cross is drawn over the tab, and only while the tab is
@@ -92,10 +105,12 @@ void DrawProjectTabs(AppContext& app, ImVec2 pos, float width) {
         } else if (hovered) {
             dl->AddRectFilled({x, pos.y}, {x + w, pos.y + h}, ui::ToU32(c.hover));
         }
+        const ImVec4 clip{x+ui.S(12),pos.y,x+w-ui.S(30),pos.y+h};
         dl->AddText(font, ui.S(12), {x + ui.S(12), pos.y + (h - ui.S(12)) / 2 - ui.S(1)},
-                    ui::ToU32(active ? c.text : c.textSecondary), title.c_str());
+                    ui::ToU32(active ? c.text : c.textSecondary), title.c_str(),nullptr,0,&clip);
+        if (hovered && widths[i]>w) ImGui::SetTooltip("%s",title.c_str());
         // Unsaved dot, or a close cross on hover.
-        const ImVec2 mark{x + ui.S(12) + tw + ui.S(14), pos.y + h / 2};
+        const ImVec2 mark{x+w-ui.S(22), pos.y + h / 2};
         if (hovered) {
             ImGui::SetCursorScreenPos({mark.x - ui.S(9), mark.y - ui.S(9)});
             if (ui::IconButton(ui, "##close-tab", "ui-close", 18, 10, Tr("Закрыть (Ctrl+W)"))) {
@@ -108,7 +123,36 @@ void DrawProjectTabs(AppContext& app, ImVec2 pos, float width) {
         ImGui::PopID();
         x += w + ui.S(2);
     }
-    ImGui::SetCursorScreenPos({x + ui.S(2), pos.y + (h - ui.S(28)) / 2});
+    ImGui::SetCursorScreenPos({menuX,pos.y+(h-ui.S(28))/2});
+    if (ui::IconButton(ui,"##tab-list","ui-list",32,16,Tr("Все документы"))) ImGui::OpenPopup("##all-doc-tabs");
+    ImGui::SetNextWindowSizeConstraints({ui.S(270),0},{ui.S(310),std::min(ui.S(380),ImGui::GetIO().DisplaySize.y*0.75f)});
+    if (ImGui::BeginPopup("##all-doc-tabs")) {
+        for (std::size_t i=0;i<app.workspace.sessions.size();++i) {
+            const auto& s=*app.workspace.sessions[i];
+            ImGui::PushID(static_cast<int>(i));
+            const std::string title = s.Title()+(s.IsModified()?" *":"");
+            const bool active=static_cast<int>(i)==app.workspace.ActiveIndex()&&!app.workspace.ShowsHome();
+            const auto start=ImGui::GetCursorScreenPos();
+            ImGui::PushClipRect(start,{start.x+ui.S(240),start.y+ImGui::GetTextLineHeightWithSpacing()},true);
+            const bool select=ImGui::Selectable(title.c_str(),active,ImGuiSelectableFlags_NoAutoClosePopups,{ui.S(240),0});
+            ImGui::PopClipRect();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",title.c_str());
+            if (select) {
+                const int index=static_cast<int>(i);
+                app.Later([&app,index]{app.workspace.Activate(index);});
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ui::IconButton(ui,"##close-listed","ui-close",18,10,Tr("Закрыть (Ctrl+W)"))) {
+                const int index=static_cast<int>(i);
+                app.Later([&app,index]{RequestClose(app,index);});
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::SetCursorScreenPos({plusX, pos.y + (h - ui.S(28)) / 2});
     if (ui::IconButton(ui, "##tab-new", "ui-plus", 28, 12, Tr("Создать (Ctrl+N)"))) app.Later([&app] { OpenNewDocumentDialog(app); });
     EndArea();
 }

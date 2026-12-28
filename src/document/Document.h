@@ -100,6 +100,8 @@ public:
     // --- change tracking ------------------------------------------------
     /// Bumped on every change; used by autosave and the viewport.
     std::uint64_t Revision() const { return myRevision; }
+    /// Metadata changed (counts as a content change, not geometry or look).
+    void TouchMetadata() { ++myRevision; }
     /// The look changed (counts as a change for saving, needs no rebuild).
     void TouchLook() {
         ++myRevision;

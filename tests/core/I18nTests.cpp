@@ -89,3 +89,16 @@ TEST_CASE("i18n: a missing reference and a skipped seam both reach the English w
 }
 
 TEST_SUITE_END();
+
+TEST_SUITE_BEGIN("fast");
+TEST_CASE("i18n: merged metric stock diagnostics and UI translations reach English") {
+    Catalogs c;
+    const auto english = std::filesystem::path(BZ_SOURCE_DIR) / "assets" / "lang" / "en.json";
+    REQUIRE(i18n::Use({"en", "English", english, true}));
+    CHECK(std::string(Tr("Отверстие слишком велико для выбранной резьбы")) == "The hole is too large for the selected thread");
+    CHECK(std::string(Tr("Недостаточная толщина стенки для выбранной резьбы")) == "Insufficient wall thickness for the selected thread");
+    CHECK(std::string(Tr("Диаметр вала меньше выбранного номинала резьбы")) == "Shaft diameter is smaller than the selected nominal thread size");
+    CHECK(std::string(Tr("Глубина выдавливания недоступна")) == "Extrusion depth is unavailable");
+    CHECK(std::string(Tr("Все документы")) == "All documents");
+}
+TEST_SUITE_END();

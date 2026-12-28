@@ -1,4 +1,5 @@
 #include "app/drawing/DrawingEditor.h"
+#include "app/drawing/DrawingPickContext.h"
 
 #include "app/Actions.h"
 #include "app/Operations.h"
@@ -640,6 +641,7 @@ void DimensionMenu(AppContext& app, DrawingState& d) {
 /// A section being made (ГОСТ 2.305): the cutting line's two ends on a view,
 /// then the place of the section; the sight goes toward that place.
 struct SectionTool {
+    DrawingPickContext context;
     bool     active = false;
     ObjectId parent;
     std::vector<Vec2> points;   ///< the line's ends picked, in the parent's plane (1:1)
@@ -683,6 +685,7 @@ std::optional<dw::View> SectionAt(AppContext& app, DrawingState& d, const dw::Vi
 /// A position being placed (ГОСТ 2.109): a click on a component of an
 /// assembly view sets the dot, the next one the shelf.
 struct BalloonTool {
+    DrawingPickContext context;
     bool     active = false;
     ObjectId view, component;
     Vec3     point;    ///< the dot in the component's part coordinates
@@ -788,6 +791,7 @@ void ArrangeBalloons(AppContext& app) {
 /// A dimension being made: its edges picked one by one on a view, then its
 /// line placed with a click (as in КОМПАС: the command stays on for the next one).
 struct DimensionTool {
+    DrawingPickContext context;
     struct Rebind {
         const DrawingState* owner;
         ObjectId sheet;
@@ -801,6 +805,7 @@ struct DimensionTool {
     ObjectId                      view;
     std::vector<dw::Json>         refs;
     std::vector<dw::ModelEdge>    edges;
+    std::string sourceKey;           ///< model instance and geometry revision of the first pick
 
     std::size_t Needs() const {
         if (rebind) return rebind->slots.size();
@@ -812,6 +817,7 @@ struct DimensionTool {
         view = {};
         refs.clear();
         edges.clear();
+        sourceKey.clear();
         rebind.reset();
     }
 };
@@ -829,6 +835,7 @@ void StartDimension(AppContext& app, dw::DimensionKind kind) {
     t.active = true;
     t.kind = kind;
     if (DrawingState* d = ActiveDrawing(app)) {
+        t.context = {app.Doc()->instanceId,d->Sheet().id,d->Revision()};
         d->selectedAnnotation = {};
         if (dw::ViewsOf(d->Sheet()).empty()) {
             app.notes.Info(Tr("На листе нет видов: размеры ставятся на виды модели"));
@@ -859,6 +866,8 @@ void StartDimensionRebind(AppContext& app, DrawingState& d, const dw::Dimension&
     tool.Reset();
     tool.kind = dim.kind;
     tool.view = dim.view;
+    tool.context = {app.Doc()->instanceId,d.Sheet().id,d.Revision()};
+    views.Shapes(app.workspace,d,view->model,&tool.sourceKey);
     tool.rebind.emplace(DimensionTool::Rebind{&d, d.Sheet().id, d.Revision(), dim, std::move(slots)});
     tool.active = true;
 }
@@ -886,6 +895,7 @@ void StartSectionTool(AppContext& app) {
     t.Reset();
     t.active = true;
     if (DrawingState* d = ActiveDrawing(app)) {
+        t.context = {app.Doc()->instanceId,d->Sheet().id,d->Revision()};
         if (d->selectedView) t.parent = d->selectedView;
         if (dw::ViewsOf(d->Sheet()).empty()) {
             app.notes.Info(Tr("На листе нет видов: разрез проводится по виду модели"));
@@ -1012,6 +1022,12 @@ bool TreeRow(ui::Ui& ui, const char* id, const char* icon, const std::string& te
 
 } // namespace
 
+void CancelDrawingPicks() {
+    Tool().active = false; Tool().Reset();
+    Cutter().active = false; Cutter().Reset();
+    Pointer().active = false; Pointer().Reset();
+}
+
 // --- new drawings -----------------------------------------------------------------
 
 void NewDrawing(AppContext& app) {
@@ -1095,6 +1111,8 @@ void RegisterDrawingActions(AppContext& app) {
                Cutter().active = false;
                Pointer().Reset();
                Pointer().active = true;
+               if (auto* d=ActiveDrawing(app)) Pointer().context={app.Doc()->instanceId,d->Sheet().id,d->Revision()};
+               else Pointer().active=false;
            },
            0, N_("позиция выноска номер сборка")});
     a.Add({"drawing.arrangeBalloons", N_("Расставить позиции"), "ui-list", 0,
@@ -1347,6 +1365,11 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
     views.Poll();
     ImDrawList* dl = BeginArea("##drawing-sheet", pos, size, c.sheetDesk);
     const dw::Sheet& sheet = d.Sheet();
+    const DrawingPickContext context{session.instanceId,sheet.id,d.Revision()};
+    const auto stale = [&](const auto& tool) {
+        return tool.active && !tool.context.Matches(context.session,context.sheet,context.revision);
+    };
+    if (stale(Tool()) || stale(Cutter()) || stale(Pointer())) CancelDrawingPicks();
     const dw::SheetContent content = views.Content(app.workspace, d);
     const dw::Page page = CurrentPage(d, content);
     const dw::SheetLayout layout = dw::LayoutPage(d.drawing, page, content);
@@ -1401,13 +1424,30 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
         const auto v = std::find_if(onSheet.begin(), onSheet.end(), [&](const dw::View& x) { return x.id == id; });
         if (v != onSheet.end()) {
             std::optional<dw::Measure> measure;
-            if (tool.CanPlace()) {
-                phantom = ToolDimension(tool, *v, at);
-                phantomView = *v;
-                measure = dw::MeasureOf(*v, *phantom, std::vector<std::optional<dw::ModelEdge>>(tool.edges.begin(), tool.edges.end()));
-                if (!measure) phantom.reset();
+            std::string currentSource;
+            views.Shapes(app.workspace,d,v->model,&currentSource);
+            if (!tool.sourceKey.empty() && tool.sourceKey!=currentSource) {
+                // A source part changed/reopened while the dimension was pending.
+                // Do not guess whether a same-looking edge denotes the old one.
+                tool.active=false;
+                tool.Reset();
             }
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (tool.active && tool.CanPlace() && views.Lines(app.workspace,d,*v) && !views.Busy()) {
+                // The source model can change while the drawing itself has
+                // not changed. Resolve every reference against current topology.
+                const auto resolved=views.Edges(app.workspace,d,*v,tool.refs);
+                if (resolved.size()==tool.refs.size() &&
+                    std::ranges::all_of(resolved,[](const auto& e){return e.has_value();})) {
+                    auto live=tool;
+                    live.edges.clear();
+                    for (const auto& edge:resolved) live.edges.push_back(*edge);
+                    phantom = ToolDimension(live, *v, at);
+                    phantomView = *v;
+                    measure = dw::MeasureOf(*v, *phantom, resolved);
+                    if (!measure) phantom.reset();
+                }
+            }
+            if (tool.active && !currentSource.empty() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 bool took = false;
                 if (tool.edges.size() < tool.Needs()) {
                     dw::Json ref;
@@ -1417,6 +1457,7 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
                                                                                    : e->kind == dw::ModelEdge::Kind::Circle));
                     if (fits) {
                         tool.view = v->id;
+                        tool.sourceKey=currentSource;
                         tool.refs.push_back(std::move(ref));
                         tool.edges.push_back(*e);
                         took = true;
@@ -1451,6 +1492,7 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
                     d.selectedAnnotation = madeId;
                     d.selectedView = {};
                     tool.Reset();   // the command stays on for the next dimension
+                    tool.context = {session.instanceId,d.Sheet().id,d.Revision()};
                     phantom.reset();
                 }
             }
@@ -1567,6 +1609,7 @@ void DrawDrawingSheet(AppContext& app, Session& session, ImVec2 pos, ImVec2 size
                     d.selectedAnnotation = made.id;
                     d.selectedView = {};
                     pointer.Reset();   // stays on for the next one
+                    pointer.context = {session.instanceId,d.Sheet().id,d.Revision()};
                     balloonGhost.reset();
                 }
             }

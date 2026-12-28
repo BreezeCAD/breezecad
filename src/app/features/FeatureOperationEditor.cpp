@@ -35,14 +35,16 @@ bool HasSolidBefore(const doc::Document& d, std::size_t index) {
 
 // --- lifecycle --------------------------------------------------------------
 
-doc::Feature* FeatureOperationEditor::Edited(Session& session) const { return session.doc.Find(myFeature); }
+doc::Feature* FeatureOperationEditor::Edited(Session& session) const { return myOwner == &session ? session.doc.Find(myFeature) : nullptr; }
 
 void FeatureOperationEditor::Changed(Session& session) const {
+    if (myOwner != &session) return;
     const int index = session.doc.IndexOf(myFeature);
     if (index >= 0) session.doc.MarkChanged(static_cast<std::size_t>(index));
 }
 
 void FeatureOperationEditor::Reset() {
+    myOwner = nullptr;
     myFeature = {};
     myIsNew = false;
     myNextAfterApply = false;
@@ -50,7 +52,10 @@ void FeatureOperationEditor::Reset() {
 }
 
 void FeatureOperationEditor::OpenNew(AppContext& app, Session& session, std::unique_ptr<doc::Feature> feature) {
-    if (IsOpen()) Cancel(app, session);
+    if (IsOpen()) {
+        if (myOwner != &session) return;
+        Cancel(app, session);
+    }
     if (session.mode == EditMode::Sketch) app.sketch.Finish(app, session);
     feature->id = session.doc.Ids().Next();
     if (feature->name.empty()) feature->name = session.doc.UniqueFeatureName(Title());
@@ -67,7 +72,10 @@ void FeatureOperationEditor::OpenNew(AppContext& app, Session& session, std::uni
 void FeatureOperationEditor::EditExisting(AppContext& app, Session& session, ObjectId feature) {
     doc::Feature* f = session.doc.Find(feature);
     if (!f || !CanEdit(*f)) return;
-    if (IsOpen()) Cancel(app, session);
+    if (IsOpen()) {
+        if (myOwner != &session) return;
+        Cancel(app, session);
+    }
     if (session.mode == EditMode::Sketch) app.sketch.Finish(app, session);
     myFeature = feature;
     myOwner = &session;
@@ -123,6 +131,7 @@ bool FeatureOperationEditor::ShowStatus(const doc::Feature& feature) const {
 }
 
 void FeatureOperationEditor::Done(AppContext& app, Session& session) {
+    if (myOwner != &session) return;
     // The next one after «Применить», still not buildable (nothing picked for
     // it): «Готово» closes it — the applied one is already in the part.
     if (myNextAfterApply && myIsNew) {
@@ -139,6 +148,7 @@ void FeatureOperationEditor::Done(AppContext& app, Session& session) {
 
 void FeatureOperationEditor::Cancel(AppContext& app, Session& session) {
     (void)app;
+    if (myOwner != &session) return;
     if (myIsNew) {
         session.doc.Take(myFeature);
     } else if (myOriginal) {

@@ -34,6 +34,7 @@ public:
     static constexpr std::string_view kType = "hole";
 
     FaceReference     face;
+    ObjectId          targetBody;   ///< stable body source; absent only in legacy or unplaced holes
     std::vector<Vec2> centres;      ///< in PlaneFrame(face)
     std::vector<HoleAxis> concentric;   ///< centres held on an axis (optional, 0.2.2)
     /// «По эскизу»: the centres are the centres of this sketch's circles (not
@@ -52,13 +53,16 @@ public:
 
     std::string_view Type() const override { return kType; }
     std::vector<ObjectId> Dependencies() const override {
-        if (sketch) return {sketch};
-        return {};
+        std::vector<ObjectId> out;
+        if (sketch) out.push_back(sketch);
+        if (targetBody && targetBody != sketch) out.push_back(targetBody);
+        return out;
     }
     /// Removes centre `index` and the axis that held it.
     void RemoveCentre(std::size_t index);
     /// The axis holding centre `index`, if any.
     const HoleAxis* AxisOf(std::size_t index) const;
+    void ReserveIds(IdGenerator& ids) const override { Feature::ReserveIds(ids); ids.Reserve(targetBody); }
     void CollectParameters(std::vector<Parameter*>& out) override;
     void SaveFields(nlohmann::json& out) const override;
     Status LoadFields(const nlohmann::json& in) override;

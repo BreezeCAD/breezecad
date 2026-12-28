@@ -240,3 +240,12 @@ TEST_CASE("an assembly recovered from the autosave finds its parts") {
     CHECK(fs::exists(ResolvePartPath(original, a.components[0].path)));
     fs::remove_all(root);
 }
+TEST_CASE("A1 independent Save As in the same folder copies every old part and preserves already prepared output"){
+    const fs::path root=Root("bz-independent-save-as-a1"), from=root/"old.bza",to=root/"new.bza";
+    doc::Document d;d.info.name="source";REQUIRE(doc::SaveBzc(d,root/"part.bzc","qa"));const auto original=Read(root/"part.bzc");
+    doc::Document b;b.info.name="prepared";REQUIRE(doc::SaveBzc(b,root/"prepared.bzc","qa"));const auto ready=Read(root/"prepared.bzc");
+    Assembly first;first.AddComponent("part.bzc","P");first.AddComponent("part.bzc","P");first.AddComponent("prepared.bzc","Q");REQUIRE(SaveAssembly(first,from,"qa"));const auto firstBytes=Read(from);
+    Assembly copy=first;PartFolder folder=Desktop(to);folder.independentCopy=true;folder.prepared=[&](const fs::path& p){return SameFile(p,root/"prepared.bzc");};
+    const auto gathered=GatherParts(copy,from,to,folder);REQUIRE(gathered.ok);CHECK(gathered.copied.size()==1);CHECK(copy.components[0].path!=first.components[0].path);CHECK(copy.components[0].path==copy.components[1].path);CHECK(copy.components[2].path=="prepared.bzc");REQUIRE(SaveAssembly(copy,to,"qa"));
+    const auto copied=ResolvePartPath(to,copy.components[0].path);CHECK(Read(copied)==original);CHECK_FALSE(SameFile(copied,root/"part.bzc"));doc::Document edited;edited.info.name="edited independent";REQUIRE(doc::SaveBzc(edited,copied,"qa"));CHECK(Read(root/"part.bzc")==original);CHECK(Read(from)==firstBytes);CHECK(Read(root/"prepared.bzc")==ready);auto old=LoadAssembly(from);auto current=LoadAssembly(to);REQUIRE(old);REQUIRE(current);CHECK(old->components[0].path!=current->components[0].path);fs::remove_all(root);
+}

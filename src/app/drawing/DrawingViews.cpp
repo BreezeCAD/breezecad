@@ -68,7 +68,7 @@ Session* DrawingViews::SessionOf(Workspace& ws, DrawingState& d, ObjectId id, st
     // Open in a tab: as it is now, edits included (a part or an assembly).
     for (const auto& s : ws.sessions)
         if (!s->drawing && !s->path.empty() && SameFile(s->path, file)) {
-            sourceKey = std::format("tab:{}:{}", ToUtf8(file), s->model.Revision());
+            sourceKey = std::format("tab:{}:{}:{}", ToUtf8(file), s->instanceId, s->model.Revision());
             return s.get();
         }
     // Else read from the file; again when it is written anew (looked at every two seconds).
@@ -106,7 +106,7 @@ Session* DrawingViews::SessionOf(Workspace& ws, DrawingState& d, ObjectId id, st
         problem = src->problem;
         return nullptr;
     }
-    sourceKey = std::format("file:{}:{}:{}", name, src->written.time_since_epoch().count(), src->session->model.Revision());
+    sourceKey = std::format("file:{}:{}:{}:{}", name, src->written.time_since_epoch().count(), src->session->instanceId, src->session->model.Revision());
     return src->session.get();
 }
 
@@ -180,7 +180,7 @@ kernel::ViewShapes DrawingViews::Shapes(Workspace& ws, DrawingState& d, ObjectId
         return {};
     }
     // The bodies copied once per model state, shared by its views and dimensions.
-    const std::string file = sourceKey.substr(0, sourceKey.rfind(':'));
+    const std::string file = ToUtf8(ModelFile(d, model));
     auto& [shapesKey, shapes] = myShapes[file];
     if (shapesKey != sourceKey) {
         shapesKey = sourceKey;
@@ -349,6 +349,7 @@ dw::Fields DrawingViews::AutoFields(Workspace& ws, DrawingState& d, const dw::Sh
     std::string key, problem;
     Session* s = SessionOf(ws, d, model, key, problem);
     if (!s) return out;
+    key += std::format("|content:{}",s->ContentRevision());
     Properties& p = myProperties[model];
     if (p.key != key) {
         p = {};
@@ -398,7 +399,7 @@ std::vector<dw::SpecRow> DrawingViews::SpecRows(Workspace& ws, DrawingState& d, 
             for (const dw::View& v : dw::ViewsOf(other))
                 if (v.model == sheet.model && format.empty()) format = SizeText(other.size);
     Properties& p = myProperties[sheet.model];
-    const std::string rowsKey = key + "|" + format;
+    const std::string rowsKey = key + std::format("|content:{}|",s->ContentRevision()) + format;
     if (p.rowsKey == rowsKey) return p.rows;
     const assembly::Assembly& a = s->assembly->assembly;
     dw::SpecInput in;

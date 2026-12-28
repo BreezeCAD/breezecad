@@ -325,6 +325,23 @@ void FillAnalysis(const Sketch& sketch, const EquationSystem& sys, SolveResult& 
     for (const Ellipse& e : sketch.ellipses) mark(e.id);
 }
 
+// A zero residual does not make negative/vanishing circle radii physical.
+// This is the same minimum radius the solid profile builder accepts.
+bool PhysicalRadii(const Sketch& sketch, const EquationSystem& sys, SolveResult& result) {
+    bool valid = true;
+    const auto check = [&](ObjectId id) {
+        const double radius = sys.x[static_cast<std::size_t>(sys.indexOf.at(id))];
+        if (std::isfinite(radius) && radius >= 1e-6) return;
+        valid = false;
+        for (const Constraint& c : sketch.constraints)
+            if (std::ranges::find(c.refs, id) != c.refs.end() &&
+                std::ranges::find(result.failing, c.id) == result.failing.end()) result.failing.push_back(c.id);
+    };
+    for (const Circle& c : sketch.circles) check(c.id);
+    for (const Arc& a : sketch.arcs) check(a.id);
+    return valid;
+}
+
 void CollectFailing(const EquationSystem& sys, SolveResult& result) {
     for (const Equation& eq : sys.equations) {
         if (!eq.source || std::abs(sys.Residual(eq, sys.x)) < kTolerance * 1e3) continue;
@@ -370,6 +387,7 @@ SolveResult Solve(Sketch& sketch, const SolveOptions& options) {
         return result;   // sketch untouched
     }
 
+    if (!PhysicalRadii(sketch, sys, result)) return result;   // never apply an invalid radius
     sys.Apply(sketch);
     result.converged = true;
     FillAnalysis(sketch, EquationSystem(sketch), result);
@@ -379,7 +397,7 @@ SolveResult Solve(Sketch& sketch, const SolveOptions& options) {
 SolveResult Analyze(const Sketch& sketch) {
     SolveResult result;
     const EquationSystem sys(sketch);
-    result.converged = MaxAbs(Residuals(sys, sys.x)) < kTolerance * 1e3;
+    result.converged = MaxAbs(Residuals(sys, sys.x)) < kTolerance * 1e3 && PhysicalRadii(sketch, sys, result);
     FillAnalysis(sketch, sys, result);
     if (!result.converged) CollectFailing(sys, result);
     return result;

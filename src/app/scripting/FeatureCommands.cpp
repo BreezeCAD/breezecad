@@ -59,6 +59,7 @@ Json Hole(AppContext& app, const Json& args) {
         const kernel::FaceInfo& face = FaceArg(s, Required(args, "face"), "face");
         if (face.kind != doc::SurfaceKind::Plane) Fail("Отверстие ставится на плоскую грань");
         f->face = face.ref;
+        f->targetBody = face.body;
     }
     const Frame frame = doc::PlaneFrame(f->face);
     for (const Json& c : args.value("centers", Json::array())) {
@@ -73,12 +74,14 @@ Json Hole(AppContext& app, const Json& args) {
         Vec3 point, dir;
         if (c.contains("edge")) {
             const kernel::EdgeInfo& e = EdgeArg(s, c["edge"], "coaxial.edge");
+            if (f->targetBody && e.body != f->targetBody) Fail("Кромка не принадлежит телу отверстия");
             if (e.kind != doc::CurveKind::Circle || !e.centre) Fail("«coaxial.edge» — круглое ребро");
             axis.edge = e.ref;
             point = *e.centre;
             dir = e.direction;
         } else if (c.contains("face")) {
             const kernel::FaceInfo& cyl = FaceArg(s, c["face"], "coaxial.face");
+            if (f->targetBody && cyl.body != f->targetBody) Fail("Грань не принадлежит телу отверстия");
             if (cyl.kind != doc::SurfaceKind::Cylinder || !cyl.axis) Fail("«coaxial.face» — цилиндрическая грань");
             axis.cylinder = doc::CylinderTouch{cyl.axis->axisPoint, cyl.axis->axisDir, cyl.axis->radius, {}};
             point = cyl.axis->axisPoint;

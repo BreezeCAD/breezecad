@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 #include "app/AssemblyState.h"
 #include "app/drawing/DrawingState.h"
@@ -25,6 +26,12 @@ struct ImportJob;   // app/Import.cpp
 class Session {
 public:
     Session();
+    /// Per-instance identity for transient UI and caches; never serialized or
+    /// reused when the same path is reopened or a recovery key is restored.
+    const std::uint64_t instanceId = [] {
+        static std::atomic<std::uint64_t> next{0};
+        return ++next;
+    }();
     ~Session();   // waits for a rebuild still running on another thread
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;

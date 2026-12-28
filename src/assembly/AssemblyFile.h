@@ -54,6 +54,10 @@ struct PartFolder {
     /// Whether a part in a folder under the assembly's counts as with it
     /// (the desktop: "Стандартные изделия/"); not on Android (a flat folder).
     bool subfolders = true;
+    /// A Save As makes a separate set of parts, including ones already beside the new assembly.
+    bool independentCopy = false;
+    /// Paths written by this same save before gathering other parts.
+    std::function<bool(const std::filesystem::path&)> prepared;
 };
 
 /// "Вал - Узел.bzc": the copy of `part` for the assembly `assemblyFile`. A

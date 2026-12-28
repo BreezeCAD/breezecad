@@ -149,6 +149,8 @@ int ActionRegistry::Scope(std::string_view id) {
 }
 
 std::string ActionRegistry::SetChord(std::string_view id, ImGuiKeyChord chord) {
+    // Unknown actions in old/imported settings cannot unbind existing ones.
+    if (!Find(id)) return {};
     std::string taken;
     const int scope = Scope(id);
     for (Action& a : myActions) {

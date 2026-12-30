@@ -59,6 +59,8 @@ public:
     /// the sheet; its reference as JSON in `ref`.
     std::optional<drawing::ModelEdge> EdgeAt(Workspace& ws, DrawingState& d, const drawing::View& view, Vec2 sheetPoint,
                                              double tolerance, drawing::Json& ref);
+    std::optional<drawing::ModelEdge> EdgeAt(Workspace& ws, DrawingState& d, const drawing::View& view, Vec2 sheetPoint,
+                                             double tolerance, drawing::Json& ref, bool linear);
 
     /// A component of an assembly view's model: where it is and how big.
     struct Part {

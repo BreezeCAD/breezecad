@@ -215,7 +215,10 @@ std::vector<std::optional<dw::ModelEdge>> DrawingViews::Edges(Workspace& ws, Dra
     if (shapes.Empty()) return std::vector<std::optional<dw::ModelEdge>>(refs.size());
     // Legacy references describe the original solid. New section references
     // describe the topology of the cut solid used to draw this particular view.
-    const auto isSectionRef = [](const dw::Json& ref) { return ref.contains("sectionEdge"); };
+    const auto isSectionRef = [](const dw::Json& ref) {
+        const auto* edge = dw::LinearEdge(ref);
+        return edge && edge->contains("sectionEdge");
+    };
     const kernel::ViewShapes* cut = nullptr;
     if (std::any_of(refs.begin(), refs.end(), isSectionRef)) {
         if (!view.section || !Lines(ws, d, view)) return std::vector<std::optional<dw::ModelEdge>>(refs.size());
@@ -236,7 +239,8 @@ std::vector<std::optional<dw::ModelEdge>> DrawingViews::Edges(Workspace& ws, Dra
         for (std::size_t i = 0; i < refs.size(); ++i) {
             if (isSectionRef(refs[i]) != onSection) continue;
             doc::EdgeReference ref;
-            if (!doc::json_io::Read(onSection ? refs[i].at("sectionEdge") : refs[i], ref)) continue;
+            const auto* edge = dw::LinearEdge(refs[i]);
+            if (!edge || !doc::json_io::Read(onSection ? edge->at("sectionEdge") : *edge, ref)) continue;
             parsed.push_back(ref);
             indices.push_back(i);
         }
@@ -250,6 +254,11 @@ std::vector<std::optional<dw::ModelEdge>> DrawingViews::Edges(Workspace& ws, Dra
 
 std::optional<dw::ModelEdge> DrawingViews::EdgeAt(Workspace& ws, DrawingState& d, const dw::View& view, Vec2 sheetPoint, double tolerance,
                                                   dw::Json& ref) {
+    return EdgeAt(ws, d, view, sheetPoint, tolerance, ref, false);
+}
+
+std::optional<dw::ModelEdge> DrawingViews::EdgeAt(Workspace& ws, DrawingState& d, const dw::View& view, Vec2 sheetPoint,
+                                                  double tolerance, dw::Json& ref, bool linear) {
     std::string sourceKey;
     const kernel::ViewShapes shapes = Shapes(ws, d, view.model, &sourceKey);
     if (shapes.Empty()) return std::nullopt;
@@ -267,11 +276,33 @@ std::optional<dw::ModelEdge> DrawingViews::EdgeAt(Workspace& ws, DrawingState& d
     }
     const dw::ViewBasis b = dw::BasisOf(view);
     const double s = view.scale.Value();
-    const auto picked = topology->EdgeAt(b.eye, b.up, dw::ViewPointOf(view, sheetPoint), tolerance / s, section ? &*section : nullptr);
-    if (!picked) return std::nullopt;
-    const auto edgeRef = doc::json_io::ToJson(picked->ref);
-    ref = section ? dw::Json{{"sectionEdge", edgeRef}} : edgeRef;
-    return ToDrawing(picked->edge);
+    const auto reference = [&](const kernel::PickedEdge& hit) {
+        const auto raw = doc::json_io::ToJson(hit.ref);
+        return section ? dw::Json{{"sectionEdge", raw}} : raw;
+    };
+    std::optional<dw::CenterPick> center;
+    if (linear && view.axes) {
+        const auto* lines = Lines(ws, d, view);
+        if (lines && myEntries.at(view.id).key == ViewKey(sourceKey, view))
+            center = dw::PickCenterLine(view, *lines, sheetPoint, tolerance);
+    }
+    // A real contour at the same distance takes priority over an axis.
+    const double radius = center ? center->distance : tolerance;
+    if (const auto hit = topology->EdgeAt(b.eye, b.up, dw::ViewPointOf(view, sheetPoint), radius / s, section ? &*section : nullptr)) {
+        const auto edge = ToDrawing(hit->edge);
+        ref = linear ? dw::LinearEnd(view, edge, reference(*hit), sheetPoint, tolerance) : reference(*hit);
+        return edge;
+    }
+    if (!center) return std::nullopt;
+    // The witness comes from the current view's projected cylinders, never
+    // from a guessed point on the sheet or a body removed by the section.
+    const Vec3 axis = center->kind == "axis" ? dw::UnprojectPoint(view, center->direction).Normalized() : b.eye;
+    const auto rim = topology->CircleAt(b.eye, b.up, center->point, axis, 1e-4);
+    if (!rim) return std::nullopt;
+    const auto edge = ToDrawing(rim->edge);
+    ref = dw::LinearReference(reference(*rim), std::string(center->kind));
+    if (!dw::SupportOf(view, edge, ref)) return std::nullopt;
+    return edge;
 }
 
 std::string DrawingViews::Problem(ObjectId view) const {

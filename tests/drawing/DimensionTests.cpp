@@ -1,6 +1,7 @@
 // Dimensions of a drawing (ADR-0012, step 5): the item in the file, what
 // they measure in a view, their text, and how they are laid out on the sheet.
 #include "drawing/Dimension.h"
+#include "document/JsonIO.h"
 #include "drawing/Drawing.h"
 #include "drawing/DrawingFile.h"
 #include "drawing/SheetLayout.h"
@@ -244,3 +245,176 @@ TEST_CASE("golden v1 with dimensions: read, then written back the same") {
     REQUIRE(again);
     CHECK(ToJson(*again) == ToJson(*d));
 }
+
+TEST_SUITE_BEGIN("fast");
+
+TEST_CASE("linear dimensions follow the selected ends after an edge changes length and reverses") {
+    const View v = Front({1, 2});
+    Dimension d;
+    d.view = v.id;
+    d.id = ObjectId{9};
+    const auto a = Line({0, 0, 0}, {40, 0, 0});
+    const auto b = Line({0, 0, 30}, {40, 0, 30});
+    doc::EdgeReference source;
+    source.curve = doc::CurveKind::Line;
+    source.direction = {1, 0, 0};
+    source.middle = {20, 0, 0};
+    const Json first = doc::json_io::ToJson(source);
+    source.middle.z = 30;
+    const Json second{{"sectionEdge", doc::json_io::ToJson(source)}};
+    d.edges = {LinearEnd(v, a, first, {100.1, 100}, 0.3), LinearEnd(v, b, second, {120, 115.1}, 0.3)};
+    CHECK(LinearEnd(v, a, first, {110, 100}, 0.3) == first);
+    // Previous DrawingViews::Edges: sectionEdge if present, else the object itself.
+    // Unknown supports must be lost, never silently measured as whole edges.
+    for (const Json& ref : d.edges) {
+        doc::EdgeReference legacy;
+        CHECK_FALSE(doc::json_io::Read(ref.contains("sectionEdge") ? ref.at("sectionEdge") : ref, legacy));
+    }
+    REQUIRE(LinearEdge(d.edges[0]));
+    REQUIRE(LinearEdge(d.edges[1]));
+    CHECK(*LinearEdge(d.edges[0]) == first);
+    CHECK(*LinearEdge(d.edges[1]) == second);
+    // A single pick at an endpoint followed by empty space still measures length.
+    Dimension one;
+    one.edges = {d.edges[0]};
+    PrepareLinearLength(v, one, a);
+    REQUIRE(one.edges.size() == 1);
+    CHECK(one.edges[0] == first);
+    const auto length = MeasureOf(v, one, {a});
+    REQUIRE(length);
+    CHECK(length->value == doctest::Approx(40));
+    CHECK(d.edges[0].contains("linearPoint"));
+    CHECK_FALSE(MeasureOf(v, d, {std::nullopt, std::nullopt}));
+    auto legacy = MakeDimensionItem(d);
+    const auto parsed = ReadDimension(legacy);
+    REQUIRE(parsed);
+    WriteDimension(legacy, *parsed);
+    CHECK(legacy.json.at("edges") == Json(d.edges));
+    Drawing dr;
+    dr.sheets[0].annotations.push_back(MakeDimensionItem(d));
+    const auto path = std::filesystem::temp_directory_path() / "bz-linear-points-175.bzd";
+    REQUIRE(SaveDrawing(dr, path, "tests"));
+    auto opened = LoadDrawing(path);
+    std::filesystem::remove(path);
+    REQUIRE(opened);
+    const auto dimensions = DimensionsOf(opened->sheets[0]);
+    REQUIRE(dimensions.size() == 1);
+    CHECK(dimensions.front().edges == d.edges);
+    d = dimensions.front();
+    auto m = MeasureOf(v, d, {a, b});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(50));
+    CHECK(m->p1 == Vec2{100, 100});
+    CHECK(m->p2 == Vec2{120, 115});
+    d.axis = DimensionAxis::Horizontal;
+    const auto longer = Line({55, 0, 30}, {0, 0, 30});
+    m = MeasureOf(v, d, {a, longer});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(55));
+    d.axis = DimensionAxis::Vertical;
+    m = MeasureOf(v, d, {a, longer});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(30));
+    CHECK_FALSE(MeasureOf(v, d, {a, std::nullopt}));
+    const auto original = d.edges[1];
+    for (const Json& invalid : {Json::array({0, 0, 0}), Json::array({0, 1, 0}), Json::array({1, 0, "x"}),
+                                Json::array({2, 0, 0}), Json("future"), Json(nullptr)}) {
+        d.edges[1]["linearPoint"]["at"] = invalid;
+        CHECK_FALSE(MeasureOf(v, d, {a, longer}));
+    }
+    d.edges[1] = original;
+    d.edges[1]["linearPoint"].erase("edge");
+    CHECK_FALSE(LinearEdge(d.edges[1]));
+    CHECK_FALSE(MeasureOf(v, d, {a, longer}));
+    d.edges[1] = second;
+    d.edges[1]["linearPoint"] = "unknown";
+    CHECK_FALSE(MeasureOf(v, d, {a, longer}));
+}
+
+TEST_CASE("a linear centre or axis reference follows the cylinder, not a rim endpoint") {
+    const View v = Front({1, 2});
+    Dimension d;
+    d.view = v.id;
+    d.edges = {LinearReference(Ref({}), "center"), LinearReference(Ref({}), Json::array({1, 0, 0}))};
+    const auto corner = Line({0, 0, 10}, {40, 0, 10});
+    const auto hole = Circle({8, 0, 25}, {0, 1, 0}, 3);
+    d.axis = DimensionAxis::Horizontal;
+    auto m = MeasureOf(v, d, {hole, corner});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(32));
+    d.axis = DimensionAxis::Vertical;
+    m = MeasureOf(v, d, {hole, corner});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(15));
+    d.axis = DimensionAxis::Aligned;
+    d.edges[0] = LinearReference(Ref({}), "axis");
+    const auto shaft = Circle({12, 0, 50}, {0, 0, 1}, 5);
+    m = MeasureOf(v, d, {shaft, corner});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(28));
+    CHECK(m->p1 == Vec2{106, 105});
+    CHECK(m->p2 == Vec2{120, 105});
+    CHECK_FALSE(MeasureOf(v, d, {hole, corner}));   // end-on: no projected shaft axis
+    d.edges[0] = LinearReference(Ref({}), "x");
+    m = MeasureOf(v, d, {hole, corner});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(15));
+    d.edges[0] = LinearReference(Ref({}), "y");
+    d.edges[1] = Ref({});
+    m = MeasureOf(v, d, {hole, Line({40, 0, 0}, {40, 0, 10})});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(32));
+    d.edges[0] = LinearReference(Ref({}), "center");
+    d.axis = DimensionAxis::Horizontal;
+    m = MeasureOf(v, d, {hole, Line({40, 0, 0}, {40, 0, 60})});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(32));
+    d.axis = DimensionAxis::Vertical;
+    m = MeasureOf(v, d, {hole, Line({0, 0, 10}, {40, 0, 10})});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(15));
+    // A directed measurement intersects an oblique line along the chosen
+    // direction. The component of its shortest normal would only be 8.5.
+    const auto oblique = Line({0, 0, 0}, {40, 0, 40});
+    for (const auto axis : {DimensionAxis::Horizontal, DimensionAxis::Vertical}) {
+        d.axis = axis;
+        m = MeasureOf(v, d, {hole, oblique});
+        REQUIRE(m);
+        CHECK(m->value == doctest::Approx(17));
+    }
+    d.axis = DimensionAxis::Aligned;
+    d.edges[0] = Ref({});
+    m = MeasureOf(v, d, {Line({0, 0, 0}, {40, 0, 0}), Line({0, 0, 30}, {40, 0, 30})});
+    REQUIRE(m);
+    CHECK(m->value == doctest::Approx(30));   // legacy references still measure across
+}
+
+TEST_CASE("linear pick uses the displayed centre cross and the ends of the side axis at sheet scale") {
+    View v = Front({1, 2});
+    ViewLines lines;
+    lines.marks.push_back({{8, 24}, 4});
+    lines.axes.push_back({{30, 0}, {30, 40}});
+    const auto pick = [&](Vec2 p) { return PickCenterLine(v, lines, p, 0.2); };
+    const auto center = pick({104.1, 112});
+    REQUIRE(center);
+    CHECK(center->kind == "center");
+    CHECK(center->point == Vec2{8, 24});
+    const auto arm = pick({108.9, 112.1});
+    REQUIRE(arm);
+    CHECK(arm->kind == "x");   // radius * 1/2 + 3 mm overrun
+    CHECK_FALSE(pick({109.5, 112}));
+    const auto other = pick({104, 109});
+    REQUIRE(other);
+    CHECK(other->kind == "y");
+    const auto axis = pick({115, 116});
+    REQUIRE(axis);
+    CHECK(axis->kind == "axis");
+    CHECK(axis->point == Vec2{30, 40});
+    CHECK(axis->direction == Vec2{0, 1});
+    CHECK_FALSE(pick({115, 124}));
+    v.axes = false;
+    CHECK_FALSE(pick({104, 112}));
+    CHECK_FALSE(pick({115, 116}));
+}
+
+TEST_SUITE_END();
